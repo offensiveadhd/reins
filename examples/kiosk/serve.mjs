@@ -16,6 +16,11 @@ const extra = new Map([
   ['/reins-agent.browser.js.map', path.join(repoRoot, 'packages', 'agent', 'dist', 'reins-agent.browser.js.map')],
 ]);
 
+// The demo's surface key, written by the hub (`--surface-key brew-kiosk=.reins/surface-key`).
+// Serving it to the page is a demo shortcut: whoever can load this page can read it. A real
+// kiosk provisions the key into its packaged app, where other local processes cannot fetch it.
+const surfaceKeyFile = path.join(repoRoot, '.reins', 'surface-key');
+
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -82,6 +87,16 @@ const server = http.createServer(async (req, res) => {
     pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
   } catch {
     return send(res, 400, 'Bad Request');
+  }
+  if (pathname === '/surface-key.js') {
+    let key = '';
+    try {
+      key = (await readFile(surfaceKeyFile, 'utf8')).trim();
+    } catch {
+      // No key provisioned: the page runs without one and the driver treats the hub as unverified.
+    }
+    return send(res, 200, `export default ${JSON.stringify(key)};
+`, TYPES['.js'], head);
   }
   const file = extra.get(pathname) ?? resolvePublic(pathname);
   if (!file) return send(res, 400, 'Bad Request');

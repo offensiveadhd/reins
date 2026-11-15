@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ReinsError } from '@reins/core';
 import type { AttachResult } from '@reins/core';
 import type { Broker } from '../src/broker.js';
-import { KEY, connectAgent, connectSurface, makeBroker, rejectsWith, until } from './helpers.js';
+import { KEY, connectAgent, connectSurface, flush, makeBroker, rejectsWith, until } from './helpers.js';
 
 let broker: Broker | undefined;
 afterEach(() => {
@@ -23,7 +23,8 @@ describe('attach', () => {
     expect(r.surface).toMatchObject({ s: 's1', attached: true });
     expect(r.manifest.app.id).toBe('brew-kiosk');
     const fwd = s.reqs.find((x) => x.m === 'attach')!;
-    expect(fwd.p).toEqual({ agent: { id: 'a1', name: 'helper' }, scopes: ['observe', 'act'], reason: 'help' });
+    // The credential's name, not the one the agent declared ("helper").
+    expect(fwd.p).toEqual({ agent: { id: 'a1', name: 'default' }, scopes: ['observe', 'act'], reason: 'help' });
     expect(fwd.frame.ag).toBe('a1');
     expect(fwd.frame.c).toBeUndefined();
   });
@@ -238,11 +239,17 @@ describe('surface events to agents', () => {
     const a = await connectAgent(broker);
     const s = await connectSurface(broker);
     await until(() => a.events.length === 1);
-    expect(a.events[0]).toMatchObject({ topic: 'surface', d: { kind: 'added', surface: { s: 's1', attached: false } } });
+    // Before any grant: origin and app name only.
+    expect(a.events[0]).toMatchObject({ topic: 'surface', d: { kind: 'added', surface: { s: 's1', attached: false, url: 'http://localhost:5173', title: 'Brew Kiosk' } } });
+    // `changed` goes to agents holding a grant on the surface.
+    await a.peer.request('surface.attach', { s: 's1', scopes: ['observe'] });
     s.peer.event('nav', { url: 'https://evil.example/', title: 'Evil' });
     s.peer.event('nav', { url: 'http://localhost:5173/menu', title: 'Menu' });
-    await until(() => a.events.length === 2);
-    expect(a.events[1]).toMatchObject({ topic: 'surface', d: { kind: 'changed', surface: { url: 'http://localhost:5173/menu', title: 'Menu' } } });
+    const surf = () => a.events.filter((e) => e.topic === 'surface');
+    await until(() => surf().length === 2);
+    await flush();
+    expect(surf()).toHaveLength(2);
+    expect(surf()[1]).toMatchObject({ topic: 'surface', d: { kind: 'changed', surface: { url: 'http://localhost:5173/menu', title: 'Menu' } } });
     const list = await a.peer.request<{ surfaces: Array<{ url: string }> }>('surfaces.list');
     expect(list.surfaces[0]!.url).toBe('http://localhost:5173/menu');
   });

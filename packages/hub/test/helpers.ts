@@ -4,7 +4,11 @@ import { Broker, memoryAudit } from '../src/broker.js';
 import type { BrokerConfig, LinkMeta } from '../src/broker.js';
 
 export const KEY = randomToken(32);
+/** A second agent credential (`kid` `other`), for tests that need two credentials. */
+export const KEY2 = randomToken(32);
 export const SURFACE_KEY = randomToken(32);
+/** The audit key `makeBroker` uses: its chain is keyed unless a test overrides it. */
+export const AUDIT_KEY = randomToken(32);
 export const ORIGIN = 'http://localhost:5173';
 
 export function manifest(id = 'brew-kiosk'): Manifest {
@@ -43,6 +47,7 @@ export function makeBroker(over: Partial<BrokerConfig> = {}) {
     surfaces: { origins: ['http://localhost:*'] },
     policy: 'open',
     audit,
+    auditKey: AUDIT_KEY,
     ...over,
   });
   return { broker, audit };

@@ -15,6 +15,7 @@
     "hub": "node packages/hub/dist/cli.js",
     "reins": "node packages/agent/dist/cli.js",
     "demo": "node examples/kiosk/serve.mjs",
+    "demo:hub": "node packages/hub/dist/cli.js --profile open --surface-key brew-kiosk=.reins/surface-key --audit .reins/audit.jsonl --audit-key-file .reins/audit-key",
     "demo:agent": "node examples/kiosk/agent-demo.mjs"
   },
   "devDependencies": {

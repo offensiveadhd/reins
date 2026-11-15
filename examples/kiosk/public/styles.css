@@ -529,6 +529,11 @@ input:focus-visible {
   background: var(--danger);
 }
 
+.hud-warn {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 a.hud-mode {
   color: var(--text-muted);
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { canonicalJson, randomToken, sha256 } from '@reins/core';
 import { fileAudit, verifyAuditChain } from '../src/index.js';
 import type { AuditRecord, Broker } from '../src/index.js';
-import { KEY, connectAgent, connectSurface, makeBroker, rejectsWith, until } from './helpers.js';
+import { AUDIT_KEY, KEY, connectAgent, connectSurface, makeBroker, rejectsWith, until } from './helpers.js';
 
 let broker: Broker | undefined;
 afterEach(() => {
@@ -40,20 +40,36 @@ describe('audit log', () => {
     for (const k of ['connect', 'attach', 'detach', 'grant.end', 'request', 'disconnect']) expect(kinds).toContain(k);
     expect(rs.find((r) => r.kind === 'connect' && r.outcome === 'E_AUTH')).toMatchObject({ role: 'agent', kid: 'default' });
     expect(rs.find((r) => r.kind === 'connect' && r.outcome === 'ok' && r.role === 'surface')).toMatchObject({ surface: 's1', origin: 'http://localhost:5173' });
-    const reqs = rs.filter((r) => r.kind === 'request');
-    expect(reqs.map((r) => `${r.method}:${r.outcome}`)).toEqual([
+    const all = rs.filter((r) => r.kind === 'request');
+    // Every request that reached the surface has an `accepted` record before its outcome.
+    expect(all.map((r) => `${r.method}:${r.outcome}`)).toEqual([
+      'act:accepted',
       'act:ok',
       'act:E_DENIED',
+      'ui.type:accepted',
       'ui.type:ok',
+      'show.view:accepted',
       'show.view:ok',
+      'nav.go:accepted',
       'nav.go:ok',
       'observe:E_NOT_ATTACHED',
     ]);
+    for (const r of all.filter((x) => x.outcome === 'ok')) {
+      const acc = rs.find((x) => x.seq === r.ref)!;
+      expect(acc).toMatchObject({ outcome: 'accepted', method: r.method, agent: r.agent, surface: r.surface, args: r.args });
+      expect(acc.seq).toBeLessThan(r.seq);
+    }
+    // The hub's own refusal is one record, with no `accepted` before it.
+    expect(all.find((r) => r.outcome === 'E_DENIED')!.ref).toBeUndefined();
+    const reqs = all.filter((r) => r.outcome !== 'accepted');
     // observe is not audited when it succeeds.
     const act = reqs[0]!;
     expect(act).toMatchObject({ agent: 'a1', surface: 's1', action: 'cart.add' });
     expect(act.args).toBe(await sha256(canonicalJson({ a: 'cart.add', args: { sku: SECRET_ARG } })));
     expect(typeof act.ms).toBe('number');
+    const attach = rs.filter((r) => r.kind === 'attach');
+    expect(attach.map((r) => r.outcome)).toEqual(['accepted', 'ok']);
+    expect(attach[1]!.ref).toBe(attach[0]!.seq);
     expect(rs.find((r) => r.kind === 'grant.end')).toMatchObject({ outcome: 'agent', agent: 'a1', surface: 's1' });
 
     const text = JSON.stringify(rs);
@@ -63,11 +79,12 @@ describe('audit log', () => {
 
     // seq order and chain order agree.
     expect(rs.map((r) => r.seq)).toEqual(rs.map((_, i) => i + 1));
-    expect(await verifyAuditChain(rs)).toEqual({ ok: true });
+    expect(await verifyAuditChain(rs, { key: AUDIT_KEY })).toEqual({ ok: true });
+    expect(await verifyAuditChain(rs, { key: AUDIT_KEY, head: broker.auditHead()! })).toEqual({ ok: true });
   });
 
-  it('detects tampering and deletion', async () => {
-    const made = makeBroker();
+  it('detects tampering and deletion (unkeyed chain)', async () => {
+    const made = makeBroker({ auditKey: undefined });
     broker = made.broker;
     const a = await connectAgent(broker);
     await connectSurface(broker);
@@ -101,7 +118,7 @@ describe('audit log', () => {
     try {
       const path = join(dir, 'sub', 'audit.log');
       for (let run = 0; run < 2; run++) {
-        const made = makeBroker({ audit: fileAudit(path) });
+        const made = makeBroker({ audit: fileAudit(path, { key: AUDIT_KEY }) });
         broker = made.broker;
         const a = await connectAgent(broker);
         a.peer.bye();
@@ -113,7 +130,7 @@ describe('audit log', () => {
         .filter(Boolean)
         .map((l) => JSON.parse(l) as AuditRecord);
       expect(records.map((r) => r.seq)).toEqual([1, 2, 3, 4]);
-      expect(await verifyAuditChain(records)).toEqual({ ok: true });
+      expect(await verifyAuditChain(records, { key: AUDIT_KEY })).toEqual({ ok: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

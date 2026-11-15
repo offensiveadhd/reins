@@ -7,11 +7,25 @@ const PROFILES = ['guarded', 'kiosk', 'open'];
 const requested = new URLSearchParams(location.search).get('profile');
 const profile = PROFILES.includes(requested) ? requested : 'guarded';
 
-const driver = createDriver({
-  app: { id: 'brew-kiosk', name: 'Brew Kiosk', version: '1.0.0', description: 'Self-service coffee ordering.' },
-  hub: 'ws://127.0.0.1:7346',
-  policy: profile,
-});
+// The surface key lets the page and the hub prove themselves to each other. Without one
+// the driver treats the hub as unverified: every attach asks the person, and the kiosk
+// profile, which has nobody to ask, refuses to start.
+const { default: surfaceKey } = await import('/surface-key.js').catch(() => ({ default: '' }));
+
+const hud = document.getElementById('reins-hud');
+let driver;
+try {
+  driver = createDriver({
+    app: { id: 'brew-kiosk', name: 'Brew Kiosk', version: '1.0.0', description: 'Self-service coffee ordering.' },
+    hub: 'ws://127.0.0.1:7346',
+    key: surfaceKey || undefined,
+    // One page, so no agent navigation at all: that also keeps `?profile=` out of an agent's reach.
+    policy: { profile, nav: [] },
+  });
+} catch (err) {
+  if (hud) hud.textContent = `Reins is off: ${String(err?.message ?? err)}`;
+  throw err;
+}
 
 /** A refusal by the app is the agent's to fix, so it goes back as bad arguments, not as a crash. */
 const guard = (fn) => (args, ctx) => {
@@ -112,13 +126,12 @@ driver
 
 app.subscribe(() => driver.notify());
 
-// A kiosk starts the next visitor from a clean slate when the assistant's grant runs out.
-driver.on('detach', (e) => {
-  if (profile === 'kiosk' && e?.why === 'expired') app.resetSession();
+// A kiosk starts the next visitor from a clean slate whenever the assistant lets go.
+driver.on('detach', () => {
+  if (profile === 'kiosk') app.resetSession();
 });
 
 // ---- the status readout in the corner ----
-const hud = document.getElementById('reins-hud');
 const STATUS_TEXT = {
   idle: 'not connected',
   connecting: 'connecting to the hub',
@@ -146,6 +159,9 @@ function renderHud() {
   head.append(node('span', `hud-dot is-${status}`), node('strong', '', 'Reins'));
   const what = status === 'controlled' && agentName ? `${agentName} attached` : STATUS_TEXT[status] ?? status;
   head.append(node('span', '', what));
+  if (status !== 'idle' && status !== 'connecting' && status !== 'offline' && driver.hubVerified === false) {
+    head.append(node('span', 'hud-warn', 'hub unverified'));
+  }
 
   const detail = node('p', 'hud-line hud-detail');
   detail.append(node('span', '', `${commands} commands, ${refused} held${last ? `, last ${last}` : ''}`));

@@ -55,7 +55,7 @@ export async function startHub(opts: HubOptions): Promise<Hub> {
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error('port must be an integer from 0 to 65535');
 
   const { host: _host, port: _port, auditFile, ...config } = opts;
-  const audit = config.audit ?? (auditFile !== undefined ? fileAudit(auditFile) : undefined);
+  const audit = config.audit ?? (auditFile !== undefined ? fileAudit(auditFile, config.auditKey !== undefined ? { key: config.auditKey } : {}) : undefined);
   const broker = new Broker(audit ? { ...config, audit } : config);
   const limits = { ...DEFAULT_LIMITS, ...(opts.limits ?? {}) };
 
@@ -119,6 +119,8 @@ export async function startHub(opts: HubOptions): Promise<Hub> {
         server.close(() => r());
         server.closeAllConnections();
       });
+      // Let the last records (disconnects) reach the sink, but do not hang on a failing one.
+      await Promise.race([broker.flushAudit(), new Promise((r) => setTimeout(r, 2_000).unref())]);
     })();
     return closing;
   };

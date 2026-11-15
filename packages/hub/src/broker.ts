@@ -51,25 +51,31 @@ import type {
   WelcomeFrame,
 } from '@reins/core';
 import { auditHash } from './audit.js';
-import type { AuditKind, AuditRecord, AuditSink } from './audit.js';
+import type { AuditHead, AuditKind, AuditRecord, AuditSink } from './audit.js';
 
-export { memoryAudit, verifyAuditChain } from './audit.js';
-export type { AuditKind, AuditRecord, AuditSink } from './audit.js';
+export { auditHash, memoryAudit, verifyAuditChain } from './audit.js';
+export type { AuditHead, AuditKind, AuditRecord, AuditSink, VerifyOptions } from './audit.js';
 
 /** Version of this hub implementation, sent in `challenge.hub.ver` and `hub.info`. */
 export const HUB_VERSION = '0.1.0';
 
+/** Shortest agent, surface or audit key the broker accepts, in characters. */
+export const MIN_KEY_CHARS = 32;
+
 export interface AgentCredential {
   kid: string;
-  /** The shared secret. Never logged, never sent. */
+  /** The shared secret, at least 32 characters. Never logged, never sent. */
   key: string;
+  /** Display name shown to the user (consent prompt, indicator). Overrides the name the agent declares. */
   name?: string;
   /** Cap on the scopes this agent may hold. */
   scopes?: Scope[];
   /** Browser origins this agent may connect from. Without it, browser-origin connections are refused. */
   origins?: string[];
-  /** Surface origin patterns this agent may attach to. Without it, any admitted surface. */
+  /** Surface origin patterns this agent may attach to, and hear about. Without it, any admitted surface. */
   surfaces?: string[];
+  /** Concurrent sessions allowed for this credential. Default 4. */
+  maxSessions?: number;
 }
 
 export interface BrokerConfig {
@@ -79,6 +85,8 @@ export interface BrokerConfig {
   policy?: PolicyInput;
   limits?: Partial<Limits>;
   audit?: AuditSink;
+  /** Key the audit chain: each record's hash is HMAC-SHA256 under this key (at least 32 characters). */
+  auditKey?: string;
   maxSurfaces?: number;
   maxAgents?: number;
   maxStreams?: number;
@@ -94,16 +102,34 @@ export interface LinkMeta {
 // ───────────────────────────── constants ─────────────────────────────
 
 const HANDSHAKE_MS = 5_000;
-const LOCK_WINDOW_MS = 60_000;
-const LOCK_FAILURES = 5;
-const LOCK_MS = 30_000;
+/** Failed proofs within this window make the next failure answer slower. */
+const FAIL_WINDOW_MS = 60_000;
+const FAIL_DELAY_MS = 200;
+const FAIL_DELAY_MAX_MS = 3_000;
+/** Handshakes pending or waiting out a failure delay, at most. */
+const MAX_HANDSHAKES = 16;
+const DEFAULT_MAX_SESSIONS = 4;
+/** `surface.attach`: per credential and surface, a burst of 3 refilling one every 2 s. */
+const ATTACH_RATE = 0.5;
+const ATTACH_BURST = 3;
 /** Droppable pointer frames are dropped while the surface's send buffer holds more than this. */
 const DROP_BUFFER_BYTES = 256 * 1024;
+/** A pointer stream whose surface send buffer passes this is closed as an overrun. */
+const STALL_BUFFER_BYTES = 1024 * 1024;
+/** More records than this waiting to be written: the audit is unavailable. */
+const AUDIT_BACKLOG_MAX = 1_000;
+/** Beyond this the queue takes no more records; they are counted and summarised as `lost`. */
+const AUDIT_QUEUE_MAX = 10_000;
+const AUDIT_RETRY_MS = 1_000;
+/** Refusal records per second, per connection and for failed connections overall. */
+const REFUSALS_PER_SEC = 20;
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_REASON_CHARS = 500;
 const MAX_AGENT_NAME = 64;
 const MAX_TITLE_CHARS = 200;
 const MAX_URL_CHARS = 4096;
+/** C0/C1 controls and the bidirectional overrides that could disguise a name. */
+const NAME_STRIP = /[\p{Cc}‎‏‪-‮⁦-⁩]/gu;
 
 type Timer = ReturnType<typeof setTimeout>;
 
@@ -131,6 +157,67 @@ function audited(m: string): boolean {
   return m === 'act' || m === 'show.view' || m.startsWith('ui.') || m.startsWith('nav.');
 }
 
+/** At most `max` characters (code points) with control characters removed. */
+function cleanName(name: string, max: number): string {
+  return Array.from(name.replace(NAME_STRIP, '')).slice(0, max).join('');
+}
+
+/**
+ * Counts refusals in one-second windows. Beyond the limit they are only counted; once a
+ * full second passes without one, `summary` is called with the count.
+ */
+class RefusalLimiter {
+  #windowStart = Number.NEGATIVE_INFINITY;
+  #inWindow = 0;
+  #suppressed = 0;
+  #sinceTick = 0;
+  #timer: Timer | undefined;
+
+  constructor(
+    readonly now: () => number,
+    readonly summary: (count: number) => void,
+  ) {}
+
+  /** May this refusal be recorded? */
+  allow(): boolean {
+    const t = this.now();
+    if (t - this.#windowStart >= 1000 || t < this.#windowStart) {
+      this.#windowStart = t;
+      this.#inWindow = 0;
+    }
+    if (this.#inWindow < REFUSALS_PER_SEC) {
+      this.#inWindow++;
+      return true;
+    }
+    this.#suppressed++;
+    this.#sinceTick++;
+    if (this.#timer === undefined) this.#arm();
+    return false;
+  }
+
+  #arm(): void {
+    this.#timer = unref(
+      setTimeout(() => {
+        this.#timer = undefined;
+        if (this.#sinceTick > 0) {
+          this.#sinceTick = 0;
+          this.#arm();
+        } else this.flush();
+      }, 1000),
+    );
+  }
+
+  /** Write the summary now, if anything was suppressed. */
+  flush(): void {
+    if (this.#timer !== undefined) clearTimeout(this.#timer);
+    this.#timer = undefined;
+    const n = this.#suppressed;
+    this.#suppressed = 0;
+    this.#sinceTick = 0;
+    if (n > 0) this.summary(n);
+  }
+}
+
 // ───────────────────────────── internal records ─────────────────────────────
 
 interface Conn {
@@ -147,8 +234,9 @@ interface AgentConn extends Conn {
   readonly grants: Map<string, GrantRec>;
   /** By channel. */
   readonly streams: Map<number, StreamRec>;
-  /** By `${surface}|${scope}`. */
-  readonly buckets: Map<string, TokenBucket>;
+  /** Surface ids with an attach in flight. */
+  readonly attaching: Set<string>;
+  readonly refusals: RefusalLimiter;
 }
 
 interface SurfaceConn extends Conn {
@@ -184,12 +272,19 @@ interface StreamRec {
   overrun: boolean;
 }
 
+interface Handshake {
+  readonly link: Link;
+  timer: Timer | undefined;
+  delay: Timer | undefined;
+  finish(): void;
+}
+
 type GrantEnd = 'agent' | 'surface' | 'expired' | 'idle' | 'revoked' | 'replaced' | 'hub';
 
 type Admitted =
   | { ok: true; role: 'agent'; cred: AgentCredential; proof: string }
   | { ok: true; role: 'surface'; manifest: Manifest; digest: string; url: string; title: string; origin: string; proof?: string }
-  | { ok: false; code: ErrorCode; msg: string };
+  | { ok: false; code: ErrorCode; msg: string; badProof?: true };
 
 interface AuditInput {
   kind: AuditKind;
@@ -202,6 +297,20 @@ interface AuditInput {
   method?: string;
   action?: string;
   ms?: number;
+  ref?: number;
+  count?: number;
+}
+
+interface QueuedRecord {
+  readonly rec: Record<string, unknown>;
+  readonly args?: Record<string, unknown>;
+  hashed: boolean;
+  done?: { resolve(): void; reject(e: unknown): void };
+}
+
+/** Per request: the `seq` of its `accepted` audit record, once written. */
+interface ReqCtx {
+  accepted?: number;
 }
 
 // ───────────────────────────── broker ─────────────────────────────
@@ -213,6 +322,7 @@ export class Broker {
   readonly #policy: Policy;
   readonly #limits: Limits;
   readonly #sink: AuditSink | undefined;
+  readonly #auditKey: string | undefined;
   readonly #maxSurfaces: number;
   readonly #maxAgents: number;
   readonly #maxStreams: number;
@@ -223,19 +333,28 @@ export class Broker {
   readonly #agents = new Map<string, AgentConn>();
   readonly #surfaces = new Map<string, SurfaceConn>();
   readonly #streams = new Map<number, StreamRec>();
-  readonly #handshakes = new Set<{ link: Link; timer: Timer }>();
+  readonly #handshakes = new Set<Handshake>();
+  /** Rate buckets by `${kid}\n${surface}|${scope}`, shared by every session of a credential. */
+  readonly #buckets = new Map<string, TokenBucket>();
   #agentSeq = 0;
   #surfaceSeq = 0;
   #grantSeq = 0;
   #chSeq = 0;
+  /** Times of recent failed proofs, for the failure delay. */
   #failures: number[] = [];
-  #lockUntil = 0;
   #closed = false;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
 
   #auditSeq = 0;
   #auditPrev = '';
-  #auditTail: Promise<void> = Promise.resolve();
+  #auditHead: AuditHead | undefined;
+  readonly #auditQueue: QueuedRecord[] = [];
+  #auditDraining: Promise<void> | undefined;
+  /** The sink threw and the record at the head of the queue is not written yet. */
+  #auditFailed = false;
+  #auditRetry: Timer | undefined;
+  #auditLost = 0;
+  readonly #connRefusals: RefusalLimiter;
 
   constructor(config: BrokerConfig) {
     if (!isObject(config)) throw new TypeError('broker config must be an object');
@@ -243,16 +362,29 @@ export class Broker {
     for (const c of config.agents) {
       if (!isObject(c) || typeof c.kid !== 'string' || c.kid === '' || c.kid.includes('\n')) throw new TypeError('agent credential needs a kid');
       if (typeof c.key !== 'string' || c.key.length === 0) throw new TypeError(`agent credential ${c.kid.slice(0, 64)} needs a key`);
+      if (c.key.length < MIN_KEY_CHARS) throw new TypeError(`agent credential ${c.kid.slice(0, 64)}: key must be at least ${MIN_KEY_CHARS} characters`);
+      if (c.maxSessions !== undefined && !(Number.isSafeInteger(c.maxSessions) && c.maxSessions > 0)) {
+        throw new TypeError(`agent credential ${c.kid.slice(0, 64)}: maxSessions must be a positive integer`);
+      }
+      if (c.name !== undefined && typeof c.name !== 'string') throw new TypeError(`agent credential ${c.kid.slice(0, 64)}: name must be a string`);
       if (this.#creds.has(c.kid)) throw new TypeError(`duplicate agent kid ${c.kid.slice(0, 64)}`);
       this.#creds.set(c.kid, { ...c });
     }
     if (!isObject(config.surfaces) || !Array.isArray(config.surfaces.origins)) throw new TypeError('config.surfaces.origins must be an array');
+    const keys = { ...(config.surfaces.keys ?? {}) };
+    for (const [id, k] of Object.entries(keys)) {
+      if (typeof k !== 'string' || k.length < MIN_KEY_CHARS) throw new TypeError(`surface key for ${id.slice(0, 64)} must be a string of at least ${MIN_KEY_CHARS} characters`);
+    }
     this.#surfaceCfg = {
       origins: [...config.surfaces.origins],
       requireKey: config.surfaces.requireKey === true,
-      keys: { ...(config.surfaces.keys ?? {}) },
+      keys,
       pins: { ...(config.surfaces.pins ?? {}) },
     };
+    if (config.auditKey !== undefined && (typeof config.auditKey !== 'string' || config.auditKey.length < MIN_KEY_CHARS)) {
+      throw new TypeError(`auditKey must be a string of at least ${MIN_KEY_CHARS} characters`);
+    }
+    this.#auditKey = config.auditKey;
     this.#name = typeof config.name === 'string' && config.name ? config.name : 'reins-hub';
     this.#policy = resolvePolicy(config.policy);
     this.#limits = { ...DEFAULT_LIMITS, ...(config.limits ?? {}) };
@@ -268,7 +400,9 @@ export class Broker {
     if (last && Number.isSafeInteger(last.seq) && last.seq >= 0 && typeof last.hash === 'string') {
       this.#auditSeq = last.seq;
       this.#auditPrev = last.hash;
+      if (last.seq > 0) this.#auditHead = { seq: last.seq, hash: last.hash };
     }
+    this.#connRefusals = new RefusalLimiter(this.#now, (count) => this.#audit({ kind: 'connect', outcome: 'suppressed', count }));
     const hb = this.#limits.heartbeatMs;
     this.#heartbeat = unref(setInterval(() => this.#tick(), Math.max(10, Math.min(1000, Math.floor(hb / 4)))));
   }
@@ -284,6 +418,18 @@ export class Broker {
     };
   }
 
+  /** Where the written audit chain ends, or undefined before the first record. */
+  auditHead(): AuditHead | undefined {
+    return this.#auditHead ? { ...this.#auditHead } : undefined;
+  }
+
+  /** Resolves once every queued audit record is written, or the sink is failing. */
+  async flushAudit(): Promise<void> {
+    for (let i = 0; i < 1000 && this.#auditQueue.length > 0 && !this.#auditFailed; i++) {
+      await (this.#auditDraining ?? this.#drainAudit());
+    }
+  }
+
   /** Send `bye {code:"OK"}` to every peer, stop every timer, refuse new links. */
   close(): void {
     if (this.#closed) return;
@@ -291,7 +437,7 @@ export class Broker {
     if (this.#heartbeat !== undefined) clearInterval(this.#heartbeat);
     this.#heartbeat = undefined;
     for (const h of [...this.#handshakes]) {
-      clearTimeout(h.timer);
+      h.finish();
       this.#refuse(h.link, 'OK', 'hub shutting down');
     }
     this.#handshakes.clear();
@@ -299,6 +445,9 @@ export class Broker {
     for (const s of [...this.#surfaces.values()]) s.peer.bye('OK', 'hub shutting down');
     // Close handlers have run synchronously; clear anything they left.
     for (const a of this.#agents.values()) for (const g of a.grants.values()) clearTimeout(g.timer);
+    this.#connRefusals.flush();
+    if (this.#auditRetry !== undefined) clearTimeout(this.#auditRetry);
+    this.#auditRetry = undefined;
   }
 
   // ───────────────────────────── handshake ─────────────────────────────
@@ -309,31 +458,37 @@ export class Broker {
       this.#refuse(link, 'E_BUSY', 'hub is shutting down');
       return;
     }
-    if (this.#now() < this.#lockUntil) {
-      this.#refuse(link, 'E_AUTH', 'too many failed attempts, try again later');
-      this.#audit({ kind: 'connect', outcome: 'E_AUTH', origin });
+    if (this.#handshakes.size >= MAX_HANDSHAKES) {
+      this.#refuse(link, 'E_BUSY', 'too many pending handshakes');
+      this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', origin });
       return;
     }
     const nonce = randomToken(32);
     let done = false;
-    const entry = { link, timer: undefined as unknown as Timer };
-    const finish = (): void => {
-      done = true;
-      clearTimeout(entry.timer);
-      this.#handshakes.delete(entry);
-      link.onmessage = null;
-      link.onclose = null;
+    const entry: Handshake = {
+      link,
+      timer: undefined,
+      delay: undefined,
+      finish: () => {
+        done = true;
+        clearTimeout(entry.timer);
+        clearTimeout(entry.delay);
+        this.#handshakes.delete(entry);
+        link.onmessage = null;
+        link.onclose = null;
+      },
     };
     const refuse = (code: ErrorCode, msg: string, role?: Role, kid?: string): void => {
       if (done) return;
-      finish();
+      entry.finish();
       this.#refuse(link, code, msg);
-      this.#audit({ kind: 'connect', outcome: code, role, origin, kid });
+      this.#auditConnFailure({ kind: 'connect', outcome: code, role, origin, kid });
     };
     entry.timer = unref(setTimeout(() => refuse('E_TIMEOUT', 'handshake timed out'), HANDSHAKE_MS));
     this.#handshakes.add(entry);
     link.onclose = () => {
-      if (!done) finish();
+      // A connection waiting out a failure delay keeps its slot until the delay is over.
+      if (!done && entry.delay === undefined) entry.finish();
     };
     link.onmessage = (data) => {
       // Hold anything after `hello` in the link's queue until the Peer takes over.
@@ -350,14 +505,25 @@ export class Broker {
       const hello = f;
       const kid = hello.role === 'agent' && hello.auth ? hello.auth.kid.slice(0, 64) : undefined;
       if (!SUPPORTED_VERSIONS.includes(hello.v)) return refuse('E_VERSION', 'no common protocol version', hello.role, kid);
+      // From here the answer may wait out a failure delay: give it room.
+      clearTimeout(entry.timer);
+      entry.timer = unref(setTimeout(() => refuse('E_TIMEOUT', 'handshake timed out'), HANDSHAKE_MS + FAIL_DELAY_MAX_MS));
       this.#admit(hello, nonce, origin).then(
         (r) => {
           if (done) return;
           if (this.#closed) return refuse('E_BUSY', 'hub is shutting down', hello.role, kid);
-          if (!r.ok) return refuse(r.code, r.msg, hello.role, kid);
+          if (!r.ok) {
+            if (!r.badProof) return refuse(r.code, r.msg, hello.role, kid);
+            // A failed proof is answered late, and holds its handshake slot until then.
+            entry.delay = unref(setTimeout(() => refuse(r.code, r.msg, hello.role, kid), this.#failureDelay()));
+            return;
+          }
           if (r.role === 'agent' && this.#agents.size >= this.#maxAgents) return refuse('E_BUSY', 'too many agents', 'agent', kid);
+          if (r.role === 'agent' && this.#sessionsOf(r.cred) >= (r.cred.maxSessions ?? DEFAULT_MAX_SESSIONS)) {
+            return refuse('E_BUSY', 'too many sessions for this credential', 'agent', kid);
+          }
           if (r.role === 'surface' && this.#surfaces.size >= this.#maxSurfaces) return refuse('E_BUSY', 'too many surfaces', 'surface');
-          finish();
+          entry.finish();
           if (!link.open) return;
           if (r.role === 'agent') this.#addAgent(link, hello, r.cred, r.proof, origin);
           else this.#addSurface(link, hello, r);
@@ -381,14 +547,20 @@ export class Broker {
     link.close();
   }
 
-  #authFailed(): void {
+  #sessionsOf(cred: AgentCredential): number {
+    let n = 0;
+    for (const a of this.#agents.values()) if (a.cred.kid === cred.kid) n++;
+    return n;
+  }
+
+  /** Count a failed proof and say how long to wait before answering it. */
+  #failureDelay(): number {
     const now = this.#now();
-    this.#failures = this.#failures.filter((t) => now - t < LOCK_WINDOW_MS);
+    this.#failures = this.#failures.filter((t) => now - t < FAIL_WINDOW_MS && t <= now);
     this.#failures.push(now);
-    if (this.#failures.length >= LOCK_FAILURES) {
-      this.#lockUntil = now + LOCK_MS;
-      this.#failures = [];
-    }
+    if (this.#failures.length > 64) this.#failures.splice(0, this.#failures.length - 64);
+    const n = this.#failures.length;
+    return Math.min(FAIL_DELAY_MAX_MS, FAIL_DELAY_MS * 2 ** Math.min(n - 1, 16));
   }
 
   /** Compute the expected peer proof; null when the fields are unusable. */
@@ -402,14 +574,11 @@ export class Broker {
 
   async #admit(f: HelloFrame, nonce: string, origin: string | undefined): Promise<Admitted> {
     if (f.role === 'agent') {
-      if (!f.auth) return { ok: false, code: 'E_AUTH', msg: 'authentication required' };
+      if (!f.auth) return { ok: false, code: 'E_AUTH', msg: 'authentication required', badProof: true };
       const cred = this.#creds.get(f.auth.kid);
       const expected = await this.#expectedProof(cred ? cred.key : this.#dummyKey, 'agent', f.auth.kid, nonce, f.cnonce);
       const match = expected !== null && timingSafeEqual(f.auth.proof, expected);
-      if (!cred || !match) {
-        this.#authFailed();
-        return { ok: false, code: 'E_AUTH', msg: 'authentication failed' };
-      }
+      if (!cred || !match) return { ok: false, code: 'E_AUTH', msg: 'authentication failed', badProof: true };
       if (origin !== undefined && !(Array.isArray(cred.origins) && originAllowed(origin, cred.origins))) {
         return { ok: false, code: 'E_ORIGIN', msg: 'origin not allowed for this agent' };
       }
@@ -444,10 +613,7 @@ export class Broker {
       const key = kid === manifest.app.id && hasOwn(keys, kid) && typeof keys![kid] === 'string' ? keys![kid]! : undefined;
       const expected = await this.#expectedProof(key ?? this.#dummyKey, 'surface', kid, nonce, f.cnonce);
       const match = expected !== null && timingSafeEqual(f.auth.proof, expected);
-      if (key === undefined || !match) {
-        this.#authFailed();
-        return { ok: false, code: 'E_AUTH', msg: 'authentication failed' };
-      }
+      if (key === undefined || !match) return { ok: false, code: 'E_AUTH', msg: 'authentication failed', badProof: true };
       proof = await hubProof(key, { role: 'surface', kid, nonce, cnonce: f.cnonce });
     }
     const digest = await manifestDigest(manifest);
@@ -466,16 +632,24 @@ export class Broker {
     link.send(encodeFrame(w));
   }
 
+  /** The name shown to the user: the credential's, else the declared one, cleaned. */
+  #displayName(cred: AgentCredential, declared: unknown): string {
+    if (typeof cred.name === 'string' && cred.name !== '') return cleanName(cred.name, MAX_AGENT_NAME);
+    const name = typeof declared === 'string' ? cleanName(declared, MAX_AGENT_NAME) : '';
+    return name !== '' ? name : cleanName(cred.kid, MAX_AGENT_NAME);
+  }
+
   #addAgent(link: Link, hello: HelloFrame, cred: AgentCredential, proof: string, origin: string | undefined): void {
     const id = `a${++this.#agentSeq}`;
     const a: AgentConn = {
       id,
       role: 'agent',
-      name: hello.name.slice(0, MAX_AGENT_NAME),
+      name: this.#displayName(cred, hello.name),
       cred,
       grants: new Map(),
       streams: new Map(),
-      buckets: new Map(),
+      attaching: new Set(),
+      refusals: new RefusalLimiter(this.#now, (count) => this.#audit({ kind: 'request', outcome: 'suppressed', agent: id, count })),
       lastPing: 0,
       peer: undefined as unknown as Peer,
     };
@@ -531,6 +705,7 @@ export class Broker {
     this.#agents.delete(a.id);
     for (const g of [...a.grants.values()]) this.#endGrant(g, 'agent');
     for (const st of [...a.streams.values()]) this.#dropStream(st, true);
+    a.refusals.flush();
     this.#audit({ kind: 'disconnect', outcome: code, role: 'agent', agent: a.id });
   }
 
@@ -539,31 +714,48 @@ export class Broker {
     this.#surfaces.delete(s.id);
     for (const g of [...s.grants.values()]) this.#endGrant(g, 'surface');
     for (const st of [...this.#streams.values()]) if (st.surface === s) this.#dropStream(st, false);
-    for (const a of this.#agents.values()) {
-      for (const k of [...a.buckets.keys()]) if (k.startsWith(`${s.id}|`)) a.buckets.delete(k);
-    }
+    const mark = `\n${s.id}|`;
+    for (const k of [...this.#buckets.keys()]) if (k.includes(mark)) this.#buckets.delete(k);
     this.#audit({ kind: 'disconnect', outcome: code, role: 'surface', surface: s.id });
     if (!this.#closed) this.#broadcastSurface('gone', s);
   }
 
   // ───────────────────────────── surface info and events ─────────────────────────────
 
-  #surfaceInfo(s: SurfaceConn, a: AgentConn): SurfaceInfo {
+  /** May this agent's credential attach to (and so hear about) this surface? */
+  #mayAttachTo(a: AgentConn, s: SurfaceConn): boolean {
+    return !Array.isArray(a.cred.surfaces) || originAllowed(s.origin, a.cred.surfaces);
+  }
+
+  /** The agent's grant on `s` if it is live, without ending it when it is not. */
+  #currentGrant(a: AgentConn, s: SurfaceConn): GrantRec | undefined {
     const g = a.grants.get(s.id);
+    return g !== undefined && this.#expiry(g) === null && this.#surfaces.get(s.id) === s ? g : undefined;
+  }
+
+  /**
+   * What an agent may know about a surface. The full URL and title only go to an agent
+   * whose live grant includes `observe`; anyone else gets the origin and the app's name.
+   */
+  #surfaceInfo(s: SurfaceConn, a: AgentConn): SurfaceInfo {
+    const g = this.#currentGrant(a, s);
+    const full = g !== undefined && g.scopes.includes('observe');
     return {
       s: s.id,
       origin: s.origin,
-      url: s.url,
-      title: s.title,
+      url: full ? s.url : s.origin,
+      title: full ? s.title : s.manifest.app.name,
       app: { ...s.manifest.app },
       profile: s.manifest.profile,
       digest: s.digest,
-      attached: g !== undefined && this.#expiry(g) === null && this.#surfaces.get(s.id) === s,
+      attached: g !== undefined,
     };
   }
 
   #broadcastSurface(kind: 'added' | 'gone' | 'changed', s: SurfaceConn): void {
     for (const a of this.#agents.values()) {
+      if (!this.#mayAttachTo(a, s)) continue;
+      if (kind === 'changed' && this.#currentGrant(a, s) === undefined) continue;
       try {
         a.peer.event('surface', { kind, surface: this.#surfaceInfo(s, a) });
       } catch {
@@ -703,47 +895,77 @@ export class Broker {
     this.#audit({ kind: 'grant.end', outcome: why, agent: a.id, surface: s.id });
   }
 
-  #bucket(a: AgentConn, s: SurfaceConn, scope: Scope): TokenBucket {
-    const k = `${s.id}|${scope}`;
-    let b = a.buckets.get(k);
+  /** The rate bucket of a credential (shared by all its sessions) on a surface, by scope. */
+  #bucket(a: AgentConn, s: SurfaceConn, scope: Scope | 'attach'): TokenBucket {
+    const k = `${a.cred.kid}\n${s.id}|${scope}`;
+    let b = this.#buckets.get(k);
     if (!b) {
-      b = new TokenBucket(this.#policy.rates[scope], undefined, this.#now);
-      a.buckets.set(k, b);
+      b = scope === 'attach' ? new TokenBucket(ATTACH_RATE, ATTACH_BURST, this.#now) : new TokenBucket(this.#policy.rates[scope], undefined, this.#now);
+      this.#buckets.set(k, b);
     }
     return b;
   }
 
   // ───────────────────────────── agent requests ─────────────────────────────
 
+  #requestRecord(a: AgentConn, kind: AuditKind, m: string, p: Record<string, unknown>, outcome: string): AuditInput {
+    const rec: AuditInput = { kind, outcome, agent: a.id, method: m.slice(0, 64) };
+    if (typeof p.s === 'string') rec.surface = p.s.slice(0, 32);
+    if (m === 'act' && typeof p.a === 'string') rec.action = p.a.slice(0, 64);
+    return rec;
+  }
+
   async #agentRequest(a: AgentConn, m: string, p: Record<string, unknown>): Promise<unknown> {
     const started = this.#now();
     const kind: AuditKind = m === 'surface.attach' ? 'attach' : m === 'surface.detach' ? 'detach' : 'request';
+    const ctx: ReqCtx = {};
+    const { s: _s, ...args } = p;
     const record = (outcome: string): void => {
-      const rec: AuditInput = { kind, outcome, agent: a.id, method: m.slice(0, 64), ms: Math.max(0, this.#now() - started) };
-      if (typeof p.s === 'string') rec.surface = p.s.slice(0, 32);
-      if (m === 'act' && typeof p.a === 'string') rec.action = p.a.slice(0, 64);
-      const { s: _s, ...args } = p;
+      const rec = this.#requestRecord(a, kind, m, p, outcome);
+      rec.ms = Math.max(0, this.#now() - started);
+      if (ctx.accepted !== undefined) rec.ref = ctx.accepted;
       this.#audit(rec, args);
     };
     try {
-      const r = await this.#dispatch(a, m, p);
-      if (kind !== 'request' || audited(m)) record('ok');
+      if ((audited(m) || m === 'surface.attach') && this.#auditUnavailable()) fail('E_INTERNAL', 'audit unavailable');
+      const r = await this.#dispatch(a, m, p, ctx);
+      if (ctx.accepted !== undefined || kind !== 'request' || audited(m)) record('ok');
       return r;
     } catch (e) {
       const err = e instanceof ReinsError ? e : new ReinsError('E_INTERNAL', 'internal error');
-      record(err.code);
+      // The outcome of an accepted request is always recorded; refusals by the hub are bounded.
+      if (ctx.accepted !== undefined || a.refusals.allow()) record(err.code);
       throw err;
     }
   }
 
-  #dispatch(a: AgentConn, m: string, p: Record<string, unknown>): unknown {
+  /**
+   * Write the `accepted` record of an audited request and wait until the sink has it.
+   * Refuses with `E_INTERNAL` when the audit is unavailable.
+   */
+  async #acceptRecord(a: AgentConn, m: string, p: Record<string, unknown>, ctx: ReqCtx): Promise<void> {
+    if (!this.#sink) return;
+    if (this.#auditUnavailable()) fail('E_INTERNAL', 'audit unavailable');
+    const kind: AuditKind = m === 'surface.attach' ? 'attach' : 'request';
+    const { s: _s, ...args } = p;
+    const q = this.#audit(this.#requestRecord(a, kind, m, p, 'accepted'), args, true);
+    if (q === undefined) fail('E_INTERNAL', 'audit unavailable');
+    ctx.accepted = q.seq;
+    try {
+      await q.written;
+    } catch {
+      fail('E_INTERNAL', 'audit unavailable');
+    }
+  }
+
+  #dispatch(a: AgentConn, m: string, p: Record<string, unknown>, ctx: ReqCtx): unknown {
     switch (m) {
       case 'hub.info':
         return this.info();
       case 'surfaces.list':
-        return { surfaces: [...this.#surfaces.values()].map((s) => this.#surfaceInfo(s, a)) };
+        return { surfaces: [...this.#surfaces.values()].filter((s) => this.#mayAttachTo(a, s)).map((s) => this.#surfaceInfo(s, a)) };
       case 'surface.attach':
-        return this.#attach(a, p);
+        return this.#attach(a, p, ctx);
       case 'surface.detach':
         return this.#detach(a, p);
       case 'stream.open':
@@ -751,7 +973,7 @@ export class Broker {
       case 'stream.close':
         return this.#streamClose(a, p);
       default:
-        return this.#forward(a, m, p);
+        return this.#forward(a, m, p, ctx);
     }
   }
 
@@ -769,22 +991,33 @@ export class Broker {
     return g;
   }
 
-  async #attach(a: AgentConn, p: Record<string, unknown>): Promise<unknown> {
+  async #attach(a: AgentConn, p: Record<string, unknown>, ctx: ReqCtx): Promise<unknown> {
     const s = this.#surfaceArg(p);
     if (!Array.isArray(p.scopes) || !p.scopes.every((x) => typeof x === 'string')) fail('E_BAD_ARGS', 'scopes must be a list of scopes');
     const reason = p.reason;
     if (reason !== undefined && (typeof reason !== 'string' || reason.length > MAX_REASON_CHARS)) fail('E_BAD_ARGS', 'reason must be a short string');
-    if (Array.isArray(a.cred.surfaces) && !originAllowed(s.origin, a.cred.surfaces)) fail('E_DENIED', 'this agent may not attach to this surface');
+    if (!this.#mayAttachTo(a, s)) fail('E_DENIED', 'this agent may not attach to this surface');
     const scopes = capScopes(p.scopes as Scope[], a.cred.scopes, this.#policy.scopes);
     if (scopes.length === 0) fail('E_SCOPE', 'none of the requested scopes is permitted');
     const decision = this.#policy.attach;
     if (decision === 'deny') fail('E_DENIED', 'attach denied by hub policy');
+    if (a.attaching.has(s.id)) fail('E_BUSY', 'an attach to this surface is already pending');
+    if (!this.#bucket(a, s, 'attach').take()) fail('E_RATE', 'too many attach requests');
 
-    const params: Record<string, unknown> = { agent: { id: a.id, name: a.name }, scopes };
-    if (typeof reason === 'string') params.reason = reason;
-    const opts: { ag: string; timeoutMs: number; c?: 1 } = { ag: a.id, timeoutMs: this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs };
-    if (decision === 'confirm') opts.c = 1;
-    const r = await s.peer.request<unknown>('attach', params, opts);
+    a.attaching.add(s.id);
+    let r: unknown;
+    try {
+      await this.#acceptRecord(a, 'surface.attach', p, ctx);
+      if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
+      if (this.#agents.get(a.id) !== a) fail('E_GONE', 'agent gone');
+      const params: Record<string, unknown> = { agent: { id: a.id, name: a.name }, scopes };
+      if (typeof reason === 'string') params.reason = reason;
+      const opts: { ag: string; timeoutMs: number; c?: 1 } = { ag: a.id, timeoutMs: this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs };
+      if (decision === 'confirm') opts.c = 1;
+      r = await s.peer.request<unknown>('attach', params, opts);
+    } finally {
+      a.attaching.delete(s.id);
+    }
 
     if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
     if (this.#agents.get(a.id) !== a) {
@@ -823,7 +1056,7 @@ export class Broker {
     return {};
   }
 
-  async #forward(a: AgentConn, m: string, p: Record<string, unknown>): Promise<unknown> {
+  async #forward(a: AgentConn, m: string, p: Record<string, unknown>, ctx: ReqCtx): Promise<unknown> {
     const s = this.#surfaceArg(p);
     const g = this.#requireGrant(a, s);
     const scope = methodScope(m);
@@ -847,6 +1080,12 @@ export class Broker {
     const timeoutMs = m === 'act' ? this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs : this.#limits.reqTimeoutMs;
     const opts: { ag: string; timeoutMs: number; c?: 1 } = { ag: a.id, timeoutMs };
     if (c === 1) opts.c = 1;
+    if (audited(m)) {
+      // On record before it can happen: a crash from here on leaves an `accepted` record.
+      await this.#acceptRecord(a, m, p, ctx);
+      if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
+      if (this.#currentGrant(a, s) !== g) fail('E_NOT_ATTACHED', 'not attached to this surface');
+    }
     return s.peer.request(m, fwd, opts);
   }
 
@@ -870,6 +1109,8 @@ export class Broker {
 
   async #streamOpen(a: AgentConn, p: Record<string, unknown>): Promise<unknown> {
     const s = this.#surfaceArg(p);
+    // A pointer stream draws the cursor at any point: off wherever raw coordinates are.
+    if (!this.#policy.coordinates) fail('E_DENIED', 'pointer streams are off under this hub policy');
     const g = this.#requireGrant(a, s);
     if (!g.scopes.includes('cursor')) fail('E_SCOPE', 'grant lacks scope cursor');
     if (!this.#bucket(a, s, 'cursor').take()) fail('E_RATE', 'rate limit exceeded');
@@ -935,19 +1176,27 @@ export class Broker {
       return;
     }
     const n = f.points.length;
-    if (!st.rate.take(n) || !st.credit.consume(n)) {
+    const end = (f.flags & PTR_FLAG_END) !== 0;
+    // A frame with no points carries nothing to draw unless it ends the stroke.
+    if (n === 0 && !end) return;
+    // Every forwarded frame costs at least one token, so empty END frames are bounded too.
+    if (!st.rate.take(Math.max(1, n)) || !st.credit.consume(n)) {
       this.#overrun(st);
       return;
     }
-    if ((f.flags & PTR_FLAG_DROPPABLE) !== 0 && (f.flags & PTR_FLAG_END) === 0 && st.surface.peer.bufferedAmount > DROP_BUFFER_BYTES) {
+    const buffered = st.surface.peer.bufferedAmount;
+    if (buffered > STALL_BUFFER_BYTES) {
+      // The surface is not draining what it is sent: stop feeding it.
+      this.#overrun(st);
+      return;
+    }
+    if ((f.flags & PTR_FLAG_DROPPABLE) !== 0 && !end && buffered > DROP_BUFFER_BYTES) {
       // The surface never sees these points, so it will never return their credit: refund it.
       st.credit.grant(n);
-      if (n > 0) {
-        try {
-          a.peer.flow(st.ch, n);
-        } catch {
-          // ignore
-        }
+      try {
+        a.peer.flow(st.ch, n);
+      } catch {
+        // ignore
       }
       return;
     }
@@ -981,26 +1230,115 @@ export class Broker {
 
   // ───────────────────────────── audit ─────────────────────────────
 
-  #audit(input: AuditInput, args?: Record<string, unknown>): void {
+  /** True while audited requests must be refused: the sink failed, or the backlog is too long. */
+  #auditUnavailable(): boolean {
+    return this.#sink !== undefined && (this.#auditFailed || this.#auditQueue.length > AUDIT_BACKLOG_MAX);
+  }
+
+  #auditConnFailure(input: AuditInput): void {
+    if (this.#connRefusals.allow()) this.#audit(input);
+  }
+
+  /**
+   * Queue a record. Its `seq` is fixed now, so records keep the order of events. With
+   * `wait`, also returns a promise that settles when the sink has taken the record, or
+   * rejects when the sink throws on it. Returns undefined when nothing was queued.
+   */
+  #audit(input: AuditInput, args?: Record<string, unknown>, wait = false): { seq: number; written: Promise<void> } | undefined {
     const sink = this.#sink;
-    if (!sink) return;
-    const base: Record<string, unknown> = { seq: ++this.#auditSeq, ts: this.#now() };
-    for (const [k, v] of Object.entries(input)) if (v !== undefined) base[k] = v;
-    this.#auditTail = this.#auditTail
-      .then(async () => {
-        if (args !== undefined) {
+    if (!sink) return undefined;
+    if (this.#auditQueue.length >= AUDIT_QUEUE_MAX) {
+      this.#auditLost++;
+      return undefined;
+    }
+    const rec: Record<string, unknown> = { seq: ++this.#auditSeq, ts: this.#now() };
+    for (const [k, v] of Object.entries(input)) if (v !== undefined) rec[k] = v;
+    const q: QueuedRecord = { rec, hashed: false };
+    if (args !== undefined) (q as { args?: Record<string, unknown> }).args = args;
+    let written: Promise<void> = Promise.resolve();
+    if (wait) {
+      written = new Promise<void>((resolve, reject) => {
+        q.done = { resolve, reject };
+      });
+    }
+    this.#auditQueue.push(q);
+    if (!this.#auditFailed) void this.#drainAudit();
+    return { seq: rec.seq as number, written };
+  }
+
+  /** Write queued records in order. One drain runs at a time. */
+  #drainAudit(): Promise<void> {
+    if (this.#auditDraining) return this.#auditDraining;
+    const sink = this.#sink;
+    if (!sink) return Promise.resolve();
+    let release!: () => void;
+    // Set before the loop starts, so a record queued from inside it joins this drain.
+    this.#auditDraining = new Promise<void>((r) => (release = r));
+    const running = this.#auditDraining;
+    this.#runDrain(sink)
+      .catch((e: unknown) => this.#auditSinkFailed(e))
+      .finally(() => {
+        this.#auditDraining = undefined;
+        release();
+        // Anything queued between the loop's last look and now.
+        if (this.#auditQueue.length > 0 && !this.#auditFailed) void this.#drainAudit();
+      });
+    return running;
+  }
+
+  async #runDrain(sink: AuditSink): Promise<void> {
+    for (;;) {
+      const q = this.#auditQueue[0];
+      if (q === undefined) {
+        if (this.#auditLost > 0) {
+          const count = this.#auditLost;
+          this.#auditLost = 0;
+          this.#audit({ kind: 'audit', outcome: 'lost', count });
+          continue;
+        }
+        // Drained, and the last write (if any) went through.
+        this.#auditFailed = false;
+        return;
+      }
+      if (!q.hashed) {
+        if (q.args !== undefined) {
           try {
-            base.args = await sha256(canonicalJson(args));
+            q.rec.args = await sha256(canonicalJson(q.args));
           } catch {
-            base.args = 'invalid';
+            q.rec.args = 'invalid';
           }
         }
-        base.prev = this.#auditPrev;
-        const hash = await auditHash(this.#auditPrev, base as unknown as AuditRecord);
-        this.#auditPrev = hash;
-        base.hash = hash;
-        sink.write(base as unknown as AuditRecord);
-      })
-      .catch(noop);
+        q.rec.prev = this.#auditPrev;
+        q.rec.hash = await auditHash(this.#auditPrev, q.rec as unknown as AuditRecord, this.#auditKey);
+        q.hashed = true;
+      }
+      try {
+        sink.write(q.rec as unknown as AuditRecord);
+      } catch (e) {
+        // Fail closed: keep the record (its hash is already chained) and try again later.
+        this.#auditSinkFailed(e);
+        return;
+      }
+      this.#auditQueue.shift();
+      this.#auditPrev = q.rec.hash as string;
+      this.#auditHead = { seq: q.rec.seq as number, hash: q.rec.hash as string };
+      q.done?.resolve();
+    }
+  }
+
+  #auditSinkFailed(e: unknown): void {
+    this.#auditFailed = true;
+    for (const w of this.#auditQueue) {
+      w.done?.reject(e);
+      w.done = undefined;
+    }
+    if (!this.#closed && this.#auditRetry === undefined) {
+      this.#auditRetry = unref(
+        setTimeout(() => {
+          this.#auditRetry = undefined;
+          void this.#drainAudit();
+        }, AUDIT_RETRY_MS),
+      );
+    }
   }
 }

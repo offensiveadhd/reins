@@ -74,27 +74,27 @@ describe('agent authentication', () => {
     expect(got[1]).toMatchObject({ t: 'bye', code: 'E_VERSION' });
   });
 
-  it('locks out new connections for 30 s after 5 failed proofs within a minute', async () => {
+  it('answers failed proofs late, each recent failure doubling the delay, and never delays a correct one', async () => {
     let t = 1_000_000;
     ({ broker } = makeBroker({ now: () => t }));
-    for (let i = 0; i < 5; i++) await rejectsWith(connectAgent(broker, { key: randomToken(32) }), 'E_AUTH');
-    // The right key is refused too while locked.
-    await rejectsWith(connectAgent(broker), 'E_AUTH');
-    t += 29_000;
-    await rejectsWith(connectAgent(broker), 'E_AUTH');
-    t += 1_001;
-    const a = await connectAgent(broker);
-    expect(a.session).toBe('a1');
-  });
-
-  it('does not lock out on failures spread over more than a minute', async () => {
-    let t = 1_000_000;
-    ({ broker } = makeBroker({ now: () => t }));
-    for (let i = 0; i < 6; i++) {
-      await rejectsWith(connectAgent(broker, { key: randomToken(32) }), 'E_AUTH');
-      t += 20_000;
-    }
-    await connectAgent(broker);
+    const timed = async (p: Promise<unknown>): Promise<number> => {
+      const t0 = performance.now();
+      await p.catch(() => {});
+      return performance.now() - t0;
+    };
+    const d1 = await timed(rejectsWith(connectAgent(broker, { key: randomToken(32) }), 'E_AUTH'));
+    const d2 = await timed(rejectsWith(connectAgent(broker, { key: randomToken(32) }), 'E_AUTH'));
+    const d3 = await timed(rejectsWith(connectAgent(broker, { key: randomToken(32) }), 'E_AUTH'));
+    expect(d1).toBeGreaterThanOrEqual(190);
+    expect(d2).toBeGreaterThanOrEqual(390);
+    expect(d3).toBeGreaterThanOrEqual(790);
+    // The right key goes straight through.
+    const ok = await timed(connectAgent(broker));
+    expect(ok).toBeLessThan(150);
+    // Failures older than a minute no longer count.
+    t += 60_001;
+    const d4 = await timed(rejectsWith(connectAgent(broker, { key: randomToken(32) }), 'E_AUTH'));
+    expect(d4).toBeLessThan(390);
   });
 });
 
@@ -196,12 +196,15 @@ describe('capacity and shutdown', () => {
     expect(info).toMatchObject({ name: 'test-hub', v: ['0.1'], profile: 'open', agents: 1, surfaces: 0 });
   });
 
-  it('surface URL and origin show up in surfaces.list', async () => {
+  it('surface origin shows up in surfaces.list, the URL and title once the agent may observe', async () => {
     ({ broker } = makeBroker());
     const a = await connectAgent(broker);
     await connectSurface(broker);
     const r = await a.peer.request<{ surfaces: Array<Record<string, unknown>> }>('surfaces.list');
     expect(r.surfaces).toHaveLength(1);
-    expect(r.surfaces[0]).toMatchObject({ s: 's1', origin: ORIGIN, url: `${ORIGIN}/`, title: 'Brew', attached: false, profile: 'open' });
+    expect(r.surfaces[0]).toMatchObject({ s: 's1', origin: ORIGIN, url: ORIGIN, title: 'Brew Kiosk', attached: false, profile: 'open' });
+    await a.peer.request('surface.attach', { s: 's1', scopes: ['observe'] });
+    const r2 = await a.peer.request<{ surfaces: Array<Record<string, unknown>> }>('surfaces.list');
+    expect(r2.surfaces[0]).toMatchObject({ s: 's1', origin: ORIGIN, url: `${ORIGIN}/`, title: 'Brew', attached: true });
   });
 });

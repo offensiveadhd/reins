@@ -1,15 +1,26 @@
 /**
  * Audit records and the hash chain (SPEC 13). Isomorphic: no Node imports.
  */
-import { canonicalJson, sha256, timingSafeEqual } from '@reins/core';
+import { canonicalJson, hmacSha256, sha256, timingSafeEqual } from '@reins/core';
 import type { Role } from '@reins/core';
 
-export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.end' | 'request' | 'stream';
+/** `audit` records are about the log itself (`outcome: "lost"`). */
+export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.end' | 'request' | 'stream' | 'audit';
 
 /**
- * One audit record. `hash = sha256(prev + "\n" + canonicalJson(record without hash))`.
- * Arguments appear only as `args`, the SHA-256 of their canonical JSON. Fields that do
- * not apply are absent.
+ * One audit record. `hash = sha256(prev + "\n" + canonicalJson(record without hash))`,
+ * or, when the hub has an audit key, `HMAC-SHA256(key, same text)`. Arguments appear only
+ * as `args`, the SHA-256 of their canonical JSON. Fields that do not apply are absent.
+ *
+ * An audited request (`act`, `ui.*`, `nav.*`, `show.view`, `surface.attach`) that passes
+ * the hub's checks produces two records: one with `outcome: "accepted"`, written before
+ * the request is forwarded to the surface, then one with the final outcome and `ref`, the
+ * `seq` of its `accepted` record. A refusal by the hub itself is a single record.
+ *
+ * When refusals come faster than the hub records them (20 per second per connection,
+ * 20 failed connections per second overall), the excess is counted and summarised by one
+ * record with `outcome: "suppressed"` and `count`. Records that could not be queued while
+ * the sink was failing are summarised the same way with `outcome: "lost"`.
  */
 export interface AuditRecord {
   seq: number;
@@ -35,15 +46,33 @@ export interface AuditRecord {
   args?: string;
   /** Duration in milliseconds. */
   ms?: number;
+  /** Outcome records of accepted requests: the `seq` of the `accepted` record. */
+  ref?: number;
+  /** `suppressed` and `lost` summaries: how many records they stand for. */
+  count?: number;
   /** Hash of the previous record; empty for the first record of a chain. */
   prev: string;
   hash: string;
 }
 
 export interface AuditSink {
+  /** Persist one record. Throwing marks the audit unavailable: the hub then fails closed. */
   write(record: AuditRecord): void;
   /** Where an existing log ends, so a new broker continues the same chain. Optional. */
   readonly last?: { seq: number; hash: string };
+}
+
+/** Where a chain ends: the `seq` and `hash` of its last record. */
+export interface AuditHead {
+  seq: number;
+  hash: string;
+}
+
+export interface VerifyOptions {
+  /** The audit key: verify a keyed (HMAC-SHA256) chain. */
+  key?: string;
+  /** Also require the log to end exactly here. This is what reveals a cut-off tail. */
+  head?: AuditHead;
 }
 
 /** An in-memory sink, mostly for tests and in-page brokers. */
@@ -57,19 +86,27 @@ export function memoryAudit(): AuditSink & { records: AuditRecord[] } {
   };
 }
 
-/** The hash a record must carry, given the previous record's hash. */
-export function auditHash(prev: string, record: Omit<AuditRecord, 'hash'> & { hash?: string }): Promise<string> {
+/**
+ * The hash a record must carry, given the previous record's hash: SHA-256, or
+ * HMAC-SHA256 under `key` for a keyed chain.
+ */
+export function auditHash(prev: string, record: Omit<AuditRecord, 'hash'> & { hash?: string }, key?: string): Promise<string> {
   const { hash: _ignored, ...rest } = record;
-  return sha256(`${prev}\n${canonicalJson(rest)}`);
+  const text = `${prev}\n${canonicalJson(rest)}`;
+  return key !== undefined ? hmacSha256(key, text) : sha256(text);
 }
 
 /**
  * Check a whole log: sequence numbers count up from 1 without gaps, every `prev` is the
  * previous record's `hash` (the first is empty), and every `hash` matches its record.
- * `badSeq` is the sequence number of the first record that fails.
+ * With `opts.key` the hashes must be the keyed HMAC; with `opts.head` the log must end
+ * exactly at that record. `badSeq` is the sequence number of the first record that
+ * fails, or for a log that ends early, the first missing one.
  */
-export async function verifyAuditChain(records: AuditRecord[]): Promise<{ ok: boolean; badSeq?: number }> {
+export async function verifyAuditChain(records: AuditRecord[], opts: VerifyOptions = {}): Promise<{ ok: boolean; badSeq?: number }> {
   if (!Array.isArray(records)) return { ok: false };
+  const key = opts?.key;
+  if (key !== undefined && (typeof key !== 'string' || key.length === 0)) return { ok: false };
   let prev = '';
   let seq = 0;
   for (const r of records) {
@@ -78,13 +115,19 @@ export async function verifyAuditChain(records: AuditRecord[]): Promise<{ ok: bo
     if (r.seq !== seq + 1 || r.prev !== prev || typeof r.hash !== 'string') return { ok: false, badSeq };
     let h: string;
     try {
-      h = await auditHash(prev, r);
+      h = await auditHash(prev, r, key);
     } catch {
       return { ok: false, badSeq };
     }
     if (!timingSafeEqual(h, r.hash)) return { ok: false, badSeq };
     prev = r.hash;
     seq = r.seq;
+  }
+  const head = opts?.head;
+  if (head !== undefined) {
+    if (head === null || typeof head !== 'object' || !Number.isSafeInteger(head.seq) || typeof head.hash !== 'string') return { ok: false };
+    if (seq !== head.seq) return { ok: false, badSeq: Math.min(seq, head.seq) + 1 };
+    if (seq === 0 ? head.hash !== '' : !timingSafeEqual(prev, head.hash)) return { ok: false, badSeq: seq };
   }
   return { ok: true };
 }

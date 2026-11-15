@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ReinsError } from '@reins/core';
 import type { Broker } from '../src/broker.js';
-import { connectAgent, connectSurface, flush, makeBroker, rejectsWith, until } from './helpers.js';
+import { KEY, KEY2, connectAgent, connectSurface, flush, makeBroker, rejectsWith, until } from './helpers.js';
 
 let broker: Broker | undefined;
 afterEach(() => {
@@ -32,11 +32,18 @@ describe('forwarding checks', () => {
     expect(s.reqs.filter((x) => x.m === 'observe')).toHaveLength(1);
   });
 
-  it('rate buckets are per agent, surface and scope', async () => {
+  it('rate buckets are per credential, surface and scope', async () => {
     const t = 1_000_000;
-    ({ broker } = makeBroker({ now: () => t, policy: { profile: 'open', rates: { observe: 1, show: 1 } } }));
+    ({ broker } = makeBroker({
+      now: () => t,
+      policy: { profile: 'open', rates: { observe: 1, show: 1 } },
+      agents: [
+        { kid: 'default', key: KEY },
+        { kid: 'other', key: KEY2 },
+      ],
+    }));
     const a = await connectAgent(broker);
-    const b = await connectAgent(broker);
+    const b = await connectAgent(broker, { kid: 'other', key: KEY2 });
     await connectSurface(broker);
     await connectSurface(broker);
     for (const ag of [a, b]) for (const s of ['s1', 's2']) await ag.peer.request('surface.attach', { s, scopes: ['observe', 'show'] });

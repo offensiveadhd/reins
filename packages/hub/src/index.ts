@@ -3,3 +3,5 @@ export * from './broker.js';
 export { startHub } from './server.js';
 export type { HubOptions, Hub } from './server.js';
 export { fileAudit } from './file-audit.js';
+export type { FileAuditOptions } from './file-audit.js';
+export { restrictToOwner } from './owner-only.js';
