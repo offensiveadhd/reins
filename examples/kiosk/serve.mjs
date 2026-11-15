@@ -1,0 +1,106 @@
+// Static file server for the Brew Kiosk demo. Node built-ins only.
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const publicDir = path.join(here, 'public');
+const repoRoot = path.resolve(here, '..', '..');
+
+// Extra routes served from the repository (these files may not exist yet: 404).
+const extra = new Map([
+  ['/reins-driver.js', path.join(repoRoot, 'packages', 'driver', 'dist', 'reins-driver.js')],
+  ['/reins-driver.js.map', path.join(repoRoot, 'packages', 'driver', 'dist', 'reins-driver.js.map')],
+  ['/reins-agent.browser.js', path.join(repoRoot, 'packages', 'agent', 'dist', 'reins-agent.browser.js')],
+  ['/reins-agent.browser.js.map', path.join(repoRoot, 'packages', 'agent', 'dist', 'reins-agent.browser.js.map')],
+]);
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+const CSP =
+  "default-src 'self'; connect-src 'self' ws://127.0.0.1:7346 ws://localhost:7346; img-src 'self' data:; " +
+  "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+function argPort() {
+  const i = process.argv.indexOf('--port');
+  if (i !== -1 && process.argv[i + 1]) return process.argv[i + 1];
+  const eq = process.argv.find((a) => a.startsWith('--port='));
+  return eq ? eq.slice('--port='.length) : undefined;
+}
+const port = Number(argPort() ?? process.env.PORT ?? 5173);
+if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  console.error('invalid port');
+  process.exit(1);
+}
+
+function send(res, status, body, type = 'text/plain; charset=utf-8', head = false) {
+  res.writeHead(status, {
+    'Content-Type': type,
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': CSP,
+  });
+  res.end(head ? undefined : body);
+}
+
+// Map a URL pathname to a file inside publicDir, or null if unsafe.
+function resolvePublic(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) return null;
+  if (decoded.endsWith('/')) decoded += 'index.html';
+  const file = path.resolve(publicDir, '.' + decoded);
+  if (file !== publicDir && !file.startsWith(publicDir + path.sep)) return null;
+  return file;
+}
+
+const server = http.createServer(async (req, res) => {
+  const head = req.method === 'HEAD';
+  if (req.method !== 'GET' && !head) {
+    res.setHeader('Allow', 'GET, HEAD');
+    return send(res, 405, 'Method Not Allowed');
+  }
+  let pathname;
+  try {
+    pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+  } catch {
+    return send(res, 400, 'Bad Request');
+  }
+  const file = extra.get(pathname) ?? resolvePublic(pathname);
+  if (!file) return send(res, 400, 'Bad Request');
+  try {
+    const data = await readFile(file);
+    const type = TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Content-Length': data.length,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': CSP,
+    });
+    res.end(head ? undefined : data);
+  } catch {
+    send(res, 404, 'Not Found', undefined, head);
+  }
+});
+
+server.listen(port, '127.0.0.1', () => {
+  console.log(`Brew Kiosk listening on http://127.0.0.1:${server.address().port}`);
+});
