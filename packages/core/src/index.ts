@@ -1,1 +1,13 @@
 export * from './protocol.js';
+export { encodeFrame, decodeFrame, encodePointer, decodePointer, binaryKind, utf8Length } from './codec.js';
+export { validate, checkSchema, schemaSignature } from './schema.js';
+export { validateManifest, canonicalJson, manifestDigest, renderCard } from './manifest.js';
+export { resolvePolicy, decideAction, stricter, capScopes, methodScope, navAllowed, originAllowed } from './policy.js';
+export { diffNodes, applyOps, renderTree, renderOps, renderObservation } from './observe.js';
+export { mergeDiff, mergeApply } from './merge.js';
+export { TokenBucket, CreditWindow, CreditGranter, PointerCoalescer, playbackRate } from './flow.js';
+export { randomToken, b64urlEncode, b64urlDecode, sha256, hmacSha256, timingSafeEqual, peerProof, hubProof } from './crypto.js';
+export { linkPair, wsLink, portLink } from './link.js';
+export type { WebSocketLike, MessagePortLike } from './link.js';
+export { Peer, clientHandshake } from './rpc.js';
+export type { PeerHandlers } from './rpc.js';

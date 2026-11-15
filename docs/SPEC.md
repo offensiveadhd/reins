@@ -328,6 +328,13 @@ revision returns `{base, ops}` with `set` and `del` operations. Any other `since
 returns a full snapshot. A subscribed agent gets `evt ui {rev}` when the tree changes,
 at most once per 100 ms, and asks for the delta when it wants it.
 
+**Applying a delta.** Ops apply in order. A `set` whose handle is already in the tree
+replaces that node in place. A `set` with a new handle is inserted right after the
+node of the preceding op when that op was a `set`, and at the front of the list
+otherwise. To place a new node, a delta may therefore repeat an unchanged neighbour
+as an anchor. `diffNodes` and `applyOps` implement this rule and every implementation
+MUST use them, or match them exactly.
+
 **Text rendering.** `renderTree` and `renderOps` turn observations into the compact
 form a model reads, one node per line, children indented one space under `p`:
 
@@ -510,8 +517,8 @@ originAllowed(origin: string, patterns: string[]): boolean
 diffNodes(prev: UiNode[], next: UiNode[]): TreeOp[]
 applyOps(nodes: UiNode[], ops: TreeOp[]): UiNode[]
 renderTree(nodes: UiNode[]): string
-renderOps(ops: TreeOp[]): string
-renderObservation(o: Observation): string                      // header line plus tree or delta
+renderOps(ops: TreeOp[], prev?: UiNode[]): string              // with `prev`, new (+) and replaced (~) nodes are told apart and anchors are hidden
+renderObservation(o: Observation, prev?: UiNode[]): string     // header line plus tree or delta
 
 // state deltas (RFC 7396)
 mergeDiff(from: unknown, to: unknown): unknown                 // undefined when equal
@@ -564,7 +571,10 @@ clientHandshake(link: Link, hello: { role: Role; name: string; kid?: string; key
 
 `Peer` answers `ping` itself, turns a thrown `ReinsError` into an error response and
 anything else into `E_INTERNAL`, fails pending requests with `E_GONE` when the link
-closes, and closes the link on a malformed frame.
+closes, and closes the link on a malformed frame. It runs no timers of its own: the
+owner of a connection (broker, driver, agent client) sends `ping` when the link has
+been idle for `heartbeatMs` and drops a peer whose `lastSeen` is older than
+2.5 × `heartbeatMs`.
 
 ### `@reins/hub`
 

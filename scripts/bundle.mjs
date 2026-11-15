@@ -11,6 +11,8 @@ const common = {
   target: 'es2022',
   sourcemap: true,
   logLevel: 'info',
+  // Node-only code paths (token file lookup) are behind runtime checks and never run in a page.
+  external: ['node:*'],
   alias: {
     '@reins/hub/broker': src('hub', 'broker.ts'),
     '@reins/core': src('core'),
