@@ -13,7 +13,9 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "hub": "node packages/hub/dist/cli.js",
-    "demo": "node examples/kiosk/serve.mjs"
+    "reins": "node packages/agent/dist/cli.js",
+    "demo": "node examples/kiosk/serve.mjs",
+    "demo:agent": "node examples/kiosk/agent-demo.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
