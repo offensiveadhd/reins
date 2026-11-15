@@ -187,6 +187,11 @@ Signature syntax: `name: type`, `?` marks optional, enums as quoted alternatives
 `int a..b` and `num a..b` for ranges, `str`, `bool`, `[T]` for arrays, `{...}` for
 objects. The decision tag is what policy says for that action. `allow` has no tag.
 
+A manifest names its profile but does not carry policy overrides, so a card rendered
+on the agent side shows the profile's decision for each risk tier. Where an app
+overrides single actions, or the hub's policy is stricter, the tag can be more
+permissive than what happens: the refusal (`E_DENIED`, `E_CONSENT`) is the truth.
+
 ## 8. Grants and scopes
 
 Scopes, in canonical order:
