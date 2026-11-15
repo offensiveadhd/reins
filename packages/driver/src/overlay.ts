@@ -35,7 +35,7 @@ const CSS = `
 --r-fg:#16161d;--r-muted:#5c5d6e;--r-glass:rgba(255,255,255,.86);--r-card:#fff;--r-line:rgba(22,22,40,.12);--r-soft:#f0f0f5;--r-soft-h:#e5e5ee;
 --r-accent:#5b5bf6;--r-accent-h:#4a49e6;--r-ok:#16a34a;--r-warn:#d97706;--r-danger:#dc2626;--r-danger-h:#c11f1f;
 --r-shadow:0 10px 30px rgba(16,16,48,.16),0 2px 6px rgba(16,16,48,.10);
-font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:var(--r-fg);-webkit-font-smoothing:antialiased}
+font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif!important;color:var(--r-fg)!important;-webkit-font-smoothing:antialiased!important}
 @media (prefers-color-scheme:dark){:host{--r-fg:#f1f1f6;--r-muted:#a3a4b5;--r-glass:rgba(30,30,38,.86);--r-card:#1d1d25;--r-line:rgba(255,255,255,.12);--r-soft:#2b2b36;--r-soft-h:#363644;
 --r-accent:#7c7cff;--r-accent-h:#8f8fff;--r-shadow:0 10px 30px rgba(0,0,0,.45),0 2px 6px rgba(0,0,0,.35)}}
 *,*::before,*::after{box-sizing:border-box}
@@ -53,6 +53,8 @@ button.danger{background:var(--r-danger);color:#fff}button.danger:hover{backgrou
 .chip{position:absolute;left:17px;top:21px;max-width:240px;padding:3px 9px;border-radius:999px;background:var(--c);color:var(--cf);font-weight:600;font-size:12px;line-height:18px;
 white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 8px rgba(0,0,0,.22)}
 .chip:empty{display:none}
+.cursor.flip-x .chip{left:auto;right:12px}
+.cursor.flip-y .chip{top:auto;bottom:10px}
 .ripple{position:fixed;left:0;top:0;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid var(--reins-cursor,#5b5bf6);opacity:0;animation:r-ripple .55s ease-out}
 @keyframes r-ripple{0%{transform:scale(.3);opacity:.9}100%{transform:scale(1.5);opacity:0}}
 .pill{position:fixed;right:16px;bottom:16px;display:flex;align-items:center;gap:10px;max-width:min(480px,calc(100vw - 32px));padding:5px 5px 5px 13px;border-radius:999px;
@@ -314,6 +316,11 @@ export class Overlay implements CursorView {
 
   position(x: number, y: number): void {
     this.#cursor.style.setProperty('transform', `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0)`);
+    const el = this.#doc.documentElement;
+    const w = el?.clientWidth ?? 0;
+    const h = el?.clientHeight ?? 0;
+    this.#cursor.classList.toggle('flip-x', w > 0 && x > w - 270);
+    this.#cursor.classList.toggle('flip-y', h > 0 && y > h - 56);
   }
   cursorVisible(on: boolean): void {
     this.#cursor.classList.toggle('on', on);
