@@ -1,0 +1,660 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { PTR_FLAG_DROPPABLE, PTR_FLAG_END, PTR_INITIAL_CREDIT, PTR_MAX_POINTS, ReinsError, applyOps, decodePointer } from '@reins/core';
+import type { Observation, TreeOp, UiNode } from '@reins/core';
+import { connect } from '../src/index.js';
+import type { ReinsClient, SurfaceHandle } from '../src/index.js';
+import { FakeHub, KEY, defaultRespond, surfaceInfo, tick } from './fakehub.js';
+import type { FakeOptions } from './fakehub.js';
+
+async function setup(o: FakeOptions = {}): Promise<{ hub: FakeHub; client: ReinsClient }> {
+  const hub = new FakeHub(o);
+  const client = await connect({ link: hub.link, key: KEY, name: 'tester' });
+  await hub.ready;
+  return { hub, client };
+}
+
+async function attached(o: FakeOptions = {}, scopes?: any[]): Promise<{ hub: FakeHub; client: ReinsClient; h: SurfaceHandle }> {
+  const r = await setup(o);
+  const h = await r.client.attach('s1', scopes ? { scopes } : {});
+  return { ...r, h };
+}
+
+const node = (h: string, role = 'button', name?: string, p?: string): UiNode => ({ h, role, ...(name !== undefined && { name }), ...(p !== undefined && { p }) });
+
+describe('connect', () => {
+  it('authenticates with the right key and exposes the session', async () => {
+    const { hub, client } = await setup();
+    expect(client.session).toBe('a1');
+    expect(hub.helloSeen).toMatchObject({ role: 'agent', name: 'tester', auth: { kid: 'default' } });
+    expect(JSON.stringify(hub.helloSeen)).not.toContain(KEY);
+    client.close();
+  });
+
+  it('fails with E_AUTH on a wrong key', async () => {
+    const hub = new FakeHub();
+    const err = await connect({ link: hub.link, key: 'wrong-key' }).catch((e) => e);
+    expect(err).toBeInstanceOf(ReinsError);
+    expect(err.code).toBe('E_AUTH');
+    expect(err.message).not.toContain('wrong-key');
+  });
+
+  it('rejects a hub that proves with another key', async () => {
+    const hub = new FakeHub({ hubKey: 'squatter-key' });
+    const err = await connect({ link: hub.link, key: KEY }).catch((e) => e);
+    expect(err).toBeInstanceOf(ReinsError);
+    expect(err.code).toBe('E_AUTH');
+  });
+
+  it('uses the kid and name options', async () => {
+    const hub = new FakeHub();
+    // the fake derives the proof from the kid the agent sent, so any kid works
+    const c = await connect({ link: hub.link, key: KEY, kid: 'ci', name: 'bot' });
+    expect(hub.helloSeen).toMatchObject({ name: 'bot', auth: { kid: 'ci' } });
+    c.close();
+  });
+
+  it('defaults the name to reins-agent', async () => {
+    const hub = new FakeHub();
+    await connect({ link: hub.link, key: KEY });
+    expect(hub.helloSeen?.name).toBe('reins-agent');
+  });
+
+  it('fails without any key', async () => {
+    const saved = { t: process.env['REINS_TOKEN'], f: process.env['REINS_TOKEN_FILE'] };
+    delete process.env['REINS_TOKEN'];
+    delete process.env['REINS_TOKEN_FILE'];
+    const cwd = process.cwd();
+    const dir = mkdtempSync(join(tmpdir(), 'reins-nokey-'));
+    try {
+      process.chdir(dir);
+      const hub = new FakeHub();
+      await expect(connect({ link: hub.link })).rejects.toMatchObject({ code: 'E_AUTH' });
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+      if (saved.t !== undefined) process.env['REINS_TOKEN'] = saved.t;
+      if (saved.f !== undefined) process.env['REINS_TOKEN_FILE'] = saved.f;
+    }
+  });
+
+  it('reads the key from REINS_TOKEN_FILE (Node), trimmed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reins-key-'));
+    const saved = { t: process.env['REINS_TOKEN'], f: process.env['REINS_TOKEN_FILE'] };
+    try {
+      const file = join(dir, 'token');
+      writeFileSync(file, `  ${KEY}\n`);
+      delete process.env['REINS_TOKEN'];
+      process.env['REINS_TOKEN_FILE'] = file;
+      const hub = new FakeHub();
+      const c = await connect({ link: hub.link });
+      expect(c.session).toBe('a1');
+      // REINS_TOKEN wins over the file
+      process.env['REINS_TOKEN'] = 'not-the-key';
+      const hub2 = new FakeHub();
+      await expect(connect({ link: hub2.link })).rejects.toMatchObject({ code: 'E_AUTH' });
+    } finally {
+      for (const [k, v] of [['REINS_TOKEN', saved.t], ['REINS_TOKEN_FILE', saved.f]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('client', () => {
+  it('info and surfaces', async () => {
+    const { hub, client } = await setup();
+    expect(await client.info()).toMatchObject({ name: 'fake', profile: 'open' });
+    const list = await client.surfaces();
+    expect(list.map((s) => s.s)).toEqual(['s1', 's2']);
+    expect(hub.methods()).toEqual(['hub.info', 'surfaces.list']);
+  });
+
+  it('ping returns a round trip time', async () => {
+    const { client } = await setup();
+    expect(await client.ping()).toBeGreaterThanOrEqual(0);
+  });
+
+  it('attach returns a handle with manifest, grant and a card', async () => {
+    const { hub, h } = await attached();
+    expect(h.info.s).toBe('s1');
+    expect(h.manifest.app.name).toBe('Brew Kiosk');
+    expect(h.grant.id).toBe('g1');
+    const card = h.card();
+    expect(card).toContain('Brew Kiosk');
+    expect(card).toContain('cart.add(');
+    expect(card).toContain('scopes observe act cursor show');
+    expect(hub.last('surface.attach')?.p).toEqual({ s: 's1', scopes: ['observe', 'act', 'cursor', 'show'] });
+  });
+
+  it('attach sends given scopes in canonical order and the reason', async () => {
+    const { hub, client } = await setup();
+    await client.attach('s1', { scopes: ['show', 'ui', 'observe'], reason: 'demo' });
+    expect(hub.last('surface.attach')?.p).toEqual({ s: 's1', scopes: ['observe', 'ui', 'show'], reason: 'demo' });
+  });
+
+  it('attach waits for a slow consent prompt', async () => {
+    const { client } = await setup({
+      limits: { reqTimeoutMs: 30, consentTimeoutMs: 400 },
+      respond: async (m, p) => {
+        if (m === 'surface.attach') await tick(120);
+        return defaultRespond(m, p);
+      },
+    });
+    const h = await client.attach('s1');
+    expect(h.attached).toBe(true);
+    // an ordinary request still uses the short timeout
+    const slow = await setup({ limits: { reqTimeoutMs: 30 }, respond: () => new Promise(() => {}) });
+    await expect(slow.client.surfaces()).rejects.toMatchObject({ code: 'E_TIMEOUT' });
+  });
+
+  it('client.on("surface") receives surface events', async () => {
+    const { hub, client } = await setup();
+    const seen: any[] = [];
+    const off = client.on('surface', (e) => seen.push(e));
+    hub.event('surface', { kind: 'added', surface: surfaceInfo('s3') }, 's3');
+    await tick(5);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ kind: 'added', surface: { s: 's3' } });
+    off();
+    hub.event('surface', { kind: 'changed', surface: surfaceInfo('s3') }, 's3');
+    await tick(5);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('close sends bye, emits close and rejects pending calls', async () => {
+    const { hub, client } = await setup({ respond: () => new Promise(() => {}) });
+    let closed: any;
+    client.on('close', (e) => (closed = e));
+    const pending = client.surfaces();
+    const pending2 = client.info();
+    await tick(5);
+    client.close();
+    await expect(pending).rejects.toMatchObject({ code: 'E_GONE' });
+    await expect(pending2).rejects.toMatchObject({ code: 'E_GONE' });
+    await expect(client.info()).rejects.toMatchObject({ code: 'E_GONE' });
+    expect(closed).toMatchObject({ code: 'OK' });
+    await tick(5);
+    expect(hub.peer.closed).toBe(true);
+  });
+
+  it('a hub close is reported', async () => {
+    const { hub, client } = await setup();
+    let closed: any;
+    client.on('close', (e) => (closed = e));
+    hub.peer.bye('OK');
+    await tick(10);
+    expect(closed).toMatchObject({ code: 'OK' });
+  });
+
+});
+
+describe('heartbeat', () => {
+  it('pings after heartbeatMs of silence and stays up while the hub answers', async () => {
+    const { hub, client } = await setup({ limits: { heartbeatMs: 40, reqTimeoutMs: 40 } });
+    const spy = hub.spy();
+    let closed = false;
+    client.on('close', () => (closed = true));
+    await tick(150);
+    expect(spy.pings).toBeGreaterThanOrEqual(1);
+    expect(closed).toBe(false);
+  });
+
+  it('closes when the ping fails', async () => {
+    const { hub, client } = await setup({ limits: { heartbeatMs: 40, reqTimeoutMs: 40 } });
+    const spy = hub.spy();
+    spy.mute = true;
+    let closed: any;
+    client.on('close', (e) => (closed = e));
+    await tick(250);
+    expect(spy.pings).toBeGreaterThanOrEqual(1);
+    expect(closed).toBeDefined();
+    await expect(client.info()).rejects.toMatchObject({ code: 'E_GONE' });
+  });
+});
+
+describe('surface handle: observe', () => {
+  const tree1: UiNode[] = [node('e1', 'heading', 'Brew'), node('e2', 'button', 'Latte', 'e1'), node('e3', 'button', 'Mocha')];
+  const obs = (extra: Partial<Observation>): Observation => ({ rev: 1, url: 'http://localhost:5173/', title: 'Brew', vp: [1280, 720], ...extra });
+
+  it('full then delta with since, updating the local tree', async () => {
+    let n = 0;
+    const ops: TreeOp[] = [{ op: 'set', n: { h: 'e2', role: 'button', name: 'Latte 4.50', p: 'e1' } }, { op: 'del', h: 'e3' }, { op: 'set', n: node('e4', 'textbox', 'Name') }];
+    const { hub, h } = await attached({
+      respond: (m, p) => {
+        if (m !== 'observe') return defaultRespond(m, p);
+        n++;
+        return n === 1 ? obs({ rev: 1, nodes: tree1 }) : obs({ rev: 2, base: 1, ops });
+      },
+    });
+    expect(h.nodes).toEqual([]);
+    const a = await h.observe();
+    expect(a.nodes).toEqual(tree1);
+    expect(h.nodes).toEqual(tree1);
+    expect(hub.last('observe')?.p).toEqual({ s: 's1' });
+
+    const b = await h.observe();
+    expect(hub.received.filter((r) => r.m === 'observe')[1]?.p).toEqual({ s: 's1', since: 1 });
+    expect(b.ops).toEqual(ops);
+    expect(h.nodes).toEqual(applyOps(tree1, ops));
+    expect(h.nodes.find((x) => x.h === 'e2')?.name).toBe('Latte 4.50');
+    expect(h.nodes.some((x) => x.h === 'e3')).toBe(false);
+  });
+
+  it('full: true forces a snapshot and boxes is sent', async () => {
+    const { hub, h } = await attached({
+      respond: (m, p) => (m === 'observe' ? obs({ rev: 5, nodes: tree1 }) : defaultRespond(m, p)),
+    });
+    await h.observe();
+    await h.observe({ full: true });
+    await h.observe({ boxes: true });
+    const calls = hub.received.filter((r) => r.m === 'observe').map((r) => r.p);
+    expect(calls[0]).toEqual({ s: 's1' });
+    expect(calls[1]).toEqual({ s: 's1' });
+    // a changed boxes flag cannot be served by a delta
+    expect(calls[2]).toEqual({ s: 's1', boxes: true });
+    await h.observe({ boxes: true });
+    expect(hub.received.filter((r) => r.m === 'observe')[3]?.p).toEqual({ s: 's1', since: 5, boxes: true });
+  });
+
+  it('asks for a snapshot when a delta does not apply to the known revision', async () => {
+    let n = 0;
+    const { hub, h } = await attached({
+      respond: (m, p) => {
+        if (m !== 'observe') return defaultRespond(m, p);
+        n++;
+        if (n === 1) return obs({ rev: 1, nodes: tree1 });
+        if (n === 2) return obs({ rev: 9, base: 7, ops: [] });
+        return obs({ rev: 9, nodes: [node('e9', 'link', 'Home')] });
+      },
+    });
+    await h.observe();
+    const o = await h.observe();
+    expect(o.nodes).toEqual([node('e9', 'link', 'Home')]);
+    expect(hub.received.filter((r) => r.m === 'observe')).toHaveLength(3);
+    expect(hub.received.filter((r) => r.m === 'observe')[2]?.p).toEqual({ s: 's1' });
+  });
+
+  it('observeText renders the header, the tree and then the delta', async () => {
+    let n = 0;
+    const { h } = await attached({
+      respond: (m, p) => {
+        if (m !== 'observe') return defaultRespond(m, p);
+        n++;
+        return n === 1
+          ? obs({ rev: 1, nodes: tree1 })
+          : obs({ rev: 2, base: 1, ops: [{ op: 'set', n: node('e4', 'link', 'Cart') }, { op: 'set', n: { h: 'e2', role: 'button', name: 'Latte 5', p: 'e1' } }, { op: 'del', h: 'e3' }] });
+      },
+    });
+    const t1 = await h.observeText();
+    expect(t1).toBe('# rev 1 | url http://localhost:5173/ | title "Brew" | vp 1280x720\ne1 heading "Brew"\n e2 button "Latte"\ne3 button "Mocha"');
+    const t2 = await h.observeText();
+    expect(t2.split('\n')[0]).toBe('# rev 2 | since 1 | url http://localhost:5173/ | title "Brew" | vp 1280x720');
+    expect(t2).toContain('+ e4 link "Cart"');
+    expect(t2).toContain('~ e2 button "Latte 5"');
+    expect(t2).toContain('- e3');
+  });
+
+  it('concurrent observes are applied in order', async () => {
+    let n = 0;
+    const { hub, h } = await attached({
+      respond: async (m, p) => {
+        if (m !== 'observe') return defaultRespond(m, p);
+        const i = ++n;
+        await tick(i === 1 ? 20 : 0);
+        return i === 1 ? obs({ rev: 1, nodes: tree1 }) : obs({ rev: 2, base: 1, ops: [{ op: 'del', h: 'e3' }] });
+      },
+    });
+    await Promise.all([h.observe(), h.observe()]);
+    expect(hub.received.filter((r) => r.m === 'observe')[1]?.p).toEqual({ s: 's1', since: 1 });
+    expect(h.nodes.map((x) => x.h)).toEqual(['e1', 'e2']);
+  });
+});
+
+describe('surface handle: commands', () => {
+  it('maps every command to its method and params', async () => {
+    const { hub, h } = await attached();
+    expect(await h.read('e1', 100)).toBe('hello');
+    expect(await h.read()).toBe('hello');
+    expect(await h.state('cart')).toEqual({ cart: { items: [] } });
+    expect(await h.act('cart.add', { sku: 'latte', qty: 2 })).toEqual({ total: 4.5 });
+    expect(await h.act('order.noargs')).toEqual({ total: 4.5 });
+    await h.click('e2');
+    await h.type('e3', 'Dana', { clear: true, enter: true });
+    await h.type('e3', 'x');
+    await h.select('e5', 'mocha');
+    await h.scroll({ dy: 200 });
+    await h.scroll({ h: 'e1', to: 'view' });
+    await h.key('Enter', 'e3');
+    await h.key('Escape');
+    expect(await h.cursor.move('#cart.checkout', { ms: 300, wait: false })).toEqual({ x: 10, y: 20 });
+    expect(await h.cursor.move({ x: 5, y: 6 })).toEqual({ x: 10, y: 20 });
+    await h.cursor.show('Claude', '#ff0000');
+    await h.cursor.hide();
+    await h.show.toast('Hi', 'ok', 2000);
+    await h.show.toast('Plain');
+    await h.show.highlight('e2', 'here', 900);
+    expect(await h.show.view('chart', { title: 't' })).toBe('drawn');
+    await h.show.clear();
+    await h.go('/menu');
+    await h.subscribe(['ui', 'state']);
+
+    const got = hub.received.map((r) => [r.m, r.p]);
+    expect(got).toEqual([
+      ['surface.attach', { s: 's1', scopes: ['observe', 'act', 'cursor', 'show'] }],
+      ['read', { s: 's1', h: 'e1', max: 100 }],
+      ['read', { s: 's1' }],
+      ['state.get', { s: 's1', name: 'cart' }],
+      ['act', { s: 's1', a: 'cart.add', args: { sku: 'latte', qty: 2 } }],
+      ['act', { s: 's1', a: 'order.noargs' }],
+      ['ui.click', { s: 's1', h: 'e2' }],
+      ['ui.type', { s: 's1', h: 'e3', text: 'Dana', clear: true, enter: true }],
+      ['ui.type', { s: 's1', h: 'e3', text: 'x' }],
+      ['ui.select', { s: 's1', h: 'e5', value: 'mocha' }],
+      ['ui.scroll', { s: 's1', dy: 200 }],
+      ['ui.scroll', { s: 's1', h: 'e1', to: 'view' }],
+      ['ui.key', { s: 's1', key: 'Enter', h: 'e3' }],
+      ['ui.key', { s: 's1', key: 'Escape' }],
+      ['cursor.move', { s: 's1', to: '#cart.checkout', ms: 300, wait: false }],
+      ['cursor.move', { s: 's1', to: { x: 5, y: 6 } }],
+      ['cursor.set', { s: 's1', visible: true, label: 'Claude', color: '#ff0000' }],
+      ['cursor.set', { s: 's1', visible: false }],
+      ['show.toast', { s: 's1', text: 'Hi', kind: 'ok', ms: 2000 }],
+      ['show.toast', { s: 's1', text: 'Plain' }],
+      ['show.highlight', { s: 's1', h: 'e2', label: 'here', ms: 900 }],
+      ['show.view', { s: 's1', view: 'chart', data: { title: 't' } }],
+      ['show.clear', { s: 's1' }],
+      ['nav.go', { s: 's1', url: '/menu' }],
+      ['sub', { s: 's1', topics: ['ui', 'state'] }],
+    ]);
+  });
+
+  it('hub errors arrive as ReinsError with the wire code', async () => {
+    const { h } = await attached({
+      respond: (m, p) => {
+        if (m === 'act') throw new ReinsError('E_DENIED', 'policy says no', { why: 'x' });
+        if (m === 'ui.click') throw new ReinsError('E_NO_TARGET', 'no such element');
+        if (m === 'read') throw new ReinsError('E_SCOPE', 'needs observe');
+        if (m === 'cursor.move') throw new Error('boom with C:\\secret\\path');
+        return defaultRespond(m, p);
+      },
+    });
+    const e1 = await h.act('order.refund').catch((e) => e);
+    expect(e1).toBeInstanceOf(ReinsError);
+    expect(e1).toMatchObject({ code: 'E_DENIED', message: 'policy says no', data: { why: 'x' } });
+    await expect(h.click('e9')).rejects.toMatchObject({ code: 'E_NO_TARGET' });
+    await expect(h.read()).rejects.toMatchObject({ code: 'E_SCOPE' });
+    const e4 = await h.cursor.move('e1').catch((e) => e);
+    expect(e4.code).toBe('E_INTERNAL');
+    expect(e4.message).not.toMatch(/secret/);
+    expect(h.attached).toBe(true);
+  });
+
+  it('an attach error from the hub is a ReinsError', async () => {
+    const { client } = await setup({
+      respond: (m, p) => {
+        if (m === 'surface.attach') throw new ReinsError('E_CONSENT', 'user declined');
+        return defaultRespond(m, p);
+      },
+    });
+    await expect(client.attach('s1')).rejects.toMatchObject({ code: 'E_CONSENT' });
+  });
+
+  it('detach sends surface.detach and later calls fail without a request', async () => {
+    const { hub, h } = await attached();
+    await h.detach();
+    expect(hub.last('surface.detach')?.p).toEqual({ s: 's1' });
+    const before = hub.received.length;
+    await expect(h.click('e1')).rejects.toMatchObject({ code: 'E_NOT_ATTACHED' });
+    await h.detach();
+    await tick(5);
+    expect(hub.received.length).toBe(before);
+  });
+});
+
+describe('surface handle: events', () => {
+  it('delivers events to listeners of their own surface only', async () => {
+    const { hub, client } = await setup();
+    const h1 = await client.attach('s1');
+    const h2 = await client.attach('s2');
+    const a: any[] = [];
+    const b: any[] = [];
+    const offA = h1.on('ui', (d) => a.push(d));
+    h2.on('ui', (d) => b.push(d));
+    h1.on('state', (d) => a.push(['state', d]));
+    hub.event('ui', { rev: 4 }, 's1');
+    hub.event('ui', { rev: 9 }, 's2');
+    hub.event('state', { name: 'cart', patch: { n: 1 } }, 's1');
+    hub.event('ui', { rev: 5 }); // no surface: nobody
+    await tick(10);
+    expect(a).toEqual([{ rev: 4 }, ['state', { name: 'cart', patch: { n: 1 } }]]);
+    expect(b).toEqual([{ rev: 9 }]);
+    offA();
+    hub.event('ui', { rev: 6 }, 's1');
+    await tick(10);
+    expect(a).toHaveLength(2);
+  });
+
+  it('a throwing listener does not stop the others', async () => {
+    const { hub, h } = await attached();
+    const seen: any[] = [];
+    h.on('user', () => {
+      throw new Error('x');
+    });
+    h.on('user', (d) => seen.push(d));
+    hub.event('user', { kind: 'pause' }, 's1');
+    await tick(10);
+    expect(seen).toEqual([{ kind: 'pause' }]);
+  });
+
+  it('a revoked grant detaches the handle, notifies listeners, and later calls send nothing', async () => {
+    const { hub, h } = await attached();
+    const seen: any[] = [];
+    h.on('grant', (d) => seen.push(d));
+    hub.event('grant', { kind: 'revoked' }, 's1');
+    await tick(10);
+    expect(seen).toEqual([{ kind: 'revoked' }]);
+    expect(h.attached).toBe(false);
+    const before = hub.received.length;
+    for (const call of [() => h.observe(), () => h.act('x'), () => h.click('e1'), () => h.read(), () => h.cursor.move('e1'), () => h.show.toast('x'), () => h.pointer(), () => h.subscribe(['ui'])]) {
+      await expect(call()).rejects.toMatchObject({ code: 'E_NOT_ATTACHED' });
+    }
+    expect(hub.received.length).toBe(before);
+  });
+
+  it('an expired grant also detaches', async () => {
+    const { hub, h } = await attached();
+    hub.event('grant', { kind: 'expired' }, 's1');
+    await tick(10);
+    await expect(h.state()).rejects.toMatchObject({ code: 'E_NOT_ATTACHED' });
+  });
+
+  it('a surface reported gone detaches the handle and is emitted', async () => {
+    const { hub, client } = await setup();
+    const h1 = await client.attach('s1');
+    const h2 = await client.attach('s2');
+    const seen: any[] = [];
+    h1.on('surface', (d) => seen.push(d));
+    hub.event('surface', { kind: 'gone', surface: surfaceInfo('s1') }, 's1');
+    await tick(10);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].kind).toBe('gone');
+    const before = hub.received.length;
+    await expect(h1.click('e1')).rejects.toMatchObject({ code: 'E_NOT_ATTACHED' });
+    expect(hub.received.length).toBe(before);
+    await h2.click('e1');
+    expect(hub.received.length).toBe(before + 1);
+  });
+
+  it('a hub E_NOT_ATTACHED answer detaches the handle', async () => {
+    const { hub, h } = await attached({
+      respond: (m, p) => {
+        if (m === 'ui.click') throw new ReinsError('E_NOT_ATTACHED', 'no live grant');
+        return defaultRespond(m, p);
+      },
+    });
+    await expect(h.click('e1')).rejects.toMatchObject({ code: 'E_NOT_ATTACHED' });
+    const n = hub.received.length;
+    await expect(h.click('e1')).rejects.toMatchObject({ code: 'E_NOT_ATTACHED' });
+    expect(hub.received.length).toBe(n);
+  });
+});
+
+describe('pointer stream', () => {
+  const frames = (hub: FakeHub) => hub.binary.map((b) => decodePointer(b));
+  const total = (hub: FakeHub) => frames(hub).reduce((n, f) => n + f.points.length, 0);
+
+  it('opens a stream, sends decodable frames with continuous seq, then END and stream.close', async () => {
+    const { hub, h } = await attached();
+    const ps = await h.pointer();
+    expect(hub.last('stream.open')?.p).toEqual({ s: 's1', kind: 'pointer' });
+    ps.push(0.1, 0.2, 10);
+    ps.push(0.3, 0.4, 20);
+    ps.push(0.5, 0.6, 30);
+    await tick(40);
+    const fs = frames(hub);
+    expect(fs).toHaveLength(1);
+    expect(fs[0]).toMatchObject({ ch: 7, seq: 0, flags: PTR_FLAG_DROPPABLE });
+    expect(fs[0]!.points).toHaveLength(3);
+    expect(fs[0]!.points[1]!.x).toBeCloseTo(0.3, 3);
+    expect(fs[0]!.points[1]!.y).toBeCloseTo(0.4, 3);
+    expect(fs[0]!.points.map((p) => p.dt)).toEqual([10, 20, 30]);
+    ps.push(0.7, 0.8, 5);
+    await tick(40);
+    expect(frames(hub)[1]).toMatchObject({ seq: 3, flags: PTR_FLAG_DROPPABLE });
+    ps.push(0.9, 0.9, 5);
+    await ps.end();
+    const all = frames(hub);
+    const last = all[all.length - 1]!;
+    expect(last.flags & PTR_FLAG_END).toBe(PTR_FLAG_END);
+    expect(last.flags & PTR_FLAG_DROPPABLE).toBe(0);
+    expect(last.points.length).toBe(1);
+    expect(all.map((f) => f.seq)).toEqual([0, 3, 4]);
+    expect(hub.last('stream.close')?.p).toEqual({ ch: 7 });
+    expect(hub.methods().indexOf('stream.close')).toBeGreaterThan(hub.methods().indexOf('stream.open'));
+    expect(ps.stats).toEqual({ sent: 5, dropped: 0 });
+  });
+
+  it('dt defaults to 0 for the first point and the elapsed time after', async () => {
+    const { hub, h } = await attached();
+    const ps = await h.pointer();
+    ps.push(0, 0);
+    await tick(30);
+    ps.push(1, 1);
+    await ps.end();
+    const pts = frames(hub).flatMap((f) => f.points);
+    expect(pts[0]!.dt).toBe(0);
+    expect(pts[1]!.dt).toBeGreaterThanOrEqual(20);
+    expect(pts[1]!.dt).toBeLessThan(1000);
+  });
+
+  it('end with nothing queued sends an empty END frame', async () => {
+    const { hub, h } = await attached();
+    const ps = await h.pointer();
+    await ps.end();
+    const fs = frames(hub);
+    expect(fs).toHaveLength(1);
+    expect(fs[0]).toMatchObject({ seq: 0, flags: PTR_FLAG_END, points: [] });
+    expect(hub.last('stream.close')).toBeDefined();
+    await ps.end(); // idempotent
+    expect(hub.received.filter((r) => r.m === 'stream.close')).toHaveLength(1);
+  });
+
+  it('never sends more points than credit, and sends more after a flow', async () => {
+    const { hub, h } = await attached({
+      respond: (m, p) => (m === 'stream.open' ? { ch: 3, credit: 10 } : defaultRespond(m, p)),
+    });
+    const ps = await h.pointer();
+    for (let i = 0; i < 25; i++) ps.push(i / 100, 0.5, 1);
+    await tick(60);
+    expect(total(hub)).toBe(10);
+    expect(frames(hub).every((f) => (f.flags & PTR_FLAG_END) === 0)).toBe(true);
+    hub.peer.flow(3, 4);
+    await tick(40);
+    expect(total(hub)).toBe(14);
+    hub.peer.flow(99, 1000); // another channel: ignored
+    await tick(20);
+    expect(total(hub)).toBe(14);
+    hub.peer.flow(3, 100);
+    await tick(40);
+    expect(total(hub)).toBe(25);
+    expect(frames(hub).map((f) => f.seq)).toEqual([0, 10, 14]);
+    await ps.end();
+    expect(ps.stats.sent).toBe(25);
+  });
+
+  it('end waits for credit, then carries the last points in the END frame', async () => {
+    const { hub, h } = await attached({
+      respond: (m, p) => (m === 'stream.open' ? { ch: 3, credit: 2 } : defaultRespond(m, p)),
+    });
+    const ps = await h.pointer();
+    for (let i = 0; i < 5; i++) ps.push(i / 10, 0.1, 1);
+    let done = false;
+    const ended = ps.end().then(() => (done = true));
+    await tick(50);
+    expect(done).toBe(false);
+    expect(total(hub)).toBe(2);
+    expect(hub.last('stream.close')).toBeUndefined();
+    hub.peer.flow(3, 1);
+    await tick(20);
+    expect(total(hub)).toBe(3);
+    expect(done).toBe(false);
+    hub.peer.flow(3, 50);
+    await ended;
+    const fs = frames(hub);
+    expect(fs.map((f) => f.points.length)).toEqual([2, 1, 2]);
+    expect(fs.map((f) => f.seq)).toEqual([0, 2, 3]);
+    expect(fs.map((f) => f.flags)).toEqual([PTR_FLAG_DROPPABLE, PTR_FLAG_DROPPABLE, PTR_FLAG_END]);
+    expect(hub.last('stream.close')?.p).toEqual({ ch: 3 });
+  });
+
+  it('frames hold at most PTR_MAX_POINTS points', async () => {
+    const { hub, h } = await attached({
+      respond: (m, p) => (m === 'stream.open' ? { ch: 1, credit: 100000 } : defaultRespond(m, p)),
+    });
+    const ps = await h.pointer();
+    const n = 1000; // within the sender's backlog, so nothing is coalesced
+    for (let i = 0; i < n; i++) ps.push(0.5, 0.5, 0);
+    await ps.end();
+    const fs = frames(hub);
+    expect(fs.every((f) => f.points.length <= PTR_MAX_POINTS)).toBe(true);
+    expect(total(hub)).toBe(n);
+    expect(ps.stats).toEqual({ sent: n, dropped: 0 });
+  });
+
+  it('reports points dropped by the coalescer when credit is short', async () => {
+    const { hub, h } = await attached({
+      respond: (m, p) => (m === 'stream.open' ? { ch: 2, credit: 0 } : defaultRespond(m, p)),
+    });
+    const ps = await h.pointer();
+    for (let i = 0; i < 3000; i++) ps.push((i % 100) / 100, 0.5, 1);
+    await tick(30);
+    expect(total(hub)).toBe(0);
+    expect(ps.stats.dropped).toBeGreaterThan(0);
+    expect(ps.stats.sent).toBe(0);
+    hub.peer.flow(2, PTR_INITIAL_CREDIT * 10);
+    await ps.end();
+    const sent = total(hub);
+    expect(sent + ps.stats.dropped).toBeLessThanOrEqual(3000);
+    expect(sent).toBe(ps.stats.sent);
+    // the stroke keeps its total duration
+    const dt = frames(hub).flatMap((f) => f.points).reduce((n, p) => n + p.dt, 0);
+    expect(dt).toBe(3000);
+  });
+
+  it('closing the client fails a waiting end()', async () => {
+    const { client, h } = await attached({
+      respond: (m, p) => (m === 'stream.open' ? { ch: 2, credit: 0 } : defaultRespond(m, p)),
+    });
+    const ps = await h.pointer();
+    ps.push(0.1, 0.1);
+    const ended = ps.end();
+    await tick(10);
+    client.close();
+    await expect(ended).rejects.toMatchObject({ code: 'E_GONE' });
+  });
+});
