@@ -46,10 +46,42 @@ export function clip(s: string, max: number): string {
   return s.slice(0, end);
 }
 
-export function isPrivateField(el: Element): boolean {
+/**
+ * Privacy is sticky: every element ever classified private stays private for its lifetime,
+ * so a page's own "show password" toggle (type=password to type=text), or a script that
+ * drops `autocomplete` or `data-reins="private"`, does not expose it afterwards.
+ */
+const privateSeen = new WeakSet<Element>();
+
+/** Remember `el` as private for the rest of its lifetime. */
+export function markPrivate(el: Element): void {
+  privateSeen.add(el);
+}
+
+function privateFieldNow(el: Element): boolean {
   if (el.localName === 'input' && ((el as HTMLInputElement).type || '').toLowerCase() === 'password') return true;
   const ac = el.getAttribute('autocomplete');
   if (ac) for (const t of ac.toLowerCase().split(/\s+/)) if (PRIVATE_AUTOCOMPLETE.has(t)) return true;
+  return false;
+}
+
+/** A private field: now (password type, private autocomplete token) or at any time before. */
+export function isPrivateField(el: Element): boolean {
+  if (privateSeen.has(el)) return true;
+  if (privateFieldNow(el)) {
+    privateSeen.add(el);
+    return true;
+  }
+  return false;
+}
+
+/** `el` itself is private: a private field, or marked `data-reins="private"` now or before. */
+export function isPrivateSelf(el: Element): boolean {
+  if (isPrivateField(el)) return true;
+  if (el.getAttribute('data-reins') === 'private') {
+    privateSeen.add(el);
+    return true;
+  }
   return false;
 }
 
@@ -57,9 +89,33 @@ export function isPrivateField(el: Element): boolean {
 export function isPrivate(el: Element, stop?: Element | null): boolean {
   if (isPrivateField(el)) return true;
   for (let e: Element | null = el; e; e = e.parentElement) {
-    if (e.getAttribute('data-reins') === 'private') return true;
+    if (isPrivateSelf(e)) {
+      privateSeen.add(el);
+      return true;
+    }
     if (e === stop) break;
   }
+  return false;
+}
+
+/** Classify every private element under `root` now, so later changes cannot unmark it. */
+export function notePrivate(root: Element | null | undefined): void {
+  if (!root || root.nodeType !== 1) return;
+  isPrivateSelf(root);
+  try {
+    for (const e of Array.from(root.querySelectorAll('input,[autocomplete],[data-reins="private"]'))) isPrivateSelf(e);
+  } catch {
+    // ignore
+  }
+}
+
+/** Was the old value of an attribute one that made the element private? */
+export function wasPrivateAttr(el: Element, attr: string | null, old: string | null): boolean {
+  if (old === null) return false;
+  const v = old.toLowerCase();
+  if (attr === 'type') return el.localName === 'input' && v.trim() === 'password';
+  if (attr === 'autocomplete') return v.split(/\s+/).some((t) => PRIVATE_AUTOCOMPLETE.has(t));
+  if (attr === 'data-reins') return v === 'private';
   return false;
 }
 
@@ -402,6 +458,14 @@ export class UiTree {
     const st: UiState[] = [];
     const aria = (a: string) => el.getAttribute(a);
     const tag = el.localName;
+    if (priv) {
+      // A private control reveals nothing about its content: not checked, selected,
+      // expanded, required, invalid or read-only, only that it is there.
+      if (isDisabled(el)) st.push('disabled');
+      if (el.ownerDocument.activeElement === el) st.push('focused');
+      st.push('private');
+      return st;
+    }
     if (isDisabled(el)) st.push('disabled');
     if ((tag === 'input' && (el as HTMLInputElement).checked) || aria('aria-checked') === 'true' || aria('aria-pressed') === 'true') st.push('checked');
     if ((tag === 'option' && (el as HTMLOptionElement).selected) || aria('aria-selected') === 'true' || (aria('aria-current') !== null && aria('aria-current') !== 'false')) st.push('selected');
@@ -410,7 +474,6 @@ export class UiTree {
     if ((el as HTMLInputElement).required === true || aria('aria-required') === 'true') st.push('required');
     if (aria('aria-invalid') === 'true') st.push('invalid');
     if ((isTextEntry(el) && (el as HTMLInputElement).readOnly === true) || aria('aria-readonly') === 'true') st.push('readonly');
-    if (priv) st.push('private');
     return st;
   }
 
@@ -454,10 +517,12 @@ export class UiTree {
       if (out.length >= MAX_NODES || bytes > MAX_TREE_BYTES || depth > MAX_DEPTH) return;
       const skip = this.#skip(el);
       if (skip === 'subtree') return;
-      const p = priv || el.getAttribute('data-reins') === 'private';
+      // Classify every visited element, exposed or not, so that privacy sticks to it.
+      const p = isPrivateSelf(el) || priv;
+      if (p) markPrivate(el);
       let h = parent;
       if (skip !== 'self' && this.#candidate(el)) {
-        const node = this.#node(el, parent, p || isPrivateField(el), boxes);
+        const node = this.#node(el, parent, p, boxes);
         bytes += JSON.stringify(node).length + 1;
         if (bytes > MAX_TREE_BYTES) return;
         out.push(node);
@@ -515,10 +580,14 @@ export class UiTree {
       }
       if (node.nodeType !== 1) return;
       const e = node as Element;
+      const skip = this.#skip(e);
       if (depth > 0) {
-        if (this.#skip(e) === 'subtree') return;
-        if (e.getAttribute('data-reins') === 'private' || isPrivateField(e)) return;
+        if (skip === 'subtree') return;
+        if (isPrivateSelf(e)) return;
       }
+      // visibility:hidden or collapse hides the element's own text; a child that sets
+      // visibility:visible again is judged by its own style.
+      const selfHidden = skip === 'self';
       const tag = e.localName;
       if (tag === 'textarea' || tag === 'select' || tag === 'input') return;
       if (tag === 'br') {
@@ -528,11 +597,14 @@ export class UiTree {
       const block = BLOCK_TAGS.has(tag);
       const boundary = block ? (flat ? ' ' : '\n') : INLINE_FORMAT.has(tag) ? '' : ' ';
       if (depth > 0 && boundary) sep(boundary);
-      if (tag === 'img' && depth > 0) {
+      if (tag === 'img' && depth > 0 && !selfHidden) {
         const alt = collapse(e.getAttribute('alt') || '');
         if (alt) push(alt);
       }
-      for (const c of Array.from(e.childNodes)) walk(c, depth + 1);
+      for (const c of Array.from(e.childNodes)) {
+        if (selfHidden && c.nodeType !== 1) continue;
+        walk(c, depth + 1);
+      }
       if (depth > 0 && boundary) sep(boundary);
     };
     walk(el, 0);
@@ -569,8 +641,8 @@ export class UiTree {
       const visit = (e: Element, depth: number) => {
         if (depth > MAX_DEPTH) return;
         const skip = this.#skip(e);
-        if (skip === 'subtree' || e.getAttribute('data-reins') === 'private') return;
-        if (skip !== 'self' && isAnnotated(e) && !isPrivateField(e)) {
+        if (skip === 'subtree' || isPrivateSelf(e)) return;
+        if (skip !== 'self' && isAnnotated(e)) {
           if (total > max) {
             cut = true;
             return;

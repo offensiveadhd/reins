@@ -400,6 +400,12 @@ export class HumanWatch {
     }
   }
 
+  /** No human input for `yieldMs`: the human-priority rule allows synthetic input now. */
+  get idle(): boolean {
+    const yieldMs = this.#yieldMs();
+    return !(yieldMs > 0) || Date.now() - this.#last >= yieldMs;
+  }
+
   /** Wait until no human input for `yieldMs`. E_PAUSED if the person keeps going for 5 s. */
   async quiet(): Promise<void> {
     const yieldMs = this.#yieldMs();

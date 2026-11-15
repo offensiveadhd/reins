@@ -4,7 +4,7 @@ import { DEFAULT_LIMITS, linkPair } from '@reins/core';
 import type { Link, Scope } from '@reins/core';
 import { createDriver } from '../src/index.js';
 import type { ConsentRequest } from '../src/index.js';
-import { code, connectDriver, overlay, sleep } from './fake-hub.js';
+import { code, connectVerified, overlay, sleep } from './fake-hub.js';
 import type { FakeHub } from './fake-hub.js';
 
 let h: FakeHub | undefined;
@@ -17,7 +17,7 @@ afterEach(() => {
 describe('connection and manifest', () => {
   it('sends a validated manifest in hello and reaches ready', async () => {
     const statuses: string[] = [];
-    h = await connectDriver({ policy: 'guarded' }, (d) => {
+    h = await connectVerified({ policy: 'guarded' }, (d) => {
       d.on('status', (s) => statuses.push(s));
       d.action({ name: 'cart.add', description: 'Add an item', risk: 'safe', params: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] }, returns: 'cart' }, () => ({}));
       d.view({ name: 'chart', description: 'Bar chart' }, () => undefined);
@@ -26,7 +26,9 @@ describe('connection and manifest', () => {
     const hello = h.hello;
     expect(hello.role).toBe('surface');
     expect(hello.name).toBe('Test App');
-    expect(hello.auth).toBeUndefined();
+    // The helper's hub proves the surface key, so the driver counts it as verified.
+    expect(hello.auth?.kid).toBe('test-app');
+    expect(h.d.hubVerified).toBe(true);
     const m = hello.surface!.manifest;
     expect(m.reins).toBe('0.1');
     expect(m.app).toEqual({ id: 'test-app', name: 'Test App', version: '1.0.0', description: 'A test app' });
@@ -65,7 +67,7 @@ describe('connection and manifest', () => {
   });
 
   it('reports url changes with a broadcast evt nav', async () => {
-    h = await connectDriver();
+    h = await connectVerified();
     history.pushState({}, '', '/next?x=1');
     window.dispatchEvent(new PopStateEvent('popstate'));
     await sleep(10);
@@ -168,7 +170,7 @@ describe('reconnect and heartbeat', () => {
 describe('attach', () => {
   it('open: allows without asking and answers scopes and ttl', async () => {
     const consent = vi.fn(async () => true);
-    h = await connectDriver({ policy: 'open', consent });
+    h = await connectVerified({ policy: 'open', consent });
     const r = await h.attach(['nav', 'observe', 'act']);
     expect(r).toEqual({ scopes: ['observe', 'act', 'nav'], ttlMs: 8 * 3_600_000 });
     expect(consent).not.toHaveBeenCalled();
@@ -177,7 +179,7 @@ describe('attach', () => {
 
   it('open with c:1 from the hub asks the person', async () => {
     const consent = vi.fn(async () => true);
-    h = await connectDriver({ policy: 'open', consent });
+    h = await connectVerified({ policy: 'open', consent });
     await h.attach(['observe'], 'a1', 'Claude', 1);
     expect(consent).toHaveBeenCalledTimes(1);
   });
@@ -185,7 +187,7 @@ describe('attach', () => {
   it('guarded: asks, names agent, scopes and reason; refusal is E_CONSENT', async () => {
     const seen: ConsentRequest[] = [];
     let answer = false;
-    h = await connectDriver({ policy: 'guarded', consent: async (r) => (seen.push(r), answer) });
+    h = await connectVerified({ policy: 'guarded', consent: async (r) => (seen.push(r), answer) });
     expect(await code(h.attach(['observe', 'ui']))).toBe('E_CONSENT');
     expect(seen[0]).toEqual({ kind: 'attach', agent: { id: 'a1', name: 'Claude' }, scopes: ['observe', 'ui'], reason: 'help with the order' });
     answer = true;
@@ -193,24 +195,24 @@ describe('attach', () => {
   });
 
   it('kiosk: caps scopes to the policy; nothing left is E_SCOPE', async () => {
-    h = await connectDriver({ policy: 'kiosk' });
+    h = await connectVerified({ policy: 'kiosk' });
     expect((await h.attach(['observe', 'act', 'ui', 'nav', 'cursor'])).scopes).toEqual(['observe', 'act', 'cursor']);
     expect(await code(h.attach(['ui', 'nav'], 'a2'))).toBe('E_SCOPE');
   });
 
   it('policy attach deny is E_DENIED, also with c:1', async () => {
-    h = await connectDriver({ policy: { profile: 'open', attach: 'deny' } });
+    h = await connectVerified({ policy: { profile: 'open', attach: 'deny' } });
     expect(await code(h.attach(['observe']))).toBe('E_DENIED');
     expect(await code(h.attach(['observe'], 'a1', 'x', 1))).toBe('E_DENIED');
   });
 
   it('a throwing or slow consent handler is a refusal', async () => {
-    h = await connectDriver({ policy: { profile: 'guarded', consent: { timeoutMs: 50 } }, consent: () => new Promise(() => {}) });
+    h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 50 } }, consent: () => new Promise(() => {}) });
     expect(await code(h.attach(['observe']))).toBe('E_CONSENT');
   });
 
   it('detach clears the session', async () => {
-    h = await connectDriver();
+    h = await connectVerified();
     const detached: any[] = [];
     h.d.on('detach', (e) => detached.push(e));
     await h.attach();
@@ -224,7 +226,7 @@ describe('attach', () => {
 
 describe('request checks, in order', () => {
   it('not attached, then scope, then paused, then params', async () => {
-    h = await connectDriver();
+    h = await connectVerified();
     expect(await code(h.req('ui.click', { h: 42 }))).toBe('E_NOT_ATTACHED');
     expect(await code(h.req('observe', {}, { ag: undefined as unknown as string }))).toBe('E_NOT_ATTACHED');
     await h.attach(['observe'] as Scope[]);
@@ -245,7 +247,7 @@ describe('request checks, in order', () => {
 describe('human control', () => {
   it('pause and resume broadcast user events and hold page commands', async () => {
     document.body.innerHTML = '<button>Go</button>';
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     h.d.pause();
     expect(h.d.status).toBe('paused');
@@ -264,7 +266,7 @@ describe('human control', () => {
   });
 
   it('stop revokes every grant with evt grant and drops sessions at once', async () => {
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach(undefined, 'a1');
     await h.attach(undefined, 'a2', 'Other');
     h.d.stop();
@@ -279,7 +281,7 @@ describe('human control', () => {
   });
 
   it('shows the indicator naming the agent with Pause and Stop; untrusted clicks do nothing', async () => {
-    h = await connectDriver({ policy: 'open' });
+    h = await connectVerified({ policy: 'open' });
     const { root } = overlay();
     const pill = root.querySelector('.pill') as HTMLElement;
     expect(pill.hidden).toBe(true);
@@ -296,14 +298,14 @@ describe('human control', () => {
   });
 
   it('kiosk shows Pause only', async () => {
-    h = await connectDriver({ policy: 'kiosk' });
+    h = await connectVerified({ policy: 'kiosk' });
     await h.attach(['observe']);
     const buttons = Array.from(overlay().root.querySelectorAll('.pill button')).map((b) => b.textContent);
     expect(buttons).toEqual(['Pause']);
   });
 
   it('disconnect removes the overlay and stops everything', async () => {
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     expect(overlay().host).toBeTruthy();
     h.d.disconnect();
@@ -315,7 +317,7 @@ describe('human control', () => {
 
 describe('built-in consent prompt', () => {
   it('ignores untrusted clicks and keys, and denies on timeout', async () => {
-    h = await connectDriver({ policy: { profile: 'guarded', consent: { timeoutMs: 300 } } });
+    h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 300 } } });
     const p = code(h.attach(['observe', 'act']));
     await sleep(20);
     const { root } = overlay();
@@ -335,7 +337,7 @@ describe('built-in consent prompt', () => {
   });
 
   it('queues prompts one at a time and refuses them when the agent detaches', async () => {
-    h = await connectDriver({ policy: { profile: 'guarded', consent: { timeoutMs: 5000 } } });
+    h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 5000 } } });
     const p1 = code(h.attach(['observe'], 'a1'));
     const p2 = code(h.attach(['observe'], 'a2', 'Second'));
     await sleep(20);

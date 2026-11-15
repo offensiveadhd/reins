@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PTR_INITIAL_CREDIT, ReinsError, encodePointer } from '@reins/core';
 import type { Observation } from '@reins/core';
 import type { CommandContext, ConsentRequest, Driver } from '../src/index.js';
-import { code, connectDriver, overlay, sleep, trusted } from './fake-hub.js';
+import { code, connectVerified, overlay, sleep, trusted } from './fake-hub.js';
 import type { FakeHub } from './fake-hub.js';
 
 let h: FakeHub | undefined;
@@ -35,7 +35,7 @@ function actions(d: Driver, calls: unknown[][]): void {
 describe('act', () => {
   it('validates args, runs the handler with agent and scopes, and returns result and rev', async () => {
     const calls: unknown[][] = [];
-    h = await connectDriver({ policy: 'open' }, (d) => actions(d, calls));
+    h = await connectVerified({ policy: 'open' }, (d) => actions(d, calls));
     await h.attach(['observe', 'act']);
     const r = await h.req('act', { a: 'cart.add', args: { sku: 'latte', qty: 2 } });
     expect(r.result).toEqual({ count: 1 });
@@ -54,7 +54,7 @@ describe('act', () => {
   it('decides by policy: allow, confirm (consent), deny; c:1 forces a prompt', async () => {
     const asked: ConsentRequest[] = [];
     let answer = true;
-    h = await connectDriver({ policy: 'guarded', consent: async (r) => (r.kind === 'action' ? (asked.push(r), answer) : true) }, (d) => actions(d, []));
+    h = await connectVerified({ policy: 'guarded', consent: async (r) => (r.kind === 'action' ? (asked.push(r), answer) : true) }, (d) => actions(d, []));
     await h.attach();
     await h.req('act', { a: 'cart.add', args: { sku: 'mocha' } });
     expect(asked.length).toBe(0);
@@ -70,7 +70,7 @@ describe('act', () => {
 
   it('remembers approvals for the session when the policy says so', async () => {
     const consent = vi.fn(async () => true);
-    h = await connectDriver({ policy: 'open', consent }, (d) => actions(d, []));
+    h = await connectVerified({ policy: 'open', consent }, (d) => actions(d, []));
     await h.attach();
     await h.req('act', { a: 'order.submit' });
     await h.req('act', { a: 'order.submit' });
@@ -83,7 +83,7 @@ describe('act', () => {
   });
 
   it('refuses oversize results and hides handler internals', async () => {
-    h = await connectDriver({ policy: 'open' }, (d) => actions(d, []));
+    h = await connectVerified({ policy: 'open' }, (d) => actions(d, []));
     await h.attach();
     expect(await code(h.req('act', { a: 'big.result' }))).toBe('E_TOO_LARGE');
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -103,7 +103,7 @@ describe('ui commands', () => {
     const btn = document.querySelector('button')!;
     for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) btn.addEventListener(t, (e) => got.push(`${e.type}:${e.isTrusted === true}`));
     btn.addEventListener('click', () => btn.after(Object.assign(document.createElement('button'), { textContent: 'New' })));
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     const before = (await h.req<Observation>('observe')).rev;
     const r = await h.req('ui.click', { h: '#go' });
@@ -113,7 +113,7 @@ describe('ui commands', () => {
 
   it('disabled targets are E_NO_TARGET', async () => {
     document.body.innerHTML = '<button disabled data-reins-id="off">Off</button><fieldset disabled><input aria-label="In" data-reins-id="in"></fieldset>';
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     expect(await code(h.req('ui.click', { h: '#off' }))).toBe('E_NO_TARGET');
     expect(await code(h.req('ui.type', { h: '#in', text: 'x' }))).toBe('E_NO_TARGET');
@@ -132,7 +132,7 @@ describe('ui commands', () => {
     const submitted = vi.fn((e: Event) => e.preventDefault());
     document.querySelector('form')!.addEventListener('submit', submitted);
     input.addEventListener('keydown', (e) => events.push(`keydown:${e.key}`));
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     await h.req('ui.type', { h: '#name', text: 'na' });
     expect(input.value).toBe('Dana');
@@ -146,13 +146,13 @@ describe('ui commands', () => {
 
   it('refuses typing into private fields unless policy.privateInput, and into non-text targets', async () => {
     document.body.innerHTML = '<input type="password" aria-label="Pw" data-reins-id="pw"><button data-reins-id="b">B</button>';
-    h = await connectDriver({ policy: 'open' });
+    h = await connectVerified({ policy: 'open' });
     await h.attach();
     expect(await code(h.req('ui.type', { h: '#pw', text: 'x' }))).toBe('E_DENIED');
     expect((document.querySelector('input') as HTMLInputElement).value).toBe('');
     expect(await code(h.req('ui.type', { h: '#b', text: 'x' }))).toBe('E_BAD_ARGS');
     h.d.disconnect();
-    h = await connectDriver({ policy: { profile: 'open', privateInput: true } });
+    h = await connectVerified({ policy: { profile: 'open', privateInput: true } });
     await h.attach();
     await h.req('ui.type', { h: '#pw', text: 'x' });
     expect((document.querySelector('input') as HTMLInputElement).value).toBe('x');
@@ -163,7 +163,7 @@ describe('ui commands', () => {
     const sel = document.querySelector('select')!;
     const changes = vi.fn();
     sel.addEventListener('change', changes);
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     await h.req('ui.select', { h: '#size', value: 'l' });
     expect(sel.value).toBe('l');
@@ -180,7 +180,7 @@ describe('ui commands', () => {
     const keys: string[] = [];
     a!.addEventListener('keydown', (e) => keys.push(`a:${e.key}`));
     b!.addEventListener('keydown', (e) => keys.push(`b:${e.key}`));
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     await h.req('ui.key', { key: 'Escape', h: '#a' });
     a!.focus();
@@ -195,7 +195,7 @@ describe('ui commands', () => {
     document.body.innerHTML = '<div data-reins-id="d" tabindex="0">D</div>';
     const by = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
     const to = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     await h.req('ui.scroll', { dy: 300 });
     expect(by).toHaveBeenCalledWith({ left: 0, top: 300 });
@@ -209,7 +209,7 @@ describe('ui commands', () => {
 
   it('real input holds ui commands for yieldMs and emits one override per burst', async () => {
     document.body.innerHTML = '<button data-reins-id="go">Go</button>';
-    h = await connectDriver({ policy: { profile: 'open', human: { yieldMs: 200 } } });
+    h = await connectVerified({ policy: { profile: 'open', human: { yieldMs: 200 } } });
     await h.attach();
     await h.req('sub', { topics: ['user'] });
     await h.attach(['observe'], 'a2', 'Two');
@@ -225,7 +225,7 @@ describe('ui commands', () => {
 
   it('a person who keeps going for 5 s makes a waiting ui command fail with E_PAUSED', async () => {
     document.body.innerHTML = '<button data-reins-id="go">Go</button>';
-    h = await connectDriver({ policy: { profile: 'open', human: { yieldMs: 300 } } });
+    h = await connectVerified({ policy: { profile: 'open', human: { yieldMs: 300 } } });
     await h.attach();
     const iv = setInterval(() => document.body.dispatchEvent(trusted(new KeyboardEvent('keydown', { bubbles: true }))), 100);
     document.body.dispatchEvent(trusted(new KeyboardEvent('keydown', { bubbles: true })));
@@ -240,7 +240,7 @@ describe('ui commands', () => {
 describe('cursor', () => {
   it('moves to targets and points, and refuses raw coordinates under kiosk', async () => {
     document.body.innerHTML = '<button data-reins-id="go">Go</button>';
-    h = await connectDriver({ policy: 'open' });
+    h = await connectVerified({ policy: 'open' });
     await h.attach();
     expect(await h.req('cursor.move', { to: { x: 100, y: 50 }, ms: 40 })).toEqual({ x: 100, y: 50 });
     expect(await h.req('cursor.move', { to: { x: 99999, y: -5 }, wait: false })).toEqual({ x: innerWidth, y: 0 });
@@ -251,14 +251,14 @@ describe('cursor', () => {
     expect(await code(h.req('cursor.move', { to: 5 }))).toBe('E_BAD_ARGS');
     h.d.disconnect();
     document.body.innerHTML = '<button data-reins-id="go">Go</button>';
-    h = await connectDriver({ policy: 'kiosk' });
+    h = await connectVerified({ policy: 'kiosk' });
     await h.attach();
     expect(await code(h.req('cursor.move', { to: { x: 1, y: 1 } }))).toBe('E_DENIED');
     expect(await h.req('cursor.move', { to: '#go', ms: 10 })).toEqual({ x: 0, y: 0 });
   });
 
   it('cursor.set validates colour and label and applies them as text and a custom property', async () => {
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     expect(await h.req('cursor.set', { visible: true, label: '<img src=x onerror=alert(1)>', color: '#ff8800' })).toEqual({});
     const { host, root } = overlay();
@@ -273,7 +273,7 @@ describe('cursor', () => {
 
   it('glides a visible cursor to ui targets and shows a click ripple', async () => {
     document.body.innerHTML = '<button data-reins-id="go">Go</button>';
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     await h.req('cursor.set', { visible: true });
     const { root } = overlay();
@@ -283,7 +283,7 @@ describe('cursor', () => {
   });
 
   it('pointer frames move the cursor and return credit', async () => {
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     expect(await h.req('stream.open', { kind: 'pointer', ch: 3 })).toEqual({ credit: PTR_INITIAL_CREDIT });
     const { root } = overlay();
@@ -308,7 +308,7 @@ describe('cursor', () => {
 
   it('nothing hangs without requestAnimationFrame or in a hidden tab', async () => {
     document.body.innerHTML = '<button data-reins-id="go">Go</button>';
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     await h.req('cursor.set', { visible: true });
     const raf = window.requestAnimationFrame;
@@ -335,12 +335,14 @@ describe('cursor', () => {
 describe('show', () => {
   it('toasts and highlights as text, and clears them', async () => {
     document.body.innerHTML = '<button data-reins-id="go">Go</button>';
-    h = await connectDriver();
+    h = await connectVerified();
     await h.attach();
     await h.req('show.toast', { text: '<b>Hi</b>', kind: 'ok' });
     await h.req('show.highlight', { h: '#go', label: 'Here' });
     const { root } = overlay();
-    expect(root.querySelector('.toast.ok')!.textContent).toBe('<b>Hi</b>');
+    expect(root.querySelector('.toast.ok .msg')!.textContent).toBe('<b>Hi</b>');
+    // Every toast names the agent that sent it, so it cannot pass as the app's own message.
+    expect(root.querySelector('.toast.ok .from')!.textContent).toBe('From AI agent Claude');
     expect(root.querySelector('.toast b')).toBeNull();
     expect(root.querySelector('.hl .tag')!.textContent).toBe('Here');
     expect(await code(h.req('show.toast', { text: 'x', kind: 'evil' }))).toBe('E_BAD_ARGS');
@@ -351,7 +353,7 @@ describe('show', () => {
 
   it('show.view validates data against the view schema and calls the renderer', async () => {
     const render = vi.fn((data: unknown, ctx: CommandContext) => ({ shown: (data as { title: string }).title, by: ctx.agent.name }));
-    h = await connectDriver({}, (d) =>
+    h = await connectVerified({}, (d) =>
       d.view({ name: 'chart', description: 'Chart', params: { type: 'object', properties: { title: { type: 'string' }, values: { type: 'array', items: { type: 'number' } } }, required: ['title'] } }, render),
     );
     await h.attach(['observe', 'show']);
@@ -366,7 +368,7 @@ describe('show', () => {
 
 describe('nav.go', () => {
   it('refuses other origins, schemes and paths outside policy.nav', async () => {
-    h = await connectDriver({ policy: { profile: 'open', nav: ['/shop'] } });
+    h = await connectVerified({ policy: { profile: 'open', nav: ['/shop'] } });
     await h.attach();
     for (const url of ['https://evil.example/shop', 'javascript:alert(1)', '/admin', '/shopping', '//evil.example/shop', '/shop/%2e%2e/admin', 'data:text/html,x']) {
       expect(await code(h.req('nav.go', { url }))).toBe('E_DENIED');
@@ -374,7 +376,7 @@ describe('nav.go', () => {
   });
 
   it('kiosk has no nav scope', async () => {
-    h = await connectDriver({ policy: 'kiosk' });
+    h = await connectVerified({ policy: 'kiosk' });
     await h.attach(['observe', 'nav']);
     expect(await code(h.req('nav.go', { url: '/' }))).toBe('E_SCOPE');
   });
@@ -383,7 +385,7 @@ describe('nav.go', () => {
 describe('state', () => {
   it('state.get returns values; notify sends merge patches to subscribers only', async () => {
     let cart: Record<string, unknown> = { items: ['latte'], total: 4.5, note: 'hi' };
-    h = await connectDriver({}, (d) => d.state('cart', () => cart, 'the cart').state('user', () => ({ name: 'T' })));
+    h = await connectVerified({}, (d) => d.state('cart', () => cart, 'the cart').state('user', () => ({ name: 'T' })));
     await h.attach(['observe']);
     await h.attach(['observe'], 'a2', 'Two');
     expect(await h.req('state.get', { name: 'cart' })).toEqual({ state: { cart } });

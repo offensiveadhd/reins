@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyOps } from '@reins/core';
 import type { Observation, UiNode } from '@reins/core';
-import { code, connectDriver, overlay, sleep } from './fake-hub.js';
+import { code, connectVerified, overlay, sleep } from './fake-hub.js';
 import type { FakeHub } from './fake-hub.js';
 
 let h: FakeHub | undefined;
@@ -16,7 +16,7 @@ const byName = (nodes: UiNode[], name: string) => nodes.find((n) => n.name === n
 
 async function observe(policy: any = 'open', html = ''): Promise<UiNode[]> {
   document.body.innerHTML = html;
-  h = await connectDriver({ policy });
+  h = await connectVerified({ policy });
   await h.attach(['observe', 'act', 'cursor', 'show']);
   const o = await h.req<Observation>('observe');
   return o.nodes!;
@@ -263,7 +263,7 @@ describe('targets and the overlay', () => {
 
   it('the overlay is never in the tree and never a target, even with root = <html>', async () => {
     document.body.innerHTML = '<button>Page</button>';
-    h = await connectDriver({ policy: 'open', root: document.documentElement });
+    h = await connectVerified({ policy: 'open', root: document.documentElement });
     await h.attach();
     const { host } = overlay();
     expect(host.parentElement).toBe(document.documentElement);

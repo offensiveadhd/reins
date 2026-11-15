@@ -1,11 +1,19 @@
 // Shared test helper: a fake hub built from core's linkPair, codec and Peer (SPEC 5 and 6).
-import { DEFAULT_LIMITS, Peer, SCOPES, decodeFrame, encodeFrame, linkPair, randomToken } from '@reins/core';
+//
+// The driver dials it the way a deployed driver dials ws://127.0.0.1:7346: through a
+// WebSocket (a stand-in whose far end is a linkPair link). Without `key` that is an
+// unverified hub, as anything listening on the port would be. With `key` the fake hub
+// proves the key in `welcome`, like the real one. `connectVerified` is the usual choice.
+import { DEFAULT_LIMITS, Peer, SCOPES, decodeFrame, encodeFrame, hubProof, linkPair, randomToken } from '@reins/core';
 import type { EvtFrame, FlowFrame, HelloFrame, Link, Scope } from '@reins/core';
 import { createDriver } from '../src/index.js';
 import type { Driver, DriverOptions } from '../src/index.js';
 import { shadowOf } from '../src/overlay.js';
 
 export const sleep = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** A surface key the fake hub knows. */
+export const TEST_KEY = 'dGVzdC1zdXJmYWNlLWtleS0wMTIzNDU2Nzg5YWJjZGVm';
 
 /** Resolve to 'ok' or the error code. */
 export function code(p: Promise<unknown>): Promise<string> {
@@ -26,35 +34,118 @@ export interface FakeHub {
   attach(scopes?: Scope[], ag?: string, name?: string, c?: 1): Promise<{ scopes: Scope[]; ttlMs: number }>;
 }
 
-export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void): Promise<FakeHub> {
-  const [hubLink, surfLink] = linkPair();
-  const d = createDriver({ app: { id: 'test-app', name: 'Test App', version: '1.0.0', description: 'A test app' }, link: surfLink, policy: 'open', ...opts });
-  setup?.(d);
-  const helloP = new Promise<HelloFrame>((resolve) => {
-    hubLink.onmessage = (data) => {
-      const f = decodeFrame(data as string);
-      if (f.t === 'hello') resolve(f);
+/** A WebSocket stand-in whose far end is a linkPair link the fake hub drives. */
+class FakeWS {
+  static last: FakeWS | null = null;
+  readyState = 0;
+  bufferedAmount = 0;
+  binaryType = 'blob';
+  onopen: ((e: unknown) => void) | null = null;
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  onclose: ((e: unknown) => void) | null = null;
+  onerror: ((e: unknown) => void) | null = null;
+  hub: Link;
+  #me: Link;
+  constructor(
+    readonly url: string,
+    readonly proto: string,
+  ) {
+    FakeWS.last = this;
+    [this.hub, this.#me] = linkPair();
+    this.#me.onmessage = (d) => this.onmessage?.({ data: d });
+    this.#me.onclose = () => {
+      this.readyState = 3;
+      this.onclose?.({});
     };
-  });
-  hubLink.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce: randomToken(32), hub: { name: 'fake', ver: '0' } }));
-  const connected = d.connect();
-  const hello = await helloP;
-  hubLink.onmessage = null;
-  hubLink.send(encodeFrame({ t: 'welcome', v: '0.1', session: 's1', role: 'surface', limits: DEFAULT_LIMITS }));
-  await connected;
+    setTimeout(() => {
+      this.readyState = 1;
+      this.onopen?.({});
+    }, 0);
+  }
+  send(d: string | Uint8Array) {
+    this.#me.send(d);
+  }
+  close() {
+    this.#me.close();
+  }
+}
+
+export interface ConnectOptions {
+  /**
+   * When the hub is unverified, play the person and press Allow on the attach card
+   * (after it arms). Default true.
+   */
+  autoAllow?: boolean;
+}
+
+export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void, co: ConnectOptions = {}): Promise<FakeHub> {
+  const saved = (window as any).WebSocket;
+  (window as any).WebSocket = FakeWS;
+  FakeWS.last = null;
+  let d: Driver;
+  let hubLink: Link;
+  let hello: HelloFrame;
+  try {
+    d = createDriver({ app: { id: 'test-app', name: 'Test App', version: '1.0.0', description: 'A test app' }, policy: 'open', reconnect: false, ...opts });
+    setup?.(d);
+    const connected = d.connect();
+    await sleep(5);
+    if (!FakeWS.last) throw new Error('driver did not dial');
+    hubLink = (FakeWS.last as FakeWS).hub;
+    const helloP = new Promise<HelloFrame>((resolve) => {
+      hubLink.onmessage = (data) => {
+        const f = decodeFrame(data as string);
+        if (f.t === 'hello') resolve(f);
+      };
+    });
+    const nonce = randomToken(32);
+    hubLink.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } }));
+    hello = await helloP;
+    hubLink.onmessage = null;
+    const welcome: Record<string, unknown> = { t: 'welcome', v: '0.1', session: 's1', role: 'surface', limits: DEFAULT_LIMITS };
+    if (hello.auth && opts.key) welcome.proof = await hubProof(opts.key, { role: 'surface', kid: hello.auth.kid, nonce, cnonce: hello.cnonce });
+    hubLink.send(encodeFrame(welcome as any));
+    await connected;
+  } finally {
+    (window as any).WebSocket = saved;
+  }
   const events: EvtFrame[] = [];
   const flows: FlowFrame[] = [];
   const hub = new Peer(hubLink, { event: (f) => events.push(f), flow: (f) => flows.push(f) });
   const req = <R = any>(m: string, p: object = {}, o: { ag?: string; c?: 1 } = {}) => hub.request<R>(m, p, { ag: o.ag ?? 'a1', ...(o.c ? { c: 1 as const } : {}) });
-  const attach = (scopes: Scope[] = [...SCOPES], ag = 'a1', name = 'Claude', c?: 1) =>
-    req<{ scopes: Scope[]; ttlMs: number }>('attach', { agent: { id: ag, name }, scopes, reason: 'help with the order' }, c ? { ag, c } : { ag });
+  const attach = (scopes: Scope[] = [...SCOPES], ag = 'a1', name = 'Claude', c?: 1) => {
+    const p = req<{ scopes: Scope[]; ttlMs: number }>('attach', { agent: { id: ag, name }, scopes, reason: 'help with the order' }, c ? { ag, c } : { ag });
+    if (!d.hubVerified && co.autoAllow !== false && !opts.consent) void allowWhenArmed(p, `${name} wants to control this page`);
+    return p;
+  };
   return { d, hub, hubLink, hello, events, flows, req, attach };
 }
 
-/** The overlay host and its closed shadow root. */
+/** A driver whose hub proved the surface key: the normal, verified setup. */
+export function connectVerified(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void): Promise<FakeHub> {
+  return connectDriver({ key: TEST_KEY, ...opts }, setup);
+}
+
+/** Press Allow (trusted) on the card whose text contains `text`, once it is armed, until `p` settles. */
+export async function allowWhenArmed(p: Promise<unknown>, text: string): Promise<void> {
+  let settled = false;
+  p.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  while (!settled) {
+    await sleep(25);
+    const root = overlay().root;
+    const card = root ? Array.from(root.querySelectorAll('.card')).find((c) => (c.textContent ?? '').includes(text)) : undefined;
+    const allow = card && Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'Allow');
+    if (allow && !allow.classList.contains('wait')) allow.dispatchEvent(trusted(new MouseEvent('click', { bubbles: true })));
+  }
+}
+
+/** The overlay host (wherever it sits) and its closed shadow root. */
 export function overlay(): { host: HTMLElement; root: ShadowRoot } {
-  const host = Array.from(document.documentElement.children).find((e) => e.getAttribute('data-reins') === 'ignore' && shadowOf(e)) as HTMLElement;
-  return { host, root: shadowOf(host)! };
+  const host = Array.from(document.querySelectorAll('[data-reins="ignore"]')).find((e) => shadowOf(e)) as HTMLElement;
+  return { host, root: host ? shadowOf(host)! : (undefined as unknown as ShadowRoot) };
 }
 
 /** Make a happy-dom event look trusted (impossible for page script in a real browser). */

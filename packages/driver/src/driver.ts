@@ -61,7 +61,7 @@ import { HumanWatch, centerOf, click, pressKey, scrollBy, scrollIntoView, scroll
 import { CommandQueue, CursorMotion, Frames, MAX_GLIDE_MS } from './motion.js';
 import { Overlay } from './overlay.js';
 import type { ConsentView } from './overlay.js';
-import { UiTree, clip, isDisabled, isPrivate, isTextEntry } from './tree.js';
+import { UiTree, clip, isDisabled, isPrivate, isTextEntry, markPrivate, notePrivate, wasPrivateAttr } from './tree.js';
 
 // ───────────────────────────── public types ─────────────────────────────
 
@@ -77,6 +77,8 @@ export interface ConsentRequest {
   action?: ActionDef;
   args?: unknown;
   reason?: string;
+  /** Present, and false, when the driver could not verify the hub (no key and no app-built link). */
+  hubVerified?: false;
 }
 
 export interface DriverOptions {
@@ -113,6 +115,11 @@ export interface Driver {
   readonly status: DriverStatus;
   readonly manifest: Manifest;
   readonly policy: Policy;
+  /**
+   * True while connected to a hub the driver verified: it holds `options.key` and the hub
+   * proved the same key in `welcome`, or the app passed `options.link`. False otherwise.
+   */
+  readonly hubVerified: boolean;
   pause(): void;
   resume(): void;
   stop(): void;
@@ -149,6 +156,10 @@ const MAX_TEXT = 10_000;
 const MAX_READ = 8000;
 const UI_EVENT_INTERVAL_MS = 100;
 const NAV_POLL_MS = 1000;
+/** Consent prompts pending at once: one per agent, four in total. */
+const MAX_PROMPTS = 4;
+/** How long a pointer frame may reuse the last overlay visibility check. */
+const OVERLAY_CHECK_CACHE_MS = 250;
 
 function hasOwn(o: object, k: string): boolean {
   return Object.prototype.hasOwnProperty.call(o, k);
@@ -266,6 +277,16 @@ class ReinsDriver implements Driver {
   #cursorOn = false;
   #cursorLabelSet = false;
   #consentChain: Promise<void> = Promise.resolve();
+  /** Consent prompts pending per agent. */
+  #asking = new Map<string, number>();
+  #askingTotal = 0;
+  /** Whether the current hub connection is verified (see `hubVerified`). */
+  #hubVerified = false;
+  /** Stop was used on this page: every later attach needs at least `confirm`. */
+  #stopped = false;
+  #stopGen = 0;
+  #overlayOkAt = -Infinity;
+  #overlayOk = true;
 
   // DOM watching
   #domOn = false;
@@ -279,6 +300,18 @@ class ReinsDriver implements Driver {
   #navTitle = '';
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #onDomChange = () => this.#scheduleRefresh();
+  /** Keep privacy sticky: an element that was private when it changed stays private. */
+  #onMutations = (records: MutationRecord[]) => {
+    for (const r of records) {
+      if (r.type === 'attributes') {
+        const t = r.target as Element;
+        if (wasPrivateAttr(t, r.attributeName, r.oldValue)) markPrivate(t);
+      } else if (r.type === 'childList') {
+        for (const n of Array.from(r.addedNodes)) if (n.nodeType === 1) notePrivate(n as Element);
+      }
+    }
+    this.#scheduleRefresh();
+  };
   #onNav = () => this.#checkNav();
   #onVisibility = () => {
     if (!this.#frames.live) this.#motion?.finish();
@@ -288,6 +321,10 @@ class ReinsDriver implements Driver {
     if (!isObj(options) || !isObj(options.app)) throw new ReinsError('E_BAD_ARGS', 'createDriver: options.app is required');
     this.#o = { ...options };
     this.#policy = resolvePolicy(options.policy);
+    if (this.#policy.profile === 'kiosk' && options.link === undefined && !this.#hasKey) {
+      // Nobody is there to confirm an unverified hub, so a kiosk must authenticate it.
+      throw new ReinsError('E_BAD_ARGS', 'createDriver: the kiosk profile needs options.key (the surface key) to verify the hub, or an app-built options.link');
+    }
     const doc = options.root?.ownerDocument ?? globalThis.document;
     if (!doc || !doc.defaultView) throw new Error('@reins/driver needs a browser document');
     this.#doc = doc;
@@ -357,6 +394,12 @@ class ReinsDriver implements Driver {
   }
   get policy(): Policy {
     return jsonClone(this.#policy);
+  }
+  get hubVerified(): boolean {
+    return this.#hubVerified;
+  }
+  get #hasKey(): boolean {
+    return typeof this.#o.key === 'string' && this.#o.key.length > 0;
   }
 
   // ───────── events ─────────
@@ -451,6 +494,7 @@ class ReinsDriver implements Driver {
 
   async #open(): Promise<void> {
     const epoch = ++this.#epoch;
+    this.#hubVerified = false;
     this.#setConn('connecting');
     let link: Link;
     if (this.#o.link) {
@@ -480,6 +524,9 @@ class ReinsDriver implements Driver {
       link.close();
       throw new ReinsError('E_GONE', 'connection superseded');
     }
+    // clientHandshake rejects a hub that fails to prove the key, so getting here with a key
+    // means the hub proved it. An app-built link needs no proof.
+    this.#hubVerified = this.#o.link !== undefined || this.#hasKey;
     this.#limits = { ...DEFAULT_LIMITS, ...welcome.limits };
     this.#navUrl = this.#win.location.href;
     this.#navTitle = this.#doc.title;
@@ -573,9 +620,10 @@ class ReinsDriver implements Driver {
     this.#motion = new CursorMotion(this.#frames, this.#overlay, () => this.#vp());
     this.#refreshIndicator();
     const root = this.#root;
+    notePrivate(root);
     if (root && typeof this.#win.MutationObserver === 'function') {
-      this.#mo = new this.#win.MutationObserver(this.#onDomChange);
-      this.#mo.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+      this.#mo = new this.#win.MutationObserver(this.#onMutations);
+      this.#mo.observe(root, { subtree: true, childList: true, attributes: true, characterData: true, attributeOldValue: true });
     }
     root?.addEventListener('input', this.#onDomChange, true);
     root?.addEventListener('change', this.#onDomChange, true);
@@ -703,6 +751,7 @@ class ReinsDriver implements Driver {
       paused: this.#paused,
       canPause: this.#policy.human.pause,
       canStop: this.#policy.human.stop,
+      unverified: !this.#hubVerified,
     });
     this.#statusChanged();
   }
@@ -746,6 +795,11 @@ class ReinsDriver implements Driver {
   }
 
   stop(): void {
+    // From now on, until the page reloads, no agent attaches silently.
+    this.#stopped = true;
+    this.#stopGen++;
+    // Refuse every pending prompt too, including attach requests not yet granted.
+    this.#overlay?.cancel();
     for (const s of [...this.#sessions.values()]) {
       this.#send('grant', { kind: 'revoked' }, s.ag);
       this.#drop(s.ag, 'user');
@@ -758,13 +812,76 @@ class ReinsDriver implements Driver {
     if (this.#paused) throw new ReinsError('E_PAUSED', 'the user paused agent control');
   }
 
+  /**
+   * Is the indicator, with Pause and Stop, where the person can see and use it? `cached`
+   * reuses a recent answer (pointer frames). Re-places the overlay as a side effect.
+   */
+  #overlayUsable(cached = false): boolean {
+    const o = this.#overlay;
+    if (!o) return true;
+    const now = Date.now();
+    if (cached && now - this.#overlayOkAt < OVERLAY_CHECK_CACHE_MS) return this.#overlayOk;
+    this.#overlayOk = o.check();
+    this.#overlayOkAt = now;
+    return this.#overlayOk;
+  }
+
+  #requireOverlay(): void {
+    if (!this.#overlayUsable()) throw new ReinsError('E_PAUSED', 'the AI indicator is covered or hidden on the page; commands wait until it is visible');
+  }
+
+  /**
+   * The last check before a command acts, run synchronously right before it does, after
+   * every wait (glide, consent prompt, yield): still attached, not paused, the indicator
+   * usable, and for synthetic input, no recent human input.
+   */
+  #ready(s: Session, input = false): void {
+    this.#live(s);
+    this.#requireOverlay();
+    if (input && !this.#human.idle) throw new ReinsError('E_PAUSED', 'the user is using the page');
+  }
+
+  /**
+   * The single privacy gate of every input-synthesising command: a private target (or a
+   * label that forwards activation to a private control) is E_DENIED unless
+   * `policy.privateInput`.
+   */
+  #guardPrivate(el: Element): void {
+    if (this.#policy.privateInput) return;
+    if (isPrivate(el)) throw new ReinsError('E_DENIED', 'private field');
+    let control: Element | null = null;
+    try {
+      const label = el.closest('label') as HTMLLabelElement | null;
+      control = label ? label.control : null;
+    } catch {
+      control = null;
+    }
+    if (control && isPrivate(control)) throw new ReinsError('E_DENIED', 'private field');
+  }
+
   #ctx(s: Session): CommandContext {
     return { agent: { ...s.agent }, scopes: [...s.scopes] };
   }
 
   // ───────── consent ─────────
 
+  /** Ask, with at most one pending prompt per agent and MAX_PROMPTS in total (else E_BUSY). */
   async #consent(req: ConsentRequest, owner: string): Promise<boolean> {
+    if ((this.#asking.get(owner) ?? 0) > 0) throw new ReinsError('E_BUSY', 'a consent prompt for this agent is already pending');
+    if (this.#askingTotal >= MAX_PROMPTS) throw new ReinsError('E_BUSY', 'too many consent prompts pending');
+    this.#asking.set(owner, (this.#asking.get(owner) ?? 0) + 1);
+    this.#askingTotal++;
+    try {
+      return await this.#ask(req, owner);
+    } finally {
+      const n = (this.#asking.get(owner) ?? 1) - 1;
+      if (n > 0) this.#asking.set(owner, n);
+      else this.#asking.delete(owner);
+      this.#askingTotal--;
+    }
+  }
+
+  async #ask(req: ConsentRequest, owner: string): Promise<boolean> {
     const timeoutMs = this.#policy.consent.timeoutMs;
     const custom = this.#o.consent;
     if (custom) {
@@ -798,6 +915,7 @@ class ReinsDriver implements Driver {
     if (req.action) view.action = { name: req.action.name, description: req.action.description, risk: req.action.risk };
     if (req.args !== undefined) view.args = req.args;
     if (req.reason) view.reason = req.reason;
+    if (req.hubVerified === false) view.unverifiedHub = true;
     return overlay.ask(view, timeoutMs, owner);
   }
 
@@ -823,6 +941,7 @@ class ReinsDriver implements Driver {
     if (!s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
     if (!s.scopes.includes(scope)) throw new ReinsError('E_SCOPE', `grant lacks scope ${scope}`);
     if (this.#paused && !READ_ONLY_METHODS.includes(m)) throw new ReinsError('E_PAUSED', 'the user paused agent control');
+    if (!READ_ONLY_METHODS.includes(m)) this.#requireOverlay();
     const info: Record<string, unknown> = { agent: { ...s.agent }, m };
     if (m === 'act' && typeof p.a === 'string') info.a = p.a.slice(0, 64);
     try {
@@ -850,14 +969,22 @@ class ReinsDriver implements Driver {
     if (!scopes.length) throw new ReinsError('E_SCOPE', 'no requested scope is allowed');
     let d = this.#policy.attach;
     if (f.c === 1) d = stricter(d, 'confirm');
+    // An unverified hub, or a page where the person has used Stop, never gets a silent attach.
+    if (!this.#hubVerified) d = stricter(d, 'confirm');
+    if (this.#stopped) d = stricter(d, 'confirm');
     if (d === 'deny') throw new ReinsError('E_DENIED', 'attach denied by policy');
+    this.#requireOverlay();
     if (d === 'confirm') {
       const epoch = this.#epoch;
+      const stopGen = this.#stopGen;
       const req: ConsentRequest = { kind: 'attach', agent: { ...agent }, scopes: [...scopes] };
       if (reason) req.reason = reason;
+      if (!this.#hubVerified) req.hubVerified = false;
       const ok = await this.#consent(req, ag);
       if (epoch !== this.#epoch) throw new ReinsError('E_GONE', 'connection closed');
-      if (!ok) throw new ReinsError('E_CONSENT', 'the user declined');
+      if (!ok || stopGen !== this.#stopGen) throw new ReinsError('E_CONSENT', 'the user declined');
+      // Re-check after the wait: the indicator must be visible when the grant starts.
+      this.#requireOverlay();
     }
     if (this.#sessions.has(ag)) this.#drop(ag, 'replaced', false);
     this.#sessions.set(ag, { ag, agent, scopes, nodes: null, rev: -1, subs: new Set(), sent: new Map(), approved: new Set() });
@@ -899,7 +1026,10 @@ class ReinsDriver implements Driver {
     'ui.click': (s, p) => {
       const h = reqStr(p, 'h', TARGET_MAX);
       return this.#ui(s, async () => {
-        const el = await this.#approach(h);
+        this.#guardPrivate(this.#target(h));
+        const el = await this.#approach(h, s);
+        this.#ready(s, true);
+        this.#guardPrivate(el);
         click(el, centerOf(el));
       });
     },
@@ -911,11 +1041,12 @@ class ReinsDriver implements Driver {
       return this.#ui(s, async () => {
         const check = (el: Element) => {
           if (!isTextEntry(el)) bad('target does not take text');
-          if (isPrivate(el) && !this.#policy.privateInput) throw new ReinsError('E_DENIED', 'private field');
+          this.#guardPrivate(el);
           if ((el as HTMLInputElement).readOnly === true || el.getAttribute('aria-readonly') === 'true') throw new ReinsError('E_NO_TARGET', 'target is read-only');
         };
         check(this.#target(h));
-        const el = await this.#approach(h);
+        const el = await this.#approach(h, s);
+        this.#ready(s, true);
         check(el);
         typeText(el, text, clear);
         if (enter) pressKey(el, 'Enter', this.#root!, (e) => this.#tree.exposedNow(e));
@@ -927,10 +1058,11 @@ class ReinsDriver implements Driver {
       return this.#ui(s, async () => {
         const check = (el: Element) => {
           if (el.localName !== 'select') bad('target is not a select');
-          if (isPrivate(el) && !this.#policy.privateInput) throw new ReinsError('E_DENIED', 'private field');
+          this.#guardPrivate(el);
         };
         check(this.#target(h));
-        const el = await this.#approach(h);
+        const el = await this.#approach(h, s);
+        this.#ready(s, true);
         check(el);
         selectOption(el, value);
       });
@@ -945,6 +1077,7 @@ class ReinsDriver implements Driver {
       if (to === undefined && !dx && !dy) bad('give dx, dy or to');
       return this.#ui(s, async () => {
         const el = h === undefined ? null : this.#target(h, true);
+        if (el) this.#guardPrivate(el);
         if (to === 'view' && el) {
           try {
             el.scrollIntoView?.({ block: 'center', inline: 'nearest' });
@@ -964,9 +1097,12 @@ class ReinsDriver implements Driver {
         if (h !== undefined) el = this.#target(h);
         else {
           const active = this.#doc.activeElement;
+          // The focused element receives the key, exposed or not: a private one refuses it.
+          if (active && active !== this.#doc.body) this.#guardPrivate(active);
           el = active && active !== this.#doc.body && this.#tree.exposedNow(active) ? active : (this.#doc.body ?? this.#root!);
         }
-        if ((key === 'Backspace' || key === 'Delete' || key === 'Space') && isPrivate(el) && !this.#policy.privateInput) throw new ReinsError('E_DENIED', 'private field');
+        // Every key, not only editing keys: arrows change a select, Enter submits, Space toggles.
+        this.#guardPrivate(el);
         pressKey(el, key as UiKey, this.#root!, (e) => this.#tree.exposedNow(e));
       });
     },
@@ -977,7 +1113,7 @@ class ReinsDriver implements Driver {
       const color = optStr(p, 'color', 7);
       if (color !== undefined && !COLOR_PATTERN.test(color)) bad('color: expected #rgb or #rrggbb');
       return this.#queue.push(() => {
-        this.#live(s);
+        this.#ready(s);
         if (label !== undefined) {
           this.#overlay?.cursorLabel(label);
           this.#cursorLabelSet = true;
@@ -993,8 +1129,8 @@ class ReinsDriver implements Driver {
       if (kind !== 'info' && kind !== 'ok' && kind !== 'warn') bad('kind: expected info, ok or warn');
       const ms = optNum(p, 'ms', 0, 600_000) ?? 4000;
       return this.#queue.push(() => {
-        this.#live(s);
-        this.#overlay?.toast(clip(text, 500), kind as ToastKind, clamp(ms, 1000, 60_000));
+        this.#ready(s);
+        this.#overlay?.toast(clip(text, 500), kind as ToastKind, clamp(ms, 1000, 60_000), s.agent.name);
         return {};
       });
     },
@@ -1003,7 +1139,7 @@ class ReinsDriver implements Driver {
       const label = optStr(p, 'label', 80) ?? '';
       const ms = optNum(p, 'ms', 0, 600_000) ?? 3000;
       return this.#queue.push(() => {
-        this.#live(s);
+        this.#ready(s);
         const el = this.#target(h, true);
         this.#overlay?.highlight(el, label, clamp(ms, 500, 60_000));
         return {};
@@ -1012,7 +1148,7 @@ class ReinsDriver implements Driver {
     'show.view': (s, p) => this.#showView(s, p),
     'show.clear': (s) =>
       this.#queue.push(() => {
-        this.#live(s);
+        this.#ready(s);
         this.#overlay?.clear();
         return {};
       }),
@@ -1020,17 +1156,22 @@ class ReinsDriver implements Driver {
       const url = reqStr(p, 'url', 2048);
       if (!navAllowed(this.#policy, url, this.#win.location.href)) throw new ReinsError('E_DENIED', 'navigation not allowed');
       return this.#queue.push(() => {
-        this.#live(s);
+        this.#ready(s);
         const href = this.#win.location.href;
         if (!navAllowed(this.#policy, url, href)) throw new ReinsError('E_DENIED', 'navigation not allowed');
         const target = new URL(url, href).href;
-        // Answer first, then navigate.
-        this.#later(() => this.#win.location.assign(target), 30);
+        // Answer first, then navigate, unless Stop, Pause or a hidden indicator came in between.
+        this.#later(() => {
+          if (this.#sessions.get(s.ag) !== s || this.#paused || !this.#overlayUsable()) return;
+          this.#win.location.assign(target);
+        }, 30);
         return {};
       });
     },
     'stream.open': (s, p) => {
       if (get(p, 'kind') !== 'pointer') bad('kind: expected pointer');
+      // A pointer stream is raw coordinates by another name.
+      if (!this.#policy.coordinates) throw new ReinsError('E_DENIED', 'raw coordinates are not allowed');
       const ch = optNum(p, 'ch', 0, 0xffff, true);
       if (ch === undefined) bad('ch: required');
       this.#streams.set(ch, { ch, ag: s.ag, granter: new CreditGranter(PTR_INITIAL_CREDIT), nextSeq: undefined });
@@ -1117,7 +1258,7 @@ class ReinsDriver implements Driver {
       }
     }
     return this.#queue.push(async () => {
-      this.#live(s);
+      this.#ready(s);
       let r: unknown;
       try {
         r = await entry.run(args === undefined ? {} : args, this.#ctx(s));
@@ -1138,7 +1279,7 @@ class ReinsDriver implements Driver {
     const err = validate(entry.def.params, data);
     if (err) bad(err);
     return this.#queue.push(async () => {
-      this.#live(s);
+      this.#ready(s);
       let r: unknown;
       try {
         r = await entry.run(data, this.#ctx(s));
@@ -1164,18 +1305,28 @@ class ReinsDriver implements Driver {
     return this.#queue.push(async () => {
       this.#live(s);
       await this.#human.quiet();
-      this.#live(s);
+      // Synchronous from here into fn(): nothing can interleave before its first input
+      // unless fn waits (a glide), and then fn checks again itself.
+      this.#ready(s, true);
       await fn();
       return { rev: this.#refresh() };
     });
   }
 
-  /** Bring the target into view and, when the cursor is shown, glide to it and ripple. */
-  async #approach(h: string): Promise<Element> {
+  /**
+   * Bring the target into view and, when the cursor is shown, glide to it and ripple. A
+   * glide takes time: afterwards wait for the person to be idle again and re-check that the
+   * session is live and not paused. The caller runs `#ready(s, true)` once more,
+   * synchronously, right before it synthesises input.
+   */
+  async #approach(h: string, s: Session): Promise<Element> {
     let el = this.#target(h);
     scrollIntoView(el);
     if (this.#cursorOn && this.#motion) {
       await this.#motion.moveTo(this.#clampPt(centerOf(el)));
+      this.#live(s);
+      await this.#human.quiet();
+      this.#ready(s, true);
       el = this.#target(h);
       const c = this.#clampPt(centerOf(el));
       this.#overlay?.ripple(c.x, c.y);
@@ -1216,7 +1367,7 @@ class ReinsDriver implements Driver {
       raw = { x: to.x, y: to.y };
     } else bad('to: expected a target or a point');
     const started = await this.#queue.push(() => {
-      this.#live(s);
+      this.#ready(s);
       const pt = this.#clampPt(h !== undefined ? centerOf(this.#tree.resolve(h)) : raw!);
       this.#setCursor(true, s);
       const done = this.#motion ? this.#motion.moveTo(pt, ms === undefined ? undefined : Math.min(ms, MAX_GLIDE_MS)) : Promise.resolve(pt);
@@ -1256,7 +1407,7 @@ class ReinsDriver implements Driver {
       }
     };
     const s = this.#sessions.get(st.ag);
-    if (!s || this.#paused || !s.scopes.includes('cursor') || !this.#motion) {
+    if (!s || this.#paused || !s.scopes.includes('cursor') || !this.#motion || !this.#policy.coordinates || !this.#overlayUsable(true)) {
       for (let i = 0; i < n; i++) credit();
       return;
     }

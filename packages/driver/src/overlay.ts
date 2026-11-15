@@ -9,17 +9,25 @@
  * Controls act on trusted input only, so neither an agent nor synthetic events can
  * press them.
  */
-import { COLOR_PATTERN } from '@reins/core';
+import { COLOR_PATTERN, ReinsError } from '@reins/core';
 import type { Risk, Scope, ToastKind } from '@reins/core';
 import type { CursorView } from './motion.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
 
-/** Test hook: the closed shadow root behind a host. Not exported from the package. */
+/**
+ * Test hook: the closed shadow root behind a host. Not exported from the package entry
+ * point, so a bundle of `index.ts` drops it; the WeakMap itself is module-private and
+ * unreachable from page script.
+ */
 const shadows = new WeakMap<Element, ShadowRoot>();
 export function shadowOf(host: Element): ShadowRoot | undefined {
   return shadows.get(host);
 }
+
+/** Allow ignores activation for this long after a card appears (or moves). */
+export const ALLOW_ARM_MS = 500;
 
 export const SCOPE_MEANING: Record<Scope, string> = {
   observe: 'See what is on this page',
@@ -64,6 +72,7 @@ background:var(--r-glass);-webkit-backdrop-filter:blur(14px) saturate(1.5);backd
 .pill .text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--r-muted)}
 .pill .who{color:var(--r-fg);font-weight:650}
 .pill .state{flex:none;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--r-warn)}
+.pill .flag{flex:none;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;line-height:17px;background:rgba(220,38,38,.14);color:var(--r-danger)}
 .pill .ctrls{flex:none;display:flex;gap:5px}
 .pill .ctrls:empty{display:none}
 @keyframes r-pulse{0%{box-shadow:0 0 0 0 rgba(22,163,74,.5)}70%{box-shadow:0 0 0 7px rgba(22,163,74,0)}100%{box-shadow:0 0 0 0 rgba(22,163,74,0)}}
@@ -84,7 +93,9 @@ border:1px solid var(--r-line);box-shadow:0 30px 80px rgba(0,0,0,.35);animation:
 .card .desc{margin:0 0 12px;color:var(--r-muted);overflow-wrap:anywhere}
 .card .risk{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font:700 10.5px/17px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.04em;vertical-align:2px;background:var(--r-soft);color:var(--r-muted)}
 .card .risk.sensitive{background:rgba(217,119,6,.15);color:var(--r-warn)}.card .risk.dangerous{background:rgba(220,38,38,.14);color:var(--r-danger)}
-.card pre{margin:0 0 14px;max-height:190px;overflow:auto;padding:10px 12px;border-radius:10px;background:var(--r-soft);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.card .warn{margin:0 0 14px;padding:8px 12px;border-radius:10px;background:rgba(220,38,38,.12);color:var(--r-danger);font-weight:600;overflow-wrap:anywhere}
+button.primary.wait,button.primary.wait:hover{background:var(--r-soft);color:var(--r-muted);cursor:default;transform:none}
+.card pre{margin:0 0 14px;padding:10px 12px;border-radius:10px;background:var(--r-soft);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .card .reason{margin:0 0 14px;padding:8px 12px;border-left:3px solid var(--r-line);color:var(--r-muted);font-style:italic;overflow-wrap:anywhere}
 .card .foot{display:flex;align-items:center;gap:8px;margin-top:4px}
 .card .timer{margin-right:auto;color:var(--r-muted);font-size:12px}
@@ -94,6 +105,7 @@ border:1px solid var(--r-line);box-shadow:0 30px 80px rgba(0,0,0,.35);animation:
 .toasts{position:fixed;top:16px;left:50%;transform:translateX(-50%);width:min(420px,calc(100vw - 32px));display:flex;flex-direction:column;align-items:center;gap:8px}
 .toast{max-width:100%;padding:10px 15px 10px 13px;border-radius:12px;background:var(--r-glass);-webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5);
 border:1px solid var(--r-line);border-left:4px solid var(--r-accent);box-shadow:var(--r-shadow);overflow-wrap:anywhere;white-space:pre-wrap;animation:r-drop .24s cubic-bezier(.2,.8,.2,1);transition:opacity .3s,transform .3s}
+.toast .from{display:block;margin:0 0 2px;color:var(--r-muted);font-size:11px;font-weight:650;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .toast.ok{border-left-color:var(--r-ok)}.toast.warn{border-left-color:var(--r-warn)}
 .toast.out{opacity:0;transform:translateY(-6px)}
 @keyframes r-drop{from{transform:translateY(-10px);opacity:0}to{transform:none;opacity:1}}
@@ -114,6 +126,8 @@ export interface ConsentView {
   action?: { name: string; description: string; risk: Risk };
   args?: unknown;
   reason?: string;
+  /** The driver could not verify the hub: say so plainly on the card. */
+  unverifiedHub?: boolean;
 }
 
 export interface IndicatorState {
@@ -122,6 +136,8 @@ export interface IndicatorState {
   paused: boolean;
   canPause: boolean;
   canStop: boolean;
+  /** Show the "unverified hub" mark. */
+  unverified?: boolean;
 }
 
 export interface OverlayHooks {
@@ -132,6 +148,8 @@ export interface OverlayHooks {
 
 interface Prompt {
   view: ConsentView;
+  /** The complete argument listing, rendered once when the prompt was queued. */
+  argsText: string | undefined;
   timeoutMs: number;
   owner: string | undefined;
   resolve(ok: boolean): void;
@@ -160,15 +178,98 @@ function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-/** Arguments as indented JSON text, truncated. Never markup. */
-export function prettyArgs(args: unknown, max = 1500): string {
+/** Limits of what a consent card shows in full (SPEC 12, consent). */
+export const ARGS_MAX_ENTRIES = 40;
+export const ARGS_MAX_DEPTH = 4;
+export const ARGS_MAX_CHARS = 6000;
+/** A longer string value (or key) is shortened on the card, with a marker saying how much is hidden. */
+export const ARGS_VALUE_CHARS = 200;
+const ARGS_KEY_CHARS = 80;
+
+/**
+ * Characters that are invisible or reorder text when rendered (soft hyphen, zero-width and
+ * joiner characters, bidi controls, line/paragraph separators, variation selectors, BOM,
+ * fillers). On the card they are shown as `\uXXXX` escapes, so what is displayed cannot
+ * look different from what the handler receives.
+ */
+const INVISIBLE = new RegExp('[\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb]', 'g');
+
+function showString(s: string, max: number): string {
+  const cps = Array.from(s);
+  const cut = cps.length > max;
+  const shown = cut ? cps.slice(0, max).join('') : s;
+  // JSON quoting escapes quotes, backslashes, control characters and lone surrogates.
+  let out = JSON.stringify(shown).replace(INVISIBLE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  if (cut) {
+    const more = cps.length - max;
+    out += ` … (+${more} more character${more === 1 ? '' : 's'})`;
+  }
+  return out;
+}
+
+/**
+ * Arguments as indented JSON-like text for a consent card, never markup. Every key and
+ * every array entry is listed; only long strings are shortened, each with a visible marker.
+ * Returns null when the complete listing would not fit on a card in full (more than 40
+ * entries in total, nesting deeper than 4, or more than 6000 characters): the caller must
+ * then refuse rather than ask, because the person would approve something they cannot see.
+ */
+export function renderArgs(args: unknown): string | null {
+  let entries = 0;
+  let tooBig = false;
+  const render = (v: unknown, depth: number): string => {
+    if (tooBig) return '';
+    if (v === null) return 'null';
+    if (typeof v === 'string') return showString(v, ARGS_VALUE_CHARS);
+    if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'null';
+    if (typeof v === 'boolean') return String(v);
+    if (typeof v !== 'object') {
+      tooBig = true; // not JSON: cannot be shown truthfully
+      return '';
+    }
+    const arr = Array.isArray(v);
+    const keys = arr ? (v as unknown[]).map((_, i) => i) : Object.keys(v as object);
+    if (!keys.length) return arr ? '[]' : '{}';
+    entries += keys.length;
+    if (entries > ARGS_MAX_ENTRIES || depth + 1 > ARGS_MAX_DEPTH) {
+      tooBig = true;
+      return '';
+    }
+    const pad = '  '.repeat(depth + 1);
+    const lines: string[] = [];
+    for (const k of keys) {
+      const item = (v as Record<string | number, unknown>)[k];
+      lines.push(`${pad}${arr ? '' : `${showString(String(k), ARGS_KEY_CHARS)}: `}${render(item, depth + 1)}`);
+      if (tooBig) return '';
+    }
+    return `${arr ? '[' : '{'}\n${lines.join(',\n')}\n${'  '.repeat(depth)}${arr ? ']' : '}'}`;
+  };
   let s: string;
   try {
-    s = JSON.stringify(args, null, 2) ?? '';
+    s = render(args, 0);
   } catch {
-    s = '(arguments cannot be shown)';
+    return null;
   }
-  return truncate(s, max);
+  if (tooBig || s.length > ARGS_MAX_CHARS) return null;
+  return s;
+}
+
+/** Elements that cannot render an HTML child, so cannot host the overlay. */
+const NO_CHILDREN = new Set([
+  'video', 'audio', 'canvas', 'img', 'picture', 'iframe', 'embed', 'object', 'input', 'textarea', 'select', 'button', 'br', 'hr', 'area', 'base', 'col', 'meta', 'link', 'source', 'track', 'wbr', 'template', 'slot',
+]);
+
+function canHost(el: Element): boolean {
+  return el.namespaceURI === HTML_NS && !NO_CHILDREN.has(el.localName);
+}
+
+function isModalDialog(d: Element): boolean {
+  try {
+    return d.matches(':modal');
+  } catch {
+    // `:modal` unsupported: the hit test in `check()` still catches an inert overlay.
+    return false;
+  }
 }
 
 export class Overlay implements CursorView {
@@ -182,7 +283,16 @@ export class Overlay implements CursorView {
   #pillText: HTMLElement;
   #pillWho: HTMLElement;
   #pillState: HTMLElement;
+  #pillFlag: HTMLElement;
   #pillCtrls: HTMLElement;
+  /** Top-layer elements (modal dialogs, fullscreen) in the order they were first seen open. */
+  #topOrder = new Map<Element, number>();
+  #topSeq = 0;
+  #placedOk = true;
+  #mo: MutationObserver | null = null;
+  #onTopChange = () => this.place();
+  /** Re-arms Allow on the card showing now (after it appears or moves). */
+  #armAllow: (() => void) | null = null;
   #pauseBtn: HTMLButtonElement;
   #stopBtn: HTMLButtonElement;
   #paused = false;
@@ -238,11 +348,14 @@ export class Overlay implements CursorView {
     this.#pillText.append(this.#doc.createTextNode('AI connected: '), this.#pillWho);
     this.#pillState = this.#el('span', 'state', 'Paused');
     this.#pillState.hidden = true;
+    this.#pillFlag = this.#el('span', 'flag', 'Unverified hub');
+    this.#pillFlag.title = 'This page could not verify the Reins hub it is connected to';
+    this.#pillFlag.hidden = true;
     this.#pillCtrls = this.#el('span', 'ctrls');
     this.#pauseBtn = this.#button('Pause', '', () => (this.#paused ? this.#hooks.resume() : this.#hooks.pause()));
     this.#stopBtn = this.#button('Stop', 'danger', () => this.#hooks.stop());
     this.#stopBtn.setAttribute('aria-label', 'Stop the AI agent and revoke its access');
-    this.#pill.append(dot, this.#pillText, this.#pillState, this.#pillCtrls);
+    this.#pill.append(dot, this.#pillText, this.#pillFlag, this.#pillState, this.#pillCtrls);
 
     this.#root.append(this.#hls, this.#cursor, this.#toasts, this.#pill);
   }
@@ -297,6 +410,17 @@ export class Overlay implements CursorView {
     if (this.#destroyed) return;
     const parent = this.#doc.documentElement;
     if (parent && this.host.parentNode !== parent) parent.append(this.host);
+    // Follow the top layer: a modal dialog or a fullscreen element makes everything else,
+    // the overlay on <html> included, inert or hidden underneath it.
+    const win = this.#doc.defaultView as (Window & typeof globalThis) | null;
+    if (!this.#mo && win && typeof win.MutationObserver === 'function' && parent) {
+      this.#mo = new win.MutationObserver(this.#onTopChange);
+      // `open` flips on showModal()/close(); childList catches an open dialog being removed.
+      this.#mo.observe(parent, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+    }
+    this.#doc.addEventListener('fullscreenchange', this.#onTopChange);
+    this.#doc.addEventListener('webkitfullscreenchange', this.#onTopChange);
+    this.place();
   }
 
   isOverlay(el: Element): boolean {
@@ -309,7 +433,131 @@ export class Overlay implements CursorView {
     this.clear();
     for (const t of this.#timers) clearTimeout(t);
     this.#timers.clear();
+    this.#mo?.disconnect();
+    this.#mo = null;
+    this.#doc.removeEventListener('fullscreenchange', this.#onTopChange);
+    this.#doc.removeEventListener('webkitfullscreenchange', this.#onTopChange);
     this.host.remove();
+  }
+
+  // ───────── placement (top layer) ─────────
+
+  /** The topmost open modal dialog or fullscreen element, or null. */
+  #topLayer(): Element | null {
+    const doc = this.#doc;
+    const found: Element[] = [];
+    const d = doc as Document & { webkitFullscreenElement?: Element | null };
+    const fs = doc.fullscreenElement ?? d.webkitFullscreenElement ?? null;
+    if (fs && fs.isConnected) found.push(fs);
+    let dialogs: Element[] = [];
+    try {
+      dialogs = Array.from(doc.querySelectorAll('dialog[open]'));
+    } catch {
+      dialogs = [];
+    }
+    for (const el of dialogs) if (isModalDialog(el)) found.push(el);
+    // Forget elements that left the top layer; one that comes back goes on top again.
+    for (const el of [...this.#topOrder.keys()]) if (!found.includes(el)) this.#topOrder.delete(el);
+    let top: Element | null = null;
+    let best = -1;
+    for (const el of found) {
+      let n = this.#topOrder.get(el);
+      if (n === undefined) this.#topOrder.set(el, (n = ++this.#topSeq));
+      if (n > best) {
+        best = n;
+        top = el;
+      }
+    }
+    return top;
+  }
+
+  /**
+   * Put the host where the person can see and use it: inside the topmost modal dialog or
+   * fullscreen element while one is open (so it shares that element's non-inert top-layer
+   * subtree), else on <html>. Structural only; `check()` also verifies it on screen.
+   */
+  place(): void {
+    if (this.#destroyed) return;
+    const root = this.#doc.documentElement;
+    if (!root) return;
+    const top = this.#topLayer();
+    let parent: Element = root;
+    this.#placedOk = true;
+    if (top && top !== root) {
+      if (canHost(top)) parent = top;
+      else this.#placedOk = false; // e.g. a fullscreen <video>: nothing can be drawn over it
+    }
+    if (this.host.parentNode !== parent) {
+      const active = this.#root.activeElement as HTMLElement | null;
+      parent.append(this.host);
+      try {
+        active?.focus({ preventScroll: true });
+      } catch {
+        // ignore
+      }
+      // A card that jumps to a new place must not take a click aimed at what was there.
+      this.#armAllow?.();
+    }
+  }
+
+  /**
+   * Place the host, then verify that it is connected, not inert, covers the viewport, is
+   * not faded out by an ancestor, and that the indicator (when shown) is what is actually
+   * hit at its own centre. Engines without layout skip the geometric checks.
+   */
+  check(): boolean {
+    if (this.#destroyed) return false;
+    this.place();
+    if (!this.#placedOk) return false;
+    const host = this.host;
+    if (!host.isConnected) return false;
+    try {
+      if (host.closest('[inert]')) return false;
+    } catch {
+      // ignore
+    }
+    const doc = this.#doc;
+    const win = doc.defaultView;
+    if (!win) return true;
+    let r: DOMRect;
+    let page: DOMRect | null = null;
+    try {
+      r = host.getBoundingClientRect();
+      page = doc.documentElement?.getBoundingClientRect() ?? null;
+    } catch {
+      return true;
+    }
+    const layout = r.width > 0 || r.height > 0 || (page !== null && (page.width > 0 || page.height > 0));
+    if (!layout) return true; // no layout engine (tests, prerender): structure is all we have
+    const vw = win.innerWidth || 0;
+    const vh = win.innerHeight || 0;
+    // Scrollbars may take up to ~30 px; a transformed or clipped ancestor makes it far smaller.
+    if (r.left > 1 || r.top > 1 || r.right < vw - 30 || r.bottom < vh - 30) return false;
+    if (typeof win.getComputedStyle === 'function') {
+      for (let e = host.parentElement; e; e = e.parentElement) {
+        try {
+          const op = parseFloat(win.getComputedStyle(e).opacity);
+          if (Number.isFinite(op) && op < 0.1) return false;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (!this.#pill.hidden && typeof doc.elementFromPoint === 'function') {
+      try {
+        const p = this.#pill.getBoundingClientRect();
+        if (p.width > 0 && p.height > 0) {
+          const x = p.left + p.width / 2;
+          const y = p.top + p.height / 2;
+          // Inert content is skipped by hit testing, so an inert or covered indicator
+          // does not hit the host.
+          if (x >= 0 && y >= 0 && x < vw && y < vh && doc.elementFromPoint(x, y) !== host) return false;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return true;
   }
 
   // ───────── cursor ─────────
@@ -354,6 +602,7 @@ export class Overlay implements CursorView {
     const names = s.names.map((n) => truncate(n, 40));
     this.#pillWho.textContent = names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} +${names.length - 2}`;
     this.#pillState.hidden = !s.paused;
+    this.#pillFlag.hidden = !s.unverified;
     this.#pauseBtn.textContent = s.paused ? 'Resume' : 'Pause';
     this.#pauseBtn.className = s.paused ? 'primary' : '';
     this.#pauseBtn.setAttribute('aria-label', s.paused ? 'Resume AI control' : 'Pause AI control');
@@ -369,14 +618,32 @@ export class Overlay implements CursorView {
     return this.#current !== null;
   }
 
-  /** Ask the person. One prompt at a time; the rest wait their turn. Resolves false on timeout. */
+  /**
+   * Ask the person. One prompt at a time; the rest wait their turn. Resolves false on
+   * timeout. Rejects with E_TOO_LARGE, without asking, when the action's arguments cannot
+   * be shown on the card in full.
+   */
   ask(view: ConsentView, timeoutMs: number, owner?: string): Promise<boolean> {
     if (this.#destroyed) return Promise.resolve(false);
+    let argsText: string | undefined;
+    if (view.kind === 'action' && view.args !== undefined && !(typeof view.args === 'object' && view.args !== null && !Array.isArray(view.args) && Object.keys(view.args).length === 0)) {
+      const t = renderArgs(view.args);
+      if (t === null) return Promise.reject(new ReinsError('E_TOO_LARGE', 'the arguments are too large to show for confirmation'));
+      argsText = t;
+    }
     return new Promise<boolean>((resolve) => {
-      this.#prompts.push({ view, timeoutMs, owner, resolve });
+      this.#prompts.push({ view, argsText, timeoutMs, owner, resolve });
       if (!this.#current) this.#next();
       else this.#updateQueueNote();
     });
+  }
+
+  /** Prompts waiting or showing, for one owner or all. */
+  pending(owner?: string): number {
+    let n = 0;
+    for (const p of this.#prompts) if (owner === undefined || p.owner === owner) n++;
+    if (this.#current && (owner === undefined || this.#current.prompt.owner === owner)) n++;
+    return n;
   }
 
   /** Refuse queued and showing prompts, for one owner or all. */
@@ -427,6 +694,15 @@ export class Overlay implements CursorView {
     titles.append(h2, sub);
     head.append(badge, titles);
     card.append(head);
+    if (v.unverifiedHub) {
+      card.append(
+        this.#el(
+          'p',
+          'warn',
+          'Unverified hub: this page cannot confirm that this request comes from your Reins hub. Any program on this computer could be sending it. Allow only if you started this agent yourself.',
+        ),
+      );
+    }
 
     if (v.kind === 'attach') {
       card.append(this.#el('p', 'lead', 'It asks to:'));
@@ -442,9 +718,8 @@ export class Overlay implements CursorView {
       if (v.action.risk !== 'safe') name.append(this.#el('span', `risk ${v.action.risk}`, v.action.risk));
       card.append(name);
       if (v.action.description) card.append(this.#el('p', 'desc', truncate(v.action.description, 300)));
-      if (v.args !== undefined && !(typeof v.args === 'object' && v.args !== null && Object.keys(v.args).length === 0)) {
-        card.append(this.#el('pre', undefined, prettyArgs(v.args)));
-      }
+      // The complete listing: every key, long strings shortened with a visible marker.
+      if (prompt.argsText !== undefined) card.append(this.#el('pre', undefined, prompt.argsText));
     }
     if (v.reason) card.append(this.#el('p', 'reason', `“${truncate(v.reason, 240)}”`));
 
@@ -453,7 +728,30 @@ export class Overlay implements CursorView {
     this.#queueNote = this.#el('span', 'queue');
     let finished = false;
     const deny = this.#button('Deny', '', () => close(false));
-    const allow = this.#button('Allow', 'primary', () => close(true));
+    // Allow ignores activation (pointer or keyboard) until it is armed, so a click or key
+    // press already under way when the card appears cannot approve it.
+    let armedAt = 0;
+    let armTimer: ReturnType<typeof setTimeout> | undefined;
+    const allow = this.#button('Allow', 'primary', () => {
+      if (Date.now() < armedAt) return;
+      close(true);
+    });
+    const arm = () => {
+      armedAt = Date.now() + ALLOW_ARM_MS;
+      allow.classList.add('wait');
+      allow.setAttribute('aria-disabled', 'true');
+      if (armTimer) {
+        clearTimeout(armTimer);
+        this.#timers.delete(armTimer);
+      }
+      armTimer = this.#later(() => {
+        armTimer = undefined;
+        allow.classList.remove('wait');
+        allow.removeAttribute('aria-disabled');
+      }, ALLOW_ARM_MS);
+    };
+    arm();
+    this.#armAllow = arm;
     foot.append(timer, this.#queueNote, deny, allow);
     card.append(foot);
     this.#updateQueueNote();
@@ -487,6 +785,11 @@ export class Overlay implements CursorView {
       clearInterval(interval);
       clearTimeout(timeout);
       this.#timers.delete(timeout);
+      if (armTimer) {
+        clearTimeout(armTimer);
+        this.#timers.delete(armTimer);
+      }
+      this.#armAllow = null;
       doc.removeEventListener('keydown', onKey, true);
       backdrop.remove();
       this.#current = null;
@@ -510,8 +813,10 @@ export class Overlay implements CursorView {
 
   // ───────── toasts and highlights ─────────
 
-  toast(text: string, kind: ToastKind, ms: number): void {
-    const t = this.#el('div', `toast ${kind}`, text);
+  /** A toast always carries a caption naming the agent, so it cannot pass as the app's or the browser's. */
+  toast(text: string, kind: ToastKind, ms: number, from: string): void {
+    const t = this.#el('div', `toast ${kind}`);
+    t.append(this.#el('span', 'from', `From AI agent ${truncate(from || 'unnamed', 40)}`), this.#el('span', 'msg', text));
     this.#toasts.append(t);
     while (this.#toasts.childElementCount > 4) this.#toasts.firstElementChild?.remove();
     this.#later(() => {
