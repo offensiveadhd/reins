@@ -1,0 +1,26 @@
+{
+  "name": "@reins/hub",
+  "version": "0.1.0",
+  "description": "Reins hub: the loopback broker between agents and browser surfaces. Authentication, grants, policy, rate limits, audit.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./broker": {
+      "types": "./dist/broker.d.ts",
+      "default": "./dist/broker.js"
+    }
+  },
+  "bin": {
+    "reins-hub": "./dist/cli.js"
+  },
+  "files": ["dist"],
+  "dependencies": {
+    "@reins/core": "*",
+    "ws": "^8.18.0"
+  }
+}

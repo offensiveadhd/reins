@@ -1,0 +1,24 @@
+{
+  "name": "@reins/mcp",
+  "version": "0.1.0",
+  "description": "Reins MCP adapter: exposes Reins surfaces to any MCP-capable agent harness as a small, token-lean tool set over stdio.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "reins-mcp": "./dist/cli.js"
+  },
+  "files": ["dist"],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "@reins/agent": "*",
+    "@reins/core": "*",
+    "zod": "^3.25.0"
+  }
+}

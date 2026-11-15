@@ -1,0 +1,18 @@
+{
+  "name": "@reins/driver",
+  "version": "0.1.0",
+  "description": "Reins driver: the in-page runtime that exposes a web app to agents, executes commands, renders the virtual cursor and keeps the human in control.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "dependencies": {
+    "@reins/core": "*"
+  }
+}

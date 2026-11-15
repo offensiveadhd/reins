@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/hub" },
+    { "path": "packages/driver" },
+    { "path": "packages/agent" },
+    { "path": "packages/mcp" }
+  ]
+}

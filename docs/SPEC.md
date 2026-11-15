@@ -1,0 +1,704 @@
+# Reins Protocol 0.1
+
+Reins lets an AI agent drive a web app that is running in a browser tab: read what is
+on screen, call the app's own actions, move a visible cursor, and put data in front of
+the user. The app decides what an agent may do, the user can watch and stop it, and a
+kiosk can lock it down to a fixed allowlist.
+
+The wire types are in [`packages/core/src/protocol.ts`](../packages/core/src/protocol.ts).
+This document describes the behaviour behind them. The words MUST, SHOULD and MAY are
+normative.
+
+## 1. Goals
+
+1. **Live control.** Commands take effect within one animation frame of arriving. Cursor
+   motion is smooth at display rate whatever the network does.
+2. **Token economy.** An agent learns an app from a short prompt card, acts through the
+   app's own semantic actions, and reads the screen as a compact tree with deltas. Bulk
+   data goes to the screen without passing through the model.
+3. **App-defined guardrails.** The app declares its actions and their risk. Policy
+   decides allow, confirm or deny. There is no path to run agent-supplied code.
+4. **Human in control.** The user sees when an agent is connected, approves what the
+   policy says needs approval, and can pause or stop at any time. Real input wins over
+   synthetic input.
+5. **Kiosk grade.** An unattended station runs a fixed policy: allowlisted actions,
+   annotated elements only, no synthetic input, no navigation, tamper-evident audit.
+6. **One protocol, any transport.** The same frames run over a loopback WebSocket and
+   over an in-page message port.
+
+## 2. Roles
+
+```
+  agent harness                 hub (loopback)                  browser tab
+ ┌──────────────┐   reins.v1   ┌──────────────┐   reins.v1   ┌────────────────┐
+ │ agent SDK    │◄────────────►│ broker       │◄────────────►│ driver         │
+ │ or MCP tools │  ws / port   │ auth, grants │  ws / port   │ app actions,   │
+ └──────────────┘              │ policy, audit│              │ UI tree, cursor│
+                               └──────────────┘              └────────────────┘
+```
+
+- **Surface**: a web page that embeds the driver. It dials out to the hub, because a tab
+  cannot listen.
+- **Agent**: an AI harness, or an assistant running in another tab or in the same page.
+- **Hub**: the broker both connect to. It authenticates peers, issues grants, enforces
+  the hub policy and rate limits, routes requests and keeps the audit log. The broker
+  is transport-agnostic: the hub process binds it to WebSocket, a page can bind it to
+  in-memory links.
+
+Trust: the hub is trusted by both sides. The agent is constrained by the hub policy and
+by the surface policy. The surface enforces its own policy even though the hub already
+checked, because the app owner's guardrails belong to the app. Page content is
+untrusted data from the agent's point of view.
+
+## 3. Transports
+
+**Loopback WebSocket.** The hub listens on `127.0.0.1` (default port 7346). Peers open
+`ws://127.0.0.1:7346/` with subprotocol `reins.v1`. The hub MUST:
+
+- bind loopback addresses only and refuse any other bind address;
+- reject a socket whose remote address is not loopback;
+- reject a request whose `Host` header is not `127.0.0.1`, `localhost` or `[::1]` with
+  the hub's port (DNS rebinding defence);
+- require the `reins.v1` subprotocol;
+- disable per-message compression;
+- answer plain HTTP requests with a bare status and no body.
+
+Browsers treat loopback as a secure context, so an `https:` page may open
+`ws://127.0.0.1`. A browser may put loopback access behind a user permission. The
+driver treats a blocked connection as an ordinary connect failure and reports it.
+
+**In-page port.** A `MessagePort`, or the in-memory `linkPair()`, carries the same
+frames with strings for text frames and `Uint8Array` for binary frames. An assistant
+that runs inside the browser uses this to reach a surface with no network at all.
+
+Every transport is wrapped as a `Link` (see `protocol.ts`). A link queues inbound
+messages until a handler is assigned.
+
+## 4. Framing
+
+**Text frames** are JSON objects with a `t` field: `challenge`, `hello`, `welcome`,
+`req`, `res`, `evt`, `flow`, `ping`, `pong`, `bye`.
+
+**Binary frames** start with a kind byte. The only kind in 0.1 is the pointer frame
+(section 11).
+
+Limits (`DEFAULT_LIMITS`): text frame 256 KiB, binary frame 16 KiB. The hub announces
+its limits in `welcome`. A receiver MUST close with `E_TOO_LARGE` on an oversize frame
+and with `E_BAD_FRAME` on a frame that is not valid JSON, has an unknown `t`, or lacks
+a required field. Decoding validates shape: field presence and primitive types.
+
+## 5. Handshake and authentication
+
+```
+hub  → peer   challenge { v:["0.1"], nonce, hub }
+peer → hub    hello     { v, role, name, cnonce, auth?, surface? }
+hub  → peer   welcome   { v, session, role, limits, proof? }      or   bye { code }
+```
+
+- `nonce` and `cnonce` are 32 random bytes, base64url, fresh per connection.
+- `auth.proof = b64url(HMAC-SHA256(key, "reins.v1.auth\n" + role + "\n" + kid + "\n" + nonce + "\n" + cnonce))`.
+  The key is the UTF-8 bytes of the shared secret. Secrets are 32 random bytes,
+  base64url. A secret never appears in a URL or a log.
+- When the peer authenticated, `welcome.proof` is the same HMAC with the context
+  `reins.v1.hub`. A peer that holds a key MUST verify it and close on mismatch. This
+  defeats a process squatting on the hub's port.
+- The hub compares proofs in constant time, answers a failed hello with
+  `bye {code:"E_AUTH"}`, and closes. A peer that sends anything but `hello` first, or
+  takes longer than 5 s, is closed. After 5 failed proofs within a minute the hub
+  refuses new connections for 30 s.
+
+**Agents** MUST authenticate. Each agent credential has a `kid`, a key, and optional
+caps: allowed scopes, allowed surface origins. If the connection carries an `Origin`
+header (the agent is a browser page), that origin MUST be listed on the credential.
+
+**Surfaces** are identified by origin. The hub takes the origin from the WebSocket
+`Origin` header, or from the embedding code for in-page links, and MUST find it in the
+configured allowlist. Entries are exact origins, `scheme://host:*` for any port, or `*`.
+`hello.surface.url` MUST have that origin. A hub MAY also demand a surface key
+(`kid` = app id): `requireKey` makes it mandatory, and kiosk deployments SHOULD use it,
+because a local non-browser process can forge an `Origin` header. A hub MAY pin an app
+id to a manifest digest and refuse a surface whose manifest differs.
+
+Session ids (`a1`, `s1`) are labels. Nothing is authorised by knowing one.
+
+Either side sends `bye` before closing on purpose.
+
+## 6. Requests, responses, events
+
+`req {id, m, p}` is answered by exactly one `res {re, ok, r}` or
+`res {re, ok:false, e:{code, msg}}`. Ids count up from 1 per sender per connection.
+Error messages are short and safe to show to a model. They never contain stack traces,
+file paths or secrets.
+
+An agent addresses a surface with `p.s`. The hub answers the methods in `HUB_METHODS`
+itself. Every other method is forwarded: the hub checks the grant, the scope
+(`METHOD_SCOPE`) and the rate limit, strips `s`, and sends the request to the surface
+with `ag` set to the agent's session id, and `c:1` when the hub policy demands a human
+confirmation. The surface's answer is relayed back unchanged.
+
+A request waits `reqTimeoutMs` for its answer, plus `consentTimeoutMs` when a consent
+prompt may be involved (`surface.attach`, `act`). On timeout the asker gets
+`E_TIMEOUT`. When a surface disconnects, its pending requests fail with `E_GONE`.
+
+Events are `evt {topic, d}`. A surface addresses one agent with `ag`, or omits it to
+reach every attached agent. The hub adds `s` when it relays. Agents opt into `ui`,
+`state`, `user` and `nav` with `sub`. `grant` and `surface` events need no
+subscription.
+
+Either side sends `ping {ts}` after `heartbeatMs` of silence. The answer is
+`pong {ts}` with the same value. A peer silent for 2.5 × `heartbeatMs` is dropped.
+
+## 7. Manifest and prompt card
+
+A surface describes itself in `hello.surface.manifest`:
+
+- `app`: id, name, version, description;
+- `actions`: name, description, `params` (schema-lite object), `risk`, `returns`;
+- `views`: named renderers the app offers for showing data;
+- `state`: named pieces of app state an agent may read;
+- `exposure` and `profile`: what the UI tree exposes and which policy profile runs.
+
+Names match `NAME_PATTERN`. A manifest is at most 64 KiB, 256 actions, 64 views. The
+hub validates it and computes `digest`, the base64url SHA-256 of its canonical JSON
+(keys sorted, no whitespace).
+
+The **prompt card** is the text an assistant is given so it can drive the app. It is
+rendered from the manifest by `renderCard` and is the same wherever it is produced:
+
+```
+# Reins surface s1: Brew Kiosk 1.0.0 (brew-kiosk)
+Self-service coffee ordering.
+origin http://localhost:5173 | profile guarded | scopes observe act cursor show
+Prefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked.
+
+## actions
+cart.add(sku: "latte"|"mocha"|"tea", qty?: int 1..9) -> cart totals. Add an item.
+order.submit() [confirm]. Place the order.
+admin.refund(order: str) [deny]. Refund an order.
+
+## views
+chart(title: str, series: [{label: str, value: num}]). Bar chart panel.
+
+## state
+cart: items and totals
+```
+
+Signature syntax: `name: type`, `?` marks optional, enums as quoted alternatives,
+`int a..b` and `num a..b` for ranges, `str`, `bool`, `[T]` for arrays, `{...}` for
+objects. The decision tag is what policy says for that action. `allow` has no tag.
+
+## 8. Grants and scopes
+
+Scopes, in canonical order:
+
+| scope | lets the agent |
+|---|---|
+| `observe` | read the UI tree, visible text and exposed state; subscribe to events |
+| `act` | call the app's declared actions |
+| `ui` | synthesise clicks, typing, selection, scrolling and keys on exposed elements |
+| `cursor` | show and move the virtual cursor. Visual only: it never dispatches input |
+| `show` | toasts, highlights, and the app's data views |
+| `nav` | open same-origin URLs the policy allows |
+
+`surface.attach {s, scopes, reason}`:
+
+1. The hub intersects the requested scopes with the agent credential's cap and the
+   hub policy's `scopes`. An empty result is `E_SCOPE`. Hub policy `attach: deny` is
+   `E_DENIED`.
+2. The hub sends `attach {agent, scopes, reason}` to the surface, with `c:1` when the
+   hub policy says `confirm`.
+3. The surface intersects with its own policy, decides by its `attach` setting
+   (`allow`, `confirm` with an on-screen prompt, `deny`), and answers
+   `{scopes, ttlMs}`. A refusal is `E_CONSENT` or `E_DENIED`.
+4. The hub records the grant with expiry `min(hub ttl, surface ttl)` and returns
+   `{grant, surface, manifest}`.
+
+One agent holds at most one grant per surface. Attaching again replaces it. A grant
+ends when the agent detaches or disconnects, when the surface disconnects, when it
+reaches `exp`, after `idleMs` without a request, or when the user presses Stop. The
+hub tells the surface with `detach {why}` and the agent with a `grant` event. A request
+without a live grant fails with `E_NOT_ATTACHED`. A request whose scope the grant
+lacks fails with `E_SCOPE`.
+
+## 9. Methods
+
+Agent side. All but the first two and `stream.close` take `s`.
+
+| method | params | result | scope |
+|---|---|---|---|
+| `hub.info` | | `HubInfo` | |
+| `surfaces.list` | | `{surfaces}` | |
+| `surface.attach` | `scopes, reason?` | `{grant, surface, manifest}` | |
+| `surface.detach` | | `{}` | |
+| `observe` | `since?, boxes?` | `Observation` | observe |
+| `read` | `h?, max?` | `{text, truncated}` | observe |
+| `state.get` | `name?` | `{state}` | observe |
+| `sub` / `unsub` | `topics` | `{topics}` now subscribed | observe |
+| `act` | `a, args?` | `{result?, rev}` | act |
+| `ui.click` | `h` | `{rev}` | ui |
+| `ui.type` | `h, text, clear?, enter?` | `{rev}` | ui |
+| `ui.select` | `h, value` | `{rev}` | ui |
+| `ui.scroll` | `h?, dx?, dy?, to?` | `{rev}` | ui |
+| `ui.key` | `key, h?` | `{rev}` | ui |
+| `cursor.move` | `to, ms?, wait?` | `{x, y}` | cursor |
+| `cursor.set` | `visible?, label?, color?` | `{}` | cursor |
+| `show.toast` | `text, kind?, ms?` | `{}` | show |
+| `show.highlight` | `h, label?, ms?` | `{}` | show |
+| `show.view` | `view, data?` | `{result?}` | show |
+| `show.clear` | | `{}` | show |
+| `nav.go` | `url` | `{}` | nav |
+| `stream.open` | `kind:"pointer"` | `{ch, credit}` | cursor |
+| `stream.close` | `ch` | `{}` | |
+
+Surface behaviour:
+
+- **act.** Unknown action: `E_BAD_ARGS`. Args are validated against the action's
+  schema (`E_BAD_ARGS` with the failing path). Policy decides by the action's risk and
+  overrides: `deny` is `E_DENIED`; `confirm`, or a request carrying `c:1`, shows a
+  consent prompt and a refusal is `E_CONSENT`. Then the handler runs. Its result MUST
+  be JSON and at most 32 KiB, else `E_TOO_LARGE`. A handler that throws yields
+  `E_INTERNAL` with a generic message, unless it throws a `ReinsError`.
+- **ui.click.** Resolves the handle, scrolls it into view, dispatches pointer and mouse
+  events and the click. Disabled elements fail with `E_NO_TARGET`.
+- **ui.type.** Focuses the element, optionally clears it, sets the value through the
+  native setter and dispatches `input` and `change`. `enter` then sends Enter and
+  submits the enclosing form. A private field fails with `E_DENIED` unless
+  `policy.privateInput`.
+- **ui.select.** Chooses an option of a `<select>` by value or label.
+- **ui.scroll.** Scrolls the element or the page by `dx, dy`, to `top` or `bottom`, or
+  brings `h` into `view`.
+- **ui.key.** Dispatches one key from `UI_KEYS` on `h` or the focused element.
+- **cursor.move.** Animates the virtual cursor to a target or, when
+  `policy.coordinates`, to a point. Answers when the motion ends, or at once with
+  `wait:false`. When the cursor is visible, `ui.click`, `ui.type` and `ui.select` glide
+  it to their target first.
+- **cursor.set.** Shows or hides the cursor, sets its label (at most 40 chars) and
+  colour (`COLOR_PATTERN`).
+- **show.toast / show.highlight / show.clear.** Driver-rendered overlays. Text is
+  always inserted as text.
+- **show.view.** Validates `data` against the view's schema and calls the app's
+  renderer. This is how data reaches the screen without passing through a model.
+- **nav.go.** Resolves `url` against the page. It MUST be same-origin, `http:` or
+  `https:`, with a path under one of `policy.nav`. Otherwise `E_DENIED`. A navigation
+  that reloads the page ends the surface session, and the agent attaches again.
+- **read.** Visible text of an element or of the page, at most `max` characters
+  (default 2000, cap 8000). Private and ignored subtrees are left out. Under
+  `annotated` exposure only annotated regions are readable.
+- **Targets.** `e12` is a handle from the tree. `#cart.checkout` is a
+  `data-reins-id`. An unknown, detached or unexposed target is `E_NO_TARGET`. `ui.*`
+  never accepts coordinates.
+- **Ordering.** A surface runs commands that change the page one at a time, in arrival
+  order. `observe`, `read` and `state.get` are answered immediately.
+- **Pause.** While the user has paused control, every method outside
+  `READ_ONLY_METHODS` fails with `E_PAUSED`.
+
+## 10. Observation
+
+The UI tree is a flat list of `UiNode` in document order. `p` points at the nearest
+exposed ancestor.
+
+**What is exposed.** Under `auto`: interactive elements (buttons, links, inputs,
+selects, textareas, elements with an interactive ARIA role or a `tabindex`), headings,
+images with alt text, dialogs, live regions (`status`, `alert`), named landmarks and
+forms, and every annotated element. Under `annotated`: only elements carrying
+`data-reins-id` or `data-reins="expose"`. Under `none`: nothing.
+
+**Never exposed.** The driver's own overlay; anything hidden (`hidden`, `inert`,
+`aria-hidden="true"`, `display:none`, `visibility:hidden`); any subtree marked
+`data-reins="ignore"`.
+
+**Private.** `input[type=password]`, fields whose `autocomplete` is `cc-number`,
+`cc-csc`, `cc-exp`, `cc-exp-month`, `cc-exp-year`, `one-time-code`, `current-password`
+or `new-password`, and any subtree marked `data-reins="private"`. A private node
+appears with state `private` and never carries `val`. Its text is never returned by
+`read`.
+
+**Fields.** `role` is the ARIA role, explicit or implied by the tag. `name` follows a
+simplified accessible-name order: `data-reins-label`, `aria-label`, `aria-labelledby`,
+`<label>`, `placeholder`, `alt`, `title`, text content. `val` is the current value of
+a form control. Names are cut to 120 characters and values to 200.
+
+**Handles** are `e` plus a base36 counter, assigned when an element is first seen and
+kept for its lifetime.
+
+**Revisions and deltas.** The surface keeps one revision counter for its tree and
+remembers, per agent, the tree that agent last received. `observe` without `since`
+returns a full snapshot. `observe {since}` where `since` equals the agent's last
+revision returns `{base, ops}` with `set` and `del` operations. Any other `since`
+returns a full snapshot. A subscribed agent gets `evt ui {rev}` when the tree changes,
+at most once per 100 ms, and asks for the delta when it wants it.
+
+**Text rendering.** `renderTree` and `renderOps` turn observations into the compact
+form a model reads, one node per line, children indented one space under `p`:
+
+```
+e1 heading "Brew Kiosk"
+e2 button "Latte 4.50" #menu.latte
+e3 textbox "Name" = "Dana" [focused]
+ e4 checkbox "Extra shot" [checked]
+```
+
+Deltas use `+` for a new node, `~` for a replaced one and `-` for a removed handle.
+
+**State.** An app exposes named state with a getter. `state.get` returns current
+values. A subscribed agent gets `evt state {name, patch}`, an RFC 7396 merge patch
+against the value that agent last received.
+
+## 11. Cursor and the pointer stream
+
+**One-shot motion.** `cursor.move` costs one message. The driver animates locally at
+display rate along a curved path with ease-in-out timing. Without `ms` the duration
+follows distance: `clamp(120 + 110 * log2(1 + d / 40), 120, 900)` milliseconds.
+
+**Pointer stream.** For live trajectories an agent opens a channel with `stream.open`
+and sends binary pointer frames (layout in `protocol.ts`). Points are viewport
+fractions with a millisecond delta each. The stream is visual, like the rest of the
+`cursor` scope.
+
+*Credit.* The surface answers `stream.open` with an initial credit in points
+(`PTR_INITIAL_CREDIT`). A sender MUST NOT have more unacknowledged points outstanding
+than its credit. As the surface plays points back it returns credit with
+`flow {ch, credit}`, batched: it sends a `flow` once at least a quarter of the window
+has been consumed. The hub relays `flow` to the agent and closes a stream that
+overruns its credit.
+
+*Sender coalescing.* A sender that produces points faster than credit arrives keeps a
+bounded backlog. On overflow it drops every second interior point and folds the
+dropped `dt` into the next point, so the stroke keeps its shape and its total
+duration. The first and last points are never dropped.
+
+*Receiver playback.* The driver queues points and plays them on animation frames,
+interpolating between points by `dt`. When the queue holds more than 120 ms of motion
+it plays faster, in proportion to the lag and up to 4×, so the cursor converges on the
+live position instead of falling behind.
+
+*Drop policy.* Frames flagged `PTR_FLAG_DROPPABLE` MAY be dropped by the hub when the
+surface's send buffer exceeds 256 KiB. A frame flagged `PTR_FLAG_END` is never dropped.
+`seq` lets the receiver notice a gap, which it bridges with a straight segment.
+
+*Rate.* The hub caps a stream at `policy.pointerRate` points per second and closes it
+with `E_RATE` beyond that.
+
+**Command batching.** The driver runs queued commands at the start of each animation
+frame and stops when the frame has used 6 ms, so a burst of commands never blocks
+rendering. Cursor targets that arrive within the same frame collapse to the newest.
+
+## 12. Policy
+
+A `Policy` (see `protocol.ts`) is a profile plus overrides. Three profiles exist:
+
+| | `open` | `guarded` | `kiosk` |
+|---|---|---|---|
+| intended for | local development | a person's own browser | unattended stations |
+| attach | allow | confirm | allow, with a provisioned agent |
+| safe / sensitive / dangerous | allow / confirm / confirm | allow / confirm / deny | allow / deny / deny |
+| scopes | all | all | observe, act, cursor, show |
+| exposure | auto | auto | annotated |
+| raw coordinates | yes | yes | no |
+| navigation | same origin | same origin | off |
+| user controls | pause, stop | pause, stop | pause |
+
+**Action decisions.** `decideAction` looks for an override in `policy.actions`: exact
+name first, then the longest matching `prefix.*`. Without one it uses
+`policy.risk[action.risk]`.
+
+**Two enforcement points.** The hub evaluates its own policy on every request and
+either refuses, forwards, or forwards with `c:1`. The surface evaluates the app's
+policy and takes the stricter of its decision and `c:1`. Rate limits and grant expiry
+are the hub's job. Exposure, privacy, consent and human control are the surface's.
+
+**Consent.** A prompt names the agent, the scopes or the action, and shows the
+arguments as text. It lives in a closed shadow root owned by the driver and accepts
+only trusted input events, so an agent cannot approve its own request. An unanswered
+prompt is a refusal after `consent.timeoutMs`. With `remember: session` an approved
+action is not asked again under the same grant. An app MAY supply its own consent
+handler, for example an attendant PIN on a kiosk.
+
+**Human control.** While an agent is attached the driver shows an indicator naming
+it, with Pause and Stop when the policy enables them. Pause holds every command that
+changes the page. Stop revokes the grant: the surface sends `evt grant {kind:"revoked"}`
+and the hub ends the grant. After any trusted pointer, key, wheel or touch input the
+driver holds input-synthesising commands for `human.yieldMs` and emits
+`evt user {kind:"override"}`.
+
+**No code execution.** Nothing in the protocol evaluates agent-supplied code, HTML or
+CSS. Agent text is inserted as text. The cursor colour is the only style value and
+must match `COLOR_PATTERN`. URLs are restricted as in section 9.
+
+## 13. Hub behaviour
+
+- **Rate limits.** One token bucket per agent, surface and scope, sized by
+  `policy.rates`, with a burst of one second. Over the limit: `E_RATE`.
+- **Capacity.** At most 64 surfaces, 32 agents and 8 open streams per agent by
+  default. Beyond that: `E_BUSY`.
+- **Surface events.** Every agent receives `evt surface {kind, surface}` when a
+  surface connects, disconnects or changes its title or URL.
+- **Audit.** The hub appends one record for each connection, attach, detach, grant
+  end, every refused request, and every `act`, `ui.*`, `nav.*` and `show.view`
+  request. A record has `seq`, `ts`, `kind`, agent, surface, method, action name,
+  outcome, the SHA-256 of the canonical args, the duration, `prev` and `hash`, where
+  `hash = sha256(prev + "\n" + canonicalJson(record without hash))`. The chain makes
+  edits and deletions evident. Arguments are logged as a digest, never in clear.
+- **Shutdown.** The hub sends `bye {code:"OK"}` to every peer before closing.
+
+## 14. Security requirements
+
+The numbered rules an implementation MUST meet. `docs/SECURITY.md` has the threat
+model behind them.
+
+1. The hub listens on loopback only and validates `Host`, `Origin` and the remote
+   address on every upgrade.
+2. Agents authenticate with a 256-bit secret by HMAC challenge-response. The hub
+   proves possession of the same secret.
+3. Secrets are never placed in URLs, never logged, and stored in files only the
+   owner can read.
+4. Surfaces are admitted by origin allowlist, and by key where the deployment
+   requires it.
+5. Every forwarded request is checked against a live grant, its scope and its rate.
+6. The surface re-checks every request against the app's policy.
+7. Arguments are validated against a schema before any handler runs. Undeclared
+   properties are rejected.
+8. No frame, argument or result can cause code, markup or style to be evaluated.
+9. Private fields are never read and, by default, never written.
+10. Consent and the control indicator are isolated from page scripts and styles and
+    accept trusted input only.
+11. A human can always see that an agent is attached. Pause and Stop work without the
+    hub's cooperation.
+12. Errors carry no internals. Observations are size-bounded.
+13. The audit log is append-only and hash-chained.
+14. Everything a surface reports (names, values, text) is untrusted input to the
+    agent and is presented to a model as data.
+
+## 15. Reference implementation
+
+Five packages. The public API of each is normative for this repository.
+
+### `@reins/core` (isomorphic, no dependencies)
+
+```ts
+// everything in protocol.ts, plus:
+
+// codec
+encodeFrame(f: Frame): string
+decodeFrame(text: string, maxBytes?: number): Frame            // throws ReinsError E_BAD_FRAME / E_TOO_LARGE
+encodePointer(f: PointerFrame): Uint8Array                     // clamps x, y to 0..1 and dt to 0..65535
+decodePointer(bytes: Uint8Array): PointerFrame                 // throws E_BAD_FRAME
+binaryKind(bytes: Uint8Array): number
+utf8Length(text: string): number
+
+// schema
+validate(schema: Schema | undefined, value: unknown): string | null   // null when valid, else "path: reason"
+checkSchema(schema: unknown): string | null                           // is this a well-formed Schema
+schemaSignature(schema: Schema | undefined): string                   // "(sku: "latte"|"mocha", qty?: int 1..9)"
+
+// manifest
+validateManifest(m: unknown): Manifest                         // throws E_BAD_ARGS / E_TOO_LARGE
+canonicalJson(v: unknown): string
+manifestDigest(m: Manifest): Promise<string>
+renderCard(m: Manifest, ctx?: { surface?: SurfaceInfo; scopes?: Scope[]; policy?: Policy }): string
+
+// policy
+resolvePolicy(input?: PolicyInput): Policy                     // validated deep copy of a preset plus overrides
+decideAction(policy: Policy, action: { name: string; risk: Risk }): Decision
+stricter(a: Decision, b: Decision): Decision
+capScopes(requested: Scope[], ...caps: (Scope[] | undefined)[]): Scope[]   // intersection, canonical order
+methodScope(m: string): Scope | undefined
+navAllowed(policy: Policy, url: string, pageUrl: string): boolean
+originAllowed(origin: string, patterns: string[]): boolean
+
+// observation
+diffNodes(prev: UiNode[], next: UiNode[]): TreeOp[]
+applyOps(nodes: UiNode[], ops: TreeOp[]): UiNode[]
+renderTree(nodes: UiNode[]): string
+renderOps(ops: TreeOp[]): string
+renderObservation(o: Observation): string                      // header line plus tree or delta
+
+// state deltas (RFC 7396)
+mergeDiff(from: unknown, to: unknown): unknown                 // undefined when equal
+mergeApply(target: unknown, patch: unknown): unknown
+
+// flow control
+class TokenBucket { constructor(ratePerSec: number, burst?: number, now?: () => number); take(n?: number): boolean }
+class CreditWindow { constructor(initial?: number); readonly available: number; consume(n: number): boolean; grant(n: number): void }
+class CreditGranter { constructor(window: number); consumed(n: number): number }   // returns credit to send now, or 0
+class PointerCoalescer { constructor(maxBacklog?: number); push(p: PointerPoint): void; take(max: number): PointerPoint[]; readonly size: number; readonly dropped: number }
+playbackRate(queuedMs: number): number                         // 1 up to 120 ms of lag, rising linearly to 4 at 600 ms
+
+// crypto (WebCrypto)
+randomToken(bytes?: number): string
+b64urlEncode(bytes: Uint8Array): string
+b64urlDecode(text: string): Uint8Array
+sha256(data: string | Uint8Array): Promise<string>             // base64url
+hmacSha256(key: string, msg: string): Promise<string>          // base64url
+timingSafeEqual(a: string, b: string): boolean
+peerProof(key: string, f: { role: Role; kid: string; nonce: string; cnonce: string }): Promise<string>
+hubProof(key: string, f: { role: Role; kid: string; nonce: string; cnonce: string }): Promise<string>
+
+// links
+linkPair(): [Link, Link]                                       // in-memory, ordered, asynchronous delivery
+wsLink(ws: WebSocketLike): Promise<Link>                       // resolves when the socket is open
+portLink(port: MessagePortLike): Link
+
+// rpc
+class Peer {
+  constructor(link: Link, handlers: PeerHandlers, opts?: { limits?: Partial<Limits>; now?: () => number })
+  request<R = unknown>(m: string, p?: object, opts?: { timeoutMs?: number; ag?: string; c?: 1 }): Promise<R>
+  event(topic: Topic, d?: unknown, extra?: { s?: string; ag?: string }): void
+  sendBinary(bytes: Uint8Array): void
+  flow(ch: number, credit: number): void
+  ping(timeoutMs?: number): Promise<number>                    // round-trip time in ms
+  bye(code?: ErrorCode | 'OK', msg?: string): void             // sends bye and closes
+  readonly closed: boolean
+  readonly lastSeen: number
+  readonly bufferedAmount: number
+}
+interface PeerHandlers {
+  request?(m: string, p: Record<string, unknown>, frame: ReqFrame): unknown | Promise<unknown>   // throw ReinsError to refuse
+  event?(frame: EvtFrame): void
+  binary?(bytes: Uint8Array): void
+  flow?(frame: FlowFrame): void
+  close?(code: ErrorCode | 'OK' | 'E_GONE', msg?: string): void
+}
+clientHandshake(link: Link, hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello }, opts?: { timeoutMs?: number }): Promise<WelcomeFrame>
+```
+
+`Peer` answers `ping` itself, turns a thrown `ReinsError` into an error response and
+anything else into `E_INTERNAL`, fails pending requests with `E_GONE` when the link
+closes, and closes the link on a malformed frame.
+
+### `@reins/hub`
+
+```ts
+// @reins/hub/broker: isomorphic, runs in Node and in a page
+interface AgentCredential { kid: string; key: string; name?: string; scopes?: Scope[]; origins?: string[]; surfaces?: string[] }
+interface BrokerConfig {
+  name?: string
+  agents: AgentCredential[]
+  surfaces: { origins: string[]; requireKey?: boolean; keys?: Record<string, string>; pins?: Record<string, string> }
+  policy?: PolicyInput
+  limits?: Partial<Limits>
+  audit?: AuditSink
+  maxSurfaces?: number; maxAgents?: number; maxStreams?: number
+  now?: () => number
+}
+interface LinkMeta { origin?: string; remote?: string }
+interface AuditSink { write(record: AuditRecord): void }
+class Broker {
+  constructor(config: BrokerConfig)
+  accept(link: Link, meta?: LinkMeta): void      // runs the hub side of the handshake, then serves the peer
+  info(): HubInfo
+  close(): void
+}
+memoryAudit(): AuditSink & { records: AuditRecord[] }
+verifyAuditChain(records: AuditRecord[]): Promise<{ ok: boolean; badSeq?: number }>
+
+// @reins/hub: Node only
+interface HubOptions extends BrokerConfig { host?: string; port?: number; auditFile?: string }
+startHub(opts: HubOptions): Promise<{ broker: Broker; port: number; url: string; close(): Promise<void> }>
+fileAudit(path: string): AuditSink
+```
+
+CLI: `reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
+[--config hub.json] [--token-file <path>] [--audit <path>]`. With no agent configured
+it creates one credential (`kid` `default`), writes the secret to the token file
+(default `.reins/token`, owner-only), and prints the file's path, never the secret.
+
+### `@reins/driver` (browser)
+
+```ts
+createDriver(options: {
+  app: AppInfo
+  hub?: string                       // ws URL, default ws://127.0.0.1:7346
+  link?: Link                        // use this link instead of a WebSocket
+  key?: string                       // surface key, when the hub requires one
+  policy?: PolicyInput               // default 'guarded'
+  consent?: (req: ConsentRequest) => Promise<boolean>
+  indicator?: boolean                // default true
+  reconnect?: boolean                // default true, with backoff 0.5 s to 10 s
+  root?: Element                     // subtree to expose, default document.body
+}): Driver
+
+interface Driver {
+  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>): this
+  view<D = any>(def: ViewDef, render: (data: D, ctx: CommandContext) => unknown | Promise<unknown>): this
+  state(name: string, get: () => unknown, description?: string): this
+  notify(name?: string): void        // an exposed state changed
+  connect(): Promise<void>           // resolves once the hub has welcomed the surface
+  disconnect(): void
+  on(event: 'status' | 'attach' | 'detach' | 'command', fn: (e: any) => void): () => void
+  readonly status: 'idle' | 'connecting' | 'ready' | 'controlled' | 'paused' | 'offline'
+  readonly manifest: Manifest
+  readonly policy: Policy
+  pause(): void; resume(): void; stop(): void
+}
+interface CommandContext { agent: AgentInfo; scopes: Scope[] }
+interface ConsentRequest { kind: 'attach' | 'action'; agent: AgentInfo; scopes?: Scope[]; action?: ActionDef; args?: unknown; reason?: string }
+```
+
+Actions, views and state are registered before `connect()`.
+
+### `@reins/agent` (Node and browser)
+
+```ts
+connect(options: { url?: string; link?: Link; kid?: string; key?: string; name?: string }): Promise<ReinsClient>
+
+interface ReinsClient {
+  readonly session: string
+  info(): Promise<HubInfo>
+  surfaces(): Promise<SurfaceInfo[]>
+  attach(s: string, opts?: { scopes?: Scope[]; reason?: string }): Promise<SurfaceHandle>
+  ping(): Promise<number>
+  on(event: 'surface' | 'close', fn: (e: any) => void): () => void
+  close(): void
+}
+interface SurfaceHandle {
+  readonly info: SurfaceInfo; readonly manifest: Manifest; readonly grant: Grant
+  card(): string                                   // the prompt card
+  observe(opts?: { full?: boolean; boxes?: boolean }): Promise<Observation>   // tracks `since` itself
+  observeText(opts?: { full?: boolean }): Promise<string>
+  read(h?: Target, max?: number): Promise<string>
+  state(name?: string): Promise<Record<string, unknown>>
+  act<R = unknown>(action: string, args?: object): Promise<R>
+  click(h: Target): Promise<void>
+  type(h: Target, text: string, opts?: { clear?: boolean; enter?: boolean }): Promise<void>
+  select(h: Target, value: string): Promise<void>
+  scroll(opts: { h?: Target; dx?: number; dy?: number; to?: 'top' | 'bottom' | 'view' }): Promise<void>
+  key(key: UiKey, h?: Target): Promise<void>
+  cursor: { move(to: Target | Point, opts?: { ms?: number; wait?: boolean }): Promise<Point>; show(label?: string, color?: string): Promise<void>; hide(): Promise<void> }
+  show: { toast(text: string, kind?: ToastKind, ms?: number): Promise<void>; highlight(h: Target, label?: string, ms?: number): Promise<void>; view(view: string, data?: unknown): Promise<unknown>; clear(): Promise<void> }
+  go(url: string): Promise<void>
+  pointer(): Promise<PointerStream>
+  subscribe(topics: Topic[]): Promise<void>
+  on(event: Topic, fn: (d: any) => void): () => void
+  detach(): Promise<void>
+}
+interface PointerStream { push(x: number, y: number, dt?: number): void; end(): Promise<void>; readonly stats: { sent: number; dropped: number } }
+```
+
+`connect` reads the key from `options.key`, else `REINS_TOKEN`, else the file named by
+`REINS_TOKEN_FILE`, else `.reins/token` (Node only). CLI: `reins surfaces | card |
+observe | act <name> [json] | click <h> | type <h> <text> | move <h> | toast <text>`.
+
+### `@reins/mcp`
+
+A stdio MCP server over the agent SDK. Eight tools, kept small so their definitions
+cost few tokens:
+
+| tool | does |
+|---|---|
+| `reins_surfaces` | list surfaces |
+| `reins_attach` | attach and return the prompt card |
+| `reins_observe` | compact tree, or the delta since the last call |
+| `reins_act` | call an app action |
+| `reins_ui` | click, type, select, scroll, key |
+| `reins_cursor` | move, show, hide |
+| `reins_show` | toast, highlight, view, clear. `file` sends a JSON file's content to a view without the model reading it |
+| `reins_batch` | run several of the above in one call |
+
+Tool results that carry page content are marked as data from the page.
+
+## 16. Versioning
+
+`challenge.v` lists what the hub speaks. The peer picks one and states it in `hello.v`.
+No common version is `E_VERSION`. Within a version, receivers ignore unknown fields on
+frames and unknown event topics, and refuse unknown methods with `E_UNKNOWN_METHOD`.

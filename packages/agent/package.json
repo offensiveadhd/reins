@@ -1,0 +1,21 @@
+{
+  "name": "@reins/agent",
+  "version": "0.1.0",
+  "description": "Reins agent SDK: connect an AI harness to a Reins hub, attach to surfaces and drive them. Runs in Node and in the browser.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "reins": "./dist/cli.js"
+  },
+  "files": ["dist"],
+  "dependencies": {
+    "@reins/core": "*"
+  }
+}
