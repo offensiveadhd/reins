@@ -1,0 +1,1272 @@
+/**
+ * The driver: connection to the hub, per-agent sessions, the surface's own policy checks,
+ * and every forwarded method (SPEC sections 5, 6, 8 to 12).
+ */
+import {
+  BIN_POINTER,
+  COLOR_PATTERN,
+  CreditGranter,
+  DEFAULT_LIMITS,
+  DEFAULT_PORT,
+  ERROR_CODES,
+  MAX_RESULT_BYTES,
+  PROTOCOL_VERSION,
+  PTR_INITIAL_CREDIT,
+  Peer,
+  READ_ONLY_METHODS,
+  ReinsError,
+  SUBSCRIBABLE_TOPICS,
+  TOPICS,
+  UI_KEYS,
+  WS_SUBPROTOCOL,
+  binaryKind,
+  capScopes,
+  clientHandshake,
+  decideAction,
+  decodePointer,
+  diffNodes,
+  mergeDiff,
+  methodScope,
+  navAllowed,
+  resolvePolicy,
+  stricter,
+  utf8Length,
+  validate,
+  validateManifest,
+  wsLink,
+} from '@reins/core';
+import type {
+  ActionDef,
+  AgentInfo,
+  AppInfo,
+  ErrorCode,
+  Limits,
+  Link,
+  Manifest,
+  Observation,
+  Point,
+  Policy,
+  PolicyInput,
+  ReqFrame,
+  Scope,
+  StateDef,
+  ToastKind,
+  Topic,
+  UiKey,
+  UiNode,
+  UiResult,
+  ViewDef,
+} from '@reins/core';
+import { HumanWatch, centerOf, click, pressKey, scrollBy, scrollIntoView, scrollTo, selectOption, typeText } from './input.js';
+import { CommandQueue, CursorMotion, Frames, MAX_GLIDE_MS } from './motion.js';
+import { Overlay } from './overlay.js';
+import type { ConsentView } from './overlay.js';
+import { UiTree, clip, isDisabled, isPrivate, isTextEntry } from './tree.js';
+
+// ───────────────────────────── public types ─────────────────────────────
+
+export interface CommandContext {
+  agent: AgentInfo;
+  scopes: Scope[];
+}
+
+export interface ConsentRequest {
+  kind: 'attach' | 'action';
+  agent: AgentInfo;
+  scopes?: Scope[];
+  action?: ActionDef;
+  args?: unknown;
+  reason?: string;
+}
+
+export interface DriverOptions {
+  app: AppInfo;
+  /** ws URL, default ws://127.0.0.1:7346 */
+  hub?: string;
+  /** Use this link instead of a WebSocket. */
+  link?: Link;
+  /** Surface key, when the hub requires one. */
+  key?: string;
+  /** Default 'guarded'. */
+  policy?: PolicyInput;
+  /** Replaces the built-in consent prompt. */
+  consent?: (req: ConsentRequest) => Promise<boolean>;
+  /** Show the control indicator while an agent is attached. Default true. */
+  indicator?: boolean;
+  /** Reconnect after an unexpected close, with backoff 0.5 s to 10 s. Default true. */
+  reconnect?: boolean;
+  /** Subtree to expose, default document.body. */
+  root?: Element;
+}
+
+export type DriverStatus = 'idle' | 'connecting' | 'ready' | 'controlled' | 'paused' | 'offline';
+export type DriverEvent = 'status' | 'attach' | 'detach' | 'command';
+
+export interface Driver {
+  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>): this;
+  view<D = any>(def: ViewDef, render: (data: D, ctx: CommandContext) => unknown | Promise<unknown>): this;
+  state(name: string, get: () => unknown, description?: string): this;
+  notify(name?: string): void;
+  connect(): Promise<void>;
+  disconnect(): void;
+  on(event: DriverEvent, fn: (e: any) => void): () => void;
+  readonly status: DriverStatus;
+  readonly manifest: Manifest;
+  readonly policy: Policy;
+  pause(): void;
+  resume(): void;
+  stop(): void;
+}
+
+// ───────────────────────────── internals ─────────────────────────────
+
+interface Session {
+  ag: string;
+  agent: AgentInfo;
+  scopes: Scope[];
+  /** The tree and revision this agent last received from `observe`. */
+  nodes: UiNode[] | null;
+  rev: number;
+  subs: Set<Topic>;
+  /** State values last sent to this agent, for merge patches. */
+  sent: Map<string, unknown>;
+  /** Actions approved under this grant (`consent.remember: 'session'`). */
+  approved: Set<string>;
+}
+
+interface Stream {
+  ch: number;
+  ag: string;
+  granter: CreditGranter;
+  nextSeq: number | undefined;
+}
+
+type Handler = (s: Session, p: Record<string, unknown>, f: ReqFrame) => unknown;
+
+const DEFAULT_HUB = `ws://127.0.0.1:${DEFAULT_PORT}/`;
+const TARGET_MAX = 130;
+const MAX_TEXT = 10_000;
+const MAX_READ = 8000;
+const UI_EVENT_INTERVAL_MS = 100;
+const NAV_POLL_MS = 1000;
+
+function hasOwn(o: object, k: string): boolean {
+  return Object.prototype.hasOwnProperty.call(o, k);
+}
+function isObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+function bad(msg: string): never {
+  throw new ReinsError('E_BAD_ARGS', msg);
+}
+function get(p: Record<string, unknown>, k: string): unknown {
+  return hasOwn(p, k) ? p[k] : undefined;
+}
+function optStr(p: Record<string, unknown>, k: string, max: number): string | undefined {
+  const v = get(p, k);
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string') bad(`${k}: expected string`);
+  if (v.length > max) bad(`${k}: longer than ${max}`);
+  return v;
+}
+function reqStr(p: Record<string, unknown>, k: string, max: number): string {
+  const v = optStr(p, k, max);
+  if (v === undefined) bad(`${k}: required`);
+  return v;
+}
+function optNum(p: Record<string, unknown>, k: string, min: number, max: number, int = false): number | undefined {
+  const v = get(p, k);
+  if (v === undefined) return undefined;
+  if (typeof v !== 'number' || !Number.isFinite(v)) bad(`${k}: expected number`);
+  if (int && !Number.isInteger(v)) bad(`${k}: expected integer`);
+  if (v < min || v > max) bad(`${k}: out of range`);
+  return v;
+}
+function optBool(p: Record<string, unknown>, k: string): boolean | undefined {
+  const v = get(p, k);
+  if (v === undefined) return undefined;
+  if (typeof v !== 'boolean') bad(`${k}: expected boolean`);
+  return v;
+}
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+function jsonClone<T>(v: T): T {
+  if (v === undefined) return v;
+  const s = JSON.stringify(v);
+  return (s === undefined ? undefined : JSON.parse(s)) as T;
+}
+
+/** A thrown handler error as a safe wire error. */
+function fromHandler(e: unknown, what: string): ReinsError {
+  if (e instanceof ReinsError) return e;
+  if (isObj(e) || e instanceof Error) {
+    const o = e as { name?: unknown; code?: unknown; message?: unknown };
+    if (o.name === 'ReinsError' && typeof o.code === 'string' && (ERROR_CODES as readonly string[]).includes(o.code) && typeof o.message === 'string') {
+      return new ReinsError(o.code as ErrorCode, o.message.slice(0, 200));
+    }
+  }
+  console.error(`[reins] ${what} failed:`, e);
+  return new ReinsError('E_INTERNAL', `${what} failed`);
+}
+
+/** A handler result as bounded JSON, or undefined. */
+function resultJson(v: unknown): unknown {
+  if (v === undefined) return undefined;
+  let s: string | undefined;
+  try {
+    s = JSON.stringify(v);
+  } catch {
+    throw new ReinsError('E_INTERNAL', 'result is not JSON');
+  }
+  if (s === undefined) return undefined;
+  if (utf8Length(s) > MAX_RESULT_BYTES) throw new ReinsError('E_TOO_LARGE', 'result larger than 32 KiB');
+  return JSON.parse(s);
+}
+
+class ReinsDriver implements Driver {
+  #o: DriverOptions;
+  #policy: Policy;
+  #win: Window & typeof globalThis;
+  #doc: Document;
+  #root: Element | null = null;
+
+  #actions = new Map<string, { def: ActionDef; run: (args: any, ctx: CommandContext) => unknown }>();
+  #views = new Map<string, { def: ViewDef; run: (data: any, ctx: CommandContext) => unknown }>();
+  #states = new Map<string, { def: StateDef; get: () => unknown }>();
+  #manifest: Manifest | null = null;
+  #listeners = new Map<string, Set<(e: any) => void>>();
+
+  // connection
+  #want = false;
+  #conn: 'idle' | 'connecting' | 'ready' | 'offline' = 'idle';
+  #epoch = 0;
+  #link: Link | null = null;
+  #peer: Peer | null = null;
+  #limits: Limits = DEFAULT_LIMITS;
+  #linkUsed = false;
+  #attempt = 0;
+  #retryTimer: ReturnType<typeof setTimeout> | null = null;
+  #hbTimer: ReturnType<typeof setInterval> | null = null;
+  #pinging = false;
+  #waiter: { resolve(): void; reject(e: unknown): void } | null = null;
+  #connecting: Promise<void> | null = null;
+  #lastStatus: DriverStatus = 'idle';
+
+  // sessions and page state
+  #sessions = new Map<string, Session>();
+  #streams = new Map<number, Stream>();
+  #paused = false;
+  #tree: UiTree;
+  #frames: Frames;
+  #queue: CommandQueue;
+  #overlay: Overlay | null = null;
+  #motion: CursorMotion | null = null;
+  #human: HumanWatch;
+  #cursorOn = false;
+  #cursorLabelSet = false;
+  #consentChain: Promise<void> = Promise.resolve();
+
+  // DOM watching
+  #domOn = false;
+  #mo: MutationObserver | null = null;
+  #refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  #uiTimer: ReturnType<typeof setTimeout> | null = null;
+  #uiSentRev = -1;
+  #uiSentAt = -Infinity;
+  #navTimer: ReturnType<typeof setInterval> | null = null;
+  #navUrl = '';
+  #navTitle = '';
+  #timers = new Set<ReturnType<typeof setTimeout>>();
+  #onDomChange = () => this.#scheduleRefresh();
+  #onNav = () => this.#checkNav();
+  #onVisibility = () => {
+    if (!this.#frames.live) this.#motion?.finish();
+  };
+
+  constructor(options: DriverOptions) {
+    if (!isObj(options) || !isObj(options.app)) throw new ReinsError('E_BAD_ARGS', 'createDriver: options.app is required');
+    this.#o = { ...options };
+    this.#policy = resolvePolicy(options.policy);
+    const doc = options.root?.ownerDocument ?? globalThis.document;
+    if (!doc || !doc.defaultView) throw new Error('@reins/driver needs a browser document');
+    this.#doc = doc;
+    this.#win = doc.defaultView as Window & typeof globalThis;
+    this.#frames = new Frames(this.#win);
+    this.#queue = new CommandQueue(this.#frames);
+    this.#tree = new UiTree({
+      root: () => this.#root,
+      exposure: this.#policy.exposure,
+      isOverlay: (el) => this.#overlay !== null && this.#overlay.isOverlay(el),
+    });
+    this.#human = new HumanWatch(
+      this.#win,
+      () => this.#policy.human.yieldMs,
+      () => this.#onHumanBurst(),
+      (e) => this.#overlay !== null && typeof e.composedPath === 'function' && e.composedPath().includes(this.#overlay.host),
+    );
+  }
+
+  // ───────── registration ─────────
+
+  #checkOpen(kind: string, name: unknown): void {
+    if (this.#want || this.#manifest) throw new Error(`@reins/driver: register ${kind}s before connect()`);
+    if (typeof name !== 'string') throw new ReinsError('E_BAD_ARGS', `${kind} name must be a string`);
+  }
+
+  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>): this {
+    this.#checkOpen('action', def?.name);
+    if (this.#actions.has(def.name)) throw new ReinsError('E_BAD_ARGS', `duplicate action ${def.name}`);
+    if (typeof handler !== 'function') throw new ReinsError('E_BAD_ARGS', 'action handler must be a function');
+    this.#actions.set(def.name, { def: jsonClone(def), run: handler });
+    return this;
+  }
+
+  view<D = any>(def: ViewDef, render: (data: D, ctx: CommandContext) => unknown | Promise<unknown>): this {
+    this.#checkOpen('view', def?.name);
+    if (this.#views.has(def.name)) throw new ReinsError('E_BAD_ARGS', `duplicate view ${def.name}`);
+    if (typeof render !== 'function') throw new ReinsError('E_BAD_ARGS', 'view renderer must be a function');
+    this.#views.set(def.name, { def: jsonClone(def), run: render });
+    return this;
+  }
+
+  state(name: string, getter: () => unknown, description?: string): this {
+    this.#checkOpen('state', name);
+    if (this.#states.has(name)) throw new ReinsError('E_BAD_ARGS', `duplicate state ${name}`);
+    if (typeof getter !== 'function') throw new ReinsError('E_BAD_ARGS', 'state getter must be a function');
+    const def: StateDef = { name };
+    if (description !== undefined) def.description = description;
+    this.#states.set(name, { def, get: getter });
+    return this;
+  }
+
+  #buildManifest(): Manifest {
+    return validateManifest({
+      reins: PROTOCOL_VERSION,
+      app: this.#o.app,
+      actions: [...this.#actions.values()].map((a) => a.def),
+      views: [...this.#views.values()].map((v) => v.def),
+      state: [...this.#states.values()].map((s) => s.def),
+      exposure: this.#policy.exposure,
+      profile: this.#policy.profile,
+    });
+  }
+
+  get manifest(): Manifest {
+    return jsonClone(this.#manifest ?? this.#buildManifest());
+  }
+  get policy(): Policy {
+    return jsonClone(this.#policy);
+  }
+
+  // ───────── events ─────────
+
+  on(event: DriverEvent, fn: (e: any) => void): () => void {
+    let set = this.#listeners.get(event);
+    if (!set) this.#listeners.set(event, (set = new Set()));
+    set.add(fn);
+    return () => set!.delete(fn);
+  }
+
+  #emit(event: DriverEvent, e: unknown): void {
+    for (const fn of [...(this.#listeners.get(event) ?? [])]) {
+      try {
+        fn(e);
+      } catch (err) {
+        console.error('[reins] listener failed:', err);
+      }
+    }
+  }
+
+  get status(): DriverStatus {
+    if (this.#conn !== 'ready') return this.#conn;
+    if (this.#paused) return 'paused';
+    return this.#sessions.size ? 'controlled' : 'ready';
+  }
+
+  #statusChanged(): void {
+    const s = this.status;
+    if (s === this.#lastStatus) return;
+    this.#lastStatus = s;
+    this.#emit('status', s);
+  }
+
+  #setConn(c: 'idle' | 'connecting' | 'ready' | 'offline'): void {
+    this.#conn = c;
+    this.#statusChanged();
+  }
+
+  // ───────── connection ─────────
+
+  connect(): Promise<void> {
+    if (this.#connecting) return this.#connecting;
+    try {
+      this.#manifest = this.#buildManifest();
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    this.#want = true;
+    this.#root = this.#o.root ?? this.#doc.body ?? this.#doc.documentElement;
+    this.#startDom();
+    this.#connecting = new Promise<void>((resolve, reject) => {
+      this.#waiter = { resolve, reject };
+    });
+    // A caller that never awaits must not see an unhandled rejection.
+    this.#connecting.catch(() => {});
+    void this.#tryOpen();
+    return this.#connecting;
+  }
+
+  get #ownsSocket(): boolean {
+    return this.#o.link === undefined;
+  }
+
+  async #tryOpen(): Promise<void> {
+    this.#retryTimer = null;
+    try {
+      await this.#open();
+      this.#attempt = 0;
+      const w = this.#waiter;
+      this.#waiter = null;
+      w?.resolve();
+    } catch (e) {
+      if (!this.#want) return;
+      this.#setConn('offline');
+      if (this.#ownsSocket && this.#o.reconnect !== false) this.#scheduleRetry();
+      else {
+        const w = this.#waiter;
+        this.#waiter = null;
+        w?.reject(e);
+      }
+    }
+  }
+
+  #scheduleRetry(): void {
+    if (!this.#want || this.#retryTimer) return;
+    const base = Math.min(10_000, 500 * 2 ** Math.min(this.#attempt, 5));
+    this.#attempt++;
+    const delay = base + Math.random() * Math.min(1000, base * 0.3);
+    this.#retryTimer = setTimeout(() => void this.#tryOpen(), delay);
+  }
+
+  async #open(): Promise<void> {
+    const epoch = ++this.#epoch;
+    this.#setConn('connecting');
+    let link: Link;
+    if (this.#o.link) {
+      if (this.#linkUsed) throw new ReinsError('E_GONE', 'link already used');
+      this.#linkUsed = true;
+      link = this.#o.link;
+    } else {
+      const WS = this.#win.WebSocket ?? globalThis.WebSocket;
+      if (typeof WS !== 'function') throw new ReinsError('E_GONE', 'WebSocket unavailable');
+      link = await wsLink(new WS(this.#o.hub ?? DEFAULT_HUB, WS_SUBPROTOCOL));
+    }
+    if (epoch !== this.#epoch || !this.#want) {
+      link.close();
+      throw new ReinsError('E_GONE', 'connection superseded');
+    }
+    this.#link = link;
+    const manifest = this.#manifest!;
+    const hello: Parameters<typeof clientHandshake>[1] = {
+      role: 'surface',
+      name: this.#o.app.name,
+      kid: this.#o.app.id,
+      surface: { manifest, url: this.#win.location.href, title: this.#doc.title },
+    };
+    if (this.#o.key !== undefined) hello.key = this.#o.key;
+    const welcome = await clientHandshake(link, hello);
+    if (epoch !== this.#epoch || !this.#want) {
+      link.close();
+      throw new ReinsError('E_GONE', 'connection superseded');
+    }
+    this.#limits = { ...DEFAULT_LIMITS, ...welcome.limits };
+    this.#navUrl = this.#win.location.href;
+    this.#navTitle = this.#doc.title;
+    this.#peer = new Peer(
+      link,
+      {
+        request: (m, p, f) => this.#request(m, p, f),
+        binary: (b) => this.#onBinary(b),
+        close: () => this.#onClose(epoch),
+      },
+      { limits: this.#limits },
+    );
+    this.#startHeartbeat();
+    this.#setConn('ready');
+  }
+
+  #startHeartbeat(): void {
+    this.#stopHeartbeat();
+    const hb = this.#limits.heartbeatMs > 0 ? this.#limits.heartbeatMs : DEFAULT_LIMITS.heartbeatMs;
+    this.#hbTimer = setInterval(() => {
+      const peer = this.#peer;
+      if (!peer || peer.closed) return;
+      const idle = Date.now() - peer.lastSeen;
+      if (idle > 2.5 * hb) {
+        // The hub went silent: drop the link; the close handler reconnects.
+        this.#link?.close();
+        return;
+      }
+      if (idle >= hb && !this.#pinging) {
+        this.#pinging = true;
+        peer
+          .ping(hb)
+          .catch(() => {})
+          .finally(() => (this.#pinging = false));
+      }
+    }, clamp(hb / 3, 250, 5000));
+  }
+
+  #stopHeartbeat(): void {
+    if (this.#hbTimer) clearInterval(this.#hbTimer);
+    this.#hbTimer = null;
+    this.#pinging = false;
+  }
+
+  #onClose(epoch: number): void {
+    if (epoch !== this.#epoch) return;
+    this.#peer = null;
+    this.#link = null;
+    this.#stopHeartbeat();
+    this.#dropAll('hub');
+    if (!this.#want) return;
+    this.#setConn('offline');
+    if (this.#ownsSocket && this.#o.reconnect !== false) this.#scheduleRetry();
+  }
+
+  disconnect(): void {
+    const wasWanted = this.#want;
+    this.#want = false;
+    this.#epoch++;
+    if (this.#retryTimer) clearTimeout(this.#retryTimer);
+    this.#retryTimer = null;
+    this.#stopHeartbeat();
+    const peer = this.#peer;
+    this.#peer = null;
+    const link = this.#link;
+    this.#link = null;
+    this.#dropAll('hub', false);
+    try {
+      if (peer && !peer.closed) peer.bye('OK');
+      else link?.close();
+    } catch {
+      // ignore
+    }
+    const w = this.#waiter;
+    this.#waiter = null;
+    w?.reject(new ReinsError('E_GONE', 'disconnected'));
+    this.#connecting = null;
+    this.#stopDom();
+    this.#queue.close();
+    this.#queue.reopen();
+    if (wasWanted || this.#conn !== 'idle') this.#setConn('idle');
+  }
+
+  // ───────── DOM watching ─────────
+
+  #startDom(): void {
+    if (this.#domOn) return;
+    this.#domOn = true;
+    this.#overlay = new Overlay(this.#doc, { pause: () => this.pause(), resume: () => this.resume(), stop: () => this.stop() });
+    this.#overlay.mount();
+    this.#motion = new CursorMotion(this.#frames, this.#overlay, () => this.#vp());
+    this.#refreshIndicator();
+    const root = this.#root;
+    if (root && typeof this.#win.MutationObserver === 'function') {
+      this.#mo = new this.#win.MutationObserver(this.#onDomChange);
+      this.#mo.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    }
+    root?.addEventListener('input', this.#onDomChange, true);
+    root?.addEventListener('change', this.#onDomChange, true);
+    this.#doc.addEventListener('focusin', this.#onDomChange, true);
+    this.#doc.addEventListener('focusout', this.#onDomChange, true);
+    this.#doc.addEventListener('visibilitychange', this.#onVisibility);
+    this.#win.addEventListener('popstate', this.#onNav);
+    this.#win.addEventListener('hashchange', this.#onNav);
+    this.#navTimer = setInterval(this.#onNav, NAV_POLL_MS);
+    this.#human.start();
+  }
+
+  #stopDom(): void {
+    if (!this.#domOn) return;
+    this.#domOn = false;
+    this.#mo?.disconnect();
+    this.#mo = null;
+    const root = this.#root;
+    root?.removeEventListener('input', this.#onDomChange, true);
+    root?.removeEventListener('change', this.#onDomChange, true);
+    this.#doc.removeEventListener('focusin', this.#onDomChange, true);
+    this.#doc.removeEventListener('focusout', this.#onDomChange, true);
+    this.#doc.removeEventListener('visibilitychange', this.#onVisibility);
+    this.#win.removeEventListener('popstate', this.#onNav);
+    this.#win.removeEventListener('hashchange', this.#onNav);
+    if (this.#navTimer) clearInterval(this.#navTimer);
+    this.#navTimer = null;
+    if (this.#refreshTimer) clearTimeout(this.#refreshTimer);
+    this.#refreshTimer = null;
+    if (this.#uiTimer) clearTimeout(this.#uiTimer);
+    this.#uiTimer = null;
+    for (const t of this.#timers) clearTimeout(t);
+    this.#timers.clear();
+    this.#human.stop();
+    this.#motion?.stop();
+    this.#motion = null;
+    this.#overlay?.destroy();
+    this.#overlay = null;
+    this.#cursorOn = false;
+    this.#cursorLabelSet = false;
+  }
+
+  #later(fn: () => void, ms: number): void {
+    const t = setTimeout(() => {
+      this.#timers.delete(t);
+      fn();
+    }, ms);
+    this.#timers.add(t);
+  }
+
+  #vp(): [number, number] {
+    const de = this.#doc.documentElement;
+    return [Math.round(this.#win.innerWidth || de?.clientWidth || 0), Math.round(this.#win.innerHeight || de?.clientHeight || 0)];
+  }
+
+  #scheduleRefresh(): void {
+    if (this.#refreshTimer || !this.#domOn) return;
+    let wanted = false;
+    for (const s of this.#sessions.values()) if (s.subs.has('ui')) wanted = true;
+    if (!wanted) return;
+    this.#refreshTimer = setTimeout(() => {
+      this.#refreshTimer = null;
+      this.#refresh();
+      this.#checkNav();
+    }, UI_EVENT_INTERVAL_MS);
+  }
+
+  /** Rebuild the tree; tell subscribers when the revision moved. */
+  #refresh(): number {
+    if (!this.#sessions.size) return this.#tree.rev;
+    const rev = this.#tree.snapshot(false).rev;
+    this.#uiChanged();
+    return rev;
+  }
+
+  #uiChanged(): void {
+    if (this.#uiTimer) return;
+    const wait = this.#uiSentAt + UI_EVENT_INTERVAL_MS - Date.now();
+    if (wait > 0) {
+      this.#uiTimer = setTimeout(() => {
+        this.#uiTimer = null;
+        this.#sendUi();
+      }, wait);
+      return;
+    }
+    this.#sendUi();
+  }
+
+  #sendUi(): void {
+    const rev = this.#tree.rev;
+    if (rev === this.#uiSentRev) return;
+    this.#uiSentRev = rev;
+    this.#uiSentAt = Date.now();
+    for (const s of this.#sessions.values()) if (s.subs.has('ui')) this.#send('ui', { rev }, s.ag);
+  }
+
+  #checkNav(): void {
+    if (!this.#peer || this.#peer.closed) return;
+    const url = this.#win.location.href;
+    const title = this.#doc.title;
+    if (url === this.#navUrl && title === this.#navTitle) return;
+    this.#navUrl = url;
+    this.#navTitle = title;
+    // Broadcast: the hub learns the new URL and title, and relays to agents.
+    this.#send('nav', { url, title });
+  }
+
+  #send(topic: Topic, d: unknown, ag?: string): void {
+    const peer = this.#peer;
+    if (!peer || peer.closed) return;
+    try {
+      peer.event(topic, d, ag === undefined ? {} : { ag });
+    } catch (e) {
+      console.warn(`[reins] could not send ${topic} event:`, e instanceof ReinsError ? e.message : e);
+    }
+  }
+
+  // ───────── sessions, indicator, human control ─────────
+
+  #refreshIndicator(): void {
+    const names = [...this.#sessions.values()].map((s) => s.agent.name);
+    this.#overlay?.indicator({
+      show: this.#o.indicator !== false && names.length > 0,
+      names,
+      paused: this.#paused,
+      canPause: this.#policy.human.pause,
+      canStop: this.#policy.human.stop,
+    });
+    this.#statusChanged();
+  }
+
+  #drop(ag: string, why: string, notify = true): void {
+    const s = this.#sessions.get(ag);
+    if (!s) return;
+    this.#sessions.delete(ag);
+    for (const [ch, st] of this.#streams) if (st.ag === ag) this.#streams.delete(ch);
+    this.#overlay?.cancel(ag);
+    if (!this.#sessions.size) {
+      this.#setCursor(false);
+      this.#overlay?.clear();
+    }
+    this.#refreshIndicator();
+    if (notify) this.#emit('detach', { agent: { ...s.agent }, why });
+  }
+
+  #dropAll(why: string, notify = true): void {
+    for (const ag of [...this.#sessions.keys()]) this.#drop(ag, why, notify);
+    this.#streams.clear();
+    this.#overlay?.cancel();
+  }
+
+  #onHumanBurst(): void {
+    for (const s of this.#sessions.values()) if (s.subs.has('user')) this.#send('user', { kind: 'override' }, s.ag);
+  }
+
+  pause(): void {
+    if (this.#paused) return;
+    this.#paused = true;
+    this.#send('user', { kind: 'pause' });
+    this.#refreshIndicator();
+  }
+
+  resume(): void {
+    if (!this.#paused) return;
+    this.#paused = false;
+    this.#send('user', { kind: 'resume' });
+    this.#refreshIndicator();
+  }
+
+  stop(): void {
+    for (const s of [...this.#sessions.values()]) {
+      this.#send('grant', { kind: 'revoked' }, s.ag);
+      this.#drop(s.ag, 'user');
+    }
+  }
+
+  /** Throws unless `s` is still the live session for its agent and control is not paused. */
+  #live(s: Session): void {
+    if (this.#sessions.get(s.ag) !== s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
+    if (this.#paused) throw new ReinsError('E_PAUSED', 'the user paused agent control');
+  }
+
+  #ctx(s: Session): CommandContext {
+    return { agent: { ...s.agent }, scopes: [...s.scopes] };
+  }
+
+  // ───────── consent ─────────
+
+  async #consent(req: ConsentRequest, owner: string): Promise<boolean> {
+    const timeoutMs = this.#policy.consent.timeoutMs;
+    const custom = this.#o.consent;
+    if (custom) {
+      const run = async (): Promise<boolean> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            Promise.resolve()
+              .then(() => custom(jsonClone(req)))
+              .then((v) => v === true),
+            new Promise<boolean>((r) => (timer = setTimeout(() => r(false), timeoutMs))),
+          ]);
+        } catch (e) {
+          console.error('[reins] consent handler failed:', e);
+          return false;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
+      const p = this.#consentChain.then(run, run);
+      this.#consentChain = p.then(
+        () => {},
+        () => {},
+      );
+      return p;
+    }
+    const overlay = this.#overlay;
+    if (!overlay) return false;
+    const view: ConsentView = { kind: req.kind, agentName: req.agent.name, appName: this.#o.app.name };
+    if (req.scopes) view.scopes = req.scopes;
+    if (req.action) view.action = { name: req.action.name, description: req.action.description, risk: req.action.risk };
+    if (req.args !== undefined) view.args = req.args;
+    if (req.reason) view.reason = req.reason;
+    return overlay.ask(view, timeoutMs, owner);
+  }
+
+  // ───────── requests ─────────
+
+  async #request(m: string, p: Record<string, unknown>, f: ReqFrame): Promise<unknown> {
+    if (!isObj(p)) bad('params must be an object');
+    if (m === 'attach') return this.#attach(p, f);
+    if (m === 'detach') {
+      if (typeof f.ag === 'string') {
+        // Also refuses a prompt still pending for an attach the hub gave up on.
+        this.#overlay?.cancel(f.ag);
+        this.#drop(f.ag, typeof p.why === 'string' ? p.why.slice(0, 16) : 'hub');
+      }
+      return {};
+    }
+    if (m === 'stream.close') return this.#streamClose(p, f);
+    const scope = methodScope(m);
+    const handler = scope !== undefined && hasOwn(this.#handlers, m) ? this.#handlers[m] : undefined;
+    if (!handler || scope === undefined) throw new ReinsError('E_UNKNOWN_METHOD', 'unknown method');
+    // The surface checks for itself, in this order: grant, scope, pause, params.
+    const s = typeof f.ag === 'string' ? this.#sessions.get(f.ag) : undefined;
+    if (!s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
+    if (!s.scopes.includes(scope)) throw new ReinsError('E_SCOPE', `grant lacks scope ${scope}`);
+    if (this.#paused && !READ_ONLY_METHODS.includes(m)) throw new ReinsError('E_PAUSED', 'the user paused agent control');
+    const info: Record<string, unknown> = { agent: { ...s.agent }, m };
+    if (m === 'act' && typeof p.a === 'string') info.a = p.a.slice(0, 64);
+    try {
+      const r = await handler(s, p, f);
+      this.#emit('command', { ...info, ok: true });
+      return r;
+    } catch (e) {
+      const err = e instanceof ReinsError ? e : fromHandler(e, m);
+      this.#emit('command', { ...info, ok: false, code: err.code });
+      throw err;
+    }
+  }
+
+  async #attach(p: Record<string, unknown>, f: ReqFrame): Promise<{ scopes: Scope[]; ttlMs: number }> {
+    const ag = f.ag;
+    if (typeof ag !== 'string' || ag.length === 0 || ag.length > 64) bad('ag: required');
+    const a = get(p, 'agent');
+    if (!isObj(a) || typeof a.name !== 'string') bad('agent: expected {id, name}');
+    const agent: AgentInfo = { id: ag, name: clip(a.name.replace(/\s+/g, ' ').trim(), 80) || ag };
+    const requested = get(p, 'scopes');
+    if (!Array.isArray(requested) || requested.length > 16 || !requested.every((x) => typeof x === 'string')) bad('scopes: expected a list');
+    const reasonRaw = optStr(p, 'reason', 2000);
+    const reason = reasonRaw === undefined ? undefined : clip(reasonRaw.replace(/\s+/g, ' ').trim(), 240);
+    const scopes = capScopes(requested as Scope[], this.#policy.scopes);
+    if (!scopes.length) throw new ReinsError('E_SCOPE', 'no requested scope is allowed');
+    let d = this.#policy.attach;
+    if (f.c === 1) d = stricter(d, 'confirm');
+    if (d === 'deny') throw new ReinsError('E_DENIED', 'attach denied by policy');
+    if (d === 'confirm') {
+      const epoch = this.#epoch;
+      const req: ConsentRequest = { kind: 'attach', agent: { ...agent }, scopes: [...scopes] };
+      if (reason) req.reason = reason;
+      const ok = await this.#consent(req, ag);
+      if (epoch !== this.#epoch) throw new ReinsError('E_GONE', 'connection closed');
+      if (!ok) throw new ReinsError('E_CONSENT', 'the user declined');
+    }
+    if (this.#sessions.has(ag)) this.#drop(ag, 'replaced', false);
+    this.#sessions.set(ag, { ag, agent, scopes, nodes: null, rev: -1, subs: new Set(), sent: new Map(), approved: new Set() });
+    this.#refreshIndicator();
+    this.#emit('attach', { agent: { ...agent }, scopes: [...scopes] });
+    return { scopes, ttlMs: this.#policy.ttlMs };
+  }
+
+  // ───────── method handlers ─────────
+
+  #handlers: Record<string, Handler> = {
+    observe: (s, p) => this.#observe(s, p),
+    read: (s, p) => {
+      const h = optStr(p, 'h', TARGET_MAX);
+      const max = Math.min(MAX_READ, optNum(p, 'max', 1, Number.MAX_SAFE_INTEGER, true) ?? 2000);
+      const el = h === undefined ? null : this.#tree.resolve(h);
+      return this.#tree.readText(el, max);
+    },
+    'state.get': (s, p) => {
+      const name = optStr(p, 'name', 64);
+      if (name !== undefined && !this.#states.has(name)) bad('unknown state');
+      const state: Record<string, unknown> = {};
+      for (const n of name !== undefined ? [name] : [...this.#states.keys()]) {
+        const v = this.#readState(n);
+        Object.defineProperty(state, n, { value: v, enumerable: true, writable: true, configurable: true });
+        s.sent.set(n, v);
+      }
+      return { state };
+    },
+    sub: (s, p) => {
+      for (const t of this.#topics(p)) s.subs.add(t);
+      return { topics: TOPICS.filter((t) => s.subs.has(t)) };
+    },
+    unsub: (s, p) => {
+      for (const t of this.#topics(p)) s.subs.delete(t);
+      return { topics: TOPICS.filter((t) => s.subs.has(t)) };
+    },
+    act: (s, p, f) => this.#act(s, p, f),
+    'ui.click': (s, p) => {
+      const h = reqStr(p, 'h', TARGET_MAX);
+      return this.#ui(s, async () => {
+        const el = await this.#approach(h);
+        click(el, centerOf(el));
+      });
+    },
+    'ui.type': (s, p) => {
+      const h = reqStr(p, 'h', TARGET_MAX);
+      const text = reqStr(p, 'text', MAX_TEXT);
+      const clear = optBool(p, 'clear') ?? false;
+      const enter = optBool(p, 'enter') ?? false;
+      return this.#ui(s, async () => {
+        const check = (el: Element) => {
+          if (!isTextEntry(el)) bad('target does not take text');
+          if (isPrivate(el) && !this.#policy.privateInput) throw new ReinsError('E_DENIED', 'private field');
+          if ((el as HTMLInputElement).readOnly === true || el.getAttribute('aria-readonly') === 'true') throw new ReinsError('E_NO_TARGET', 'target is read-only');
+        };
+        check(this.#target(h));
+        const el = await this.#approach(h);
+        check(el);
+        typeText(el, text, clear);
+        if (enter) pressKey(el, 'Enter', this.#root!, (e) => this.#tree.exposedNow(e));
+      });
+    },
+    'ui.select': (s, p) => {
+      const h = reqStr(p, 'h', TARGET_MAX);
+      const value = reqStr(p, 'value', 1000);
+      return this.#ui(s, async () => {
+        const check = (el: Element) => {
+          if (el.localName !== 'select') bad('target is not a select');
+          if (isPrivate(el) && !this.#policy.privateInput) throw new ReinsError('E_DENIED', 'private field');
+        };
+        check(this.#target(h));
+        const el = await this.#approach(h);
+        check(el);
+        selectOption(el, value);
+      });
+    },
+    'ui.scroll': (s, p) => {
+      const h = optStr(p, 'h', TARGET_MAX);
+      const dx = optNum(p, 'dx', -1e6, 1e6);
+      const dy = optNum(p, 'dy', -1e6, 1e6);
+      const to = get(p, 'to');
+      if (to !== undefined && to !== 'top' && to !== 'bottom' && to !== 'view') bad('to: expected top, bottom or view');
+      if (to === 'view' && h === undefined) bad('h: required with to=view');
+      if (to === undefined && !dx && !dy) bad('give dx, dy or to');
+      return this.#ui(s, async () => {
+        const el = h === undefined ? null : this.#target(h, true);
+        if (to === 'view' && el) {
+          try {
+            el.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+          } catch {
+            // no layout
+          }
+        } else if (to === 'top' || to === 'bottom') scrollTo(el, to, this.#win);
+        if (dx || dy) scrollBy(el, dx ?? 0, dy ?? 0, this.#win);
+      });
+    },
+    'ui.key': (s, p) => {
+      const key = reqStr(p, 'key', 16);
+      if (!(UI_KEYS as readonly string[]).includes(key)) bad('key: not a supported key');
+      const h = optStr(p, 'h', TARGET_MAX);
+      return this.#ui(s, async () => {
+        let el: Element;
+        if (h !== undefined) el = this.#target(h);
+        else {
+          const active = this.#doc.activeElement;
+          el = active && active !== this.#doc.body && this.#tree.exposedNow(active) ? active : (this.#doc.body ?? this.#root!);
+        }
+        if ((key === 'Backspace' || key === 'Delete' || key === 'Space') && isPrivate(el) && !this.#policy.privateInput) throw new ReinsError('E_DENIED', 'private field');
+        pressKey(el, key as UiKey, this.#root!, (e) => this.#tree.exposedNow(e));
+      });
+    },
+    'cursor.move': (s, p) => this.#cursorMove(s, p),
+    'cursor.set': (s, p) => {
+      const visible = optBool(p, 'visible');
+      const label = optStr(p, 'label', 40);
+      const color = optStr(p, 'color', 7);
+      if (color !== undefined && !COLOR_PATTERN.test(color)) bad('color: expected #rgb or #rrggbb');
+      return this.#queue.push(() => {
+        this.#live(s);
+        if (label !== undefined) {
+          this.#overlay?.cursorLabel(label);
+          this.#cursorLabelSet = true;
+        }
+        if (color !== undefined) this.#overlay?.cursorColor(color);
+        if (visible !== undefined) this.#setCursor(visible, s);
+        return {};
+      });
+    },
+    'show.toast': (s, p) => {
+      const text = reqStr(p, 'text', 2000);
+      const kind = get(p, 'kind') ?? 'info';
+      if (kind !== 'info' && kind !== 'ok' && kind !== 'warn') bad('kind: expected info, ok or warn');
+      const ms = optNum(p, 'ms', 0, 600_000) ?? 4000;
+      return this.#queue.push(() => {
+        this.#live(s);
+        this.#overlay?.toast(clip(text, 500), kind as ToastKind, clamp(ms, 1000, 60_000));
+        return {};
+      });
+    },
+    'show.highlight': (s, p) => {
+      const h = reqStr(p, 'h', TARGET_MAX);
+      const label = optStr(p, 'label', 80) ?? '';
+      const ms = optNum(p, 'ms', 0, 600_000) ?? 3000;
+      return this.#queue.push(() => {
+        this.#live(s);
+        const el = this.#target(h, true);
+        this.#overlay?.highlight(el, label, clamp(ms, 500, 60_000));
+        return {};
+      });
+    },
+    'show.view': (s, p) => this.#showView(s, p),
+    'show.clear': (s) =>
+      this.#queue.push(() => {
+        this.#live(s);
+        this.#overlay?.clear();
+        return {};
+      }),
+    'nav.go': (s, p) => {
+      const url = reqStr(p, 'url', 2048);
+      if (!navAllowed(this.#policy, url, this.#win.location.href)) throw new ReinsError('E_DENIED', 'navigation not allowed');
+      return this.#queue.push(() => {
+        this.#live(s);
+        const href = this.#win.location.href;
+        if (!navAllowed(this.#policy, url, href)) throw new ReinsError('E_DENIED', 'navigation not allowed');
+        const target = new URL(url, href).href;
+        // Answer first, then navigate.
+        this.#later(() => this.#win.location.assign(target), 30);
+        return {};
+      });
+    },
+    'stream.open': (s, p) => {
+      if (get(p, 'kind') !== 'pointer') bad('kind: expected pointer');
+      const ch = optNum(p, 'ch', 0, 0xffff, true);
+      if (ch === undefined) bad('ch: required');
+      this.#streams.set(ch, { ch, ag: s.ag, granter: new CreditGranter(PTR_INITIAL_CREDIT), nextSeq: undefined });
+      this.#setCursor(true, s);
+      return { credit: PTR_INITIAL_CREDIT };
+    },
+  };
+
+  #topics(p: Record<string, unknown>): Topic[] {
+    const t = get(p, 'topics');
+    if (!Array.isArray(t) || t.length > 8) bad('topics: expected a list');
+    for (const x of t) if (!(SUBSCRIBABLE_TOPICS as readonly unknown[]).includes(x)) bad('topics: unknown topic');
+    return t as Topic[];
+  }
+
+  #readState(name: string): unknown {
+    const st = this.#states.get(name);
+    if (!st) bad('unknown state');
+    let v: unknown;
+    try {
+      v = jsonClone(st.get());
+    } catch (e) {
+      console.error(`[reins] state ${name} failed:`, e);
+      throw new ReinsError('E_INTERNAL', 'state unavailable');
+    }
+    return v === undefined ? null : v;
+  }
+
+  notify(name?: string): void {
+    if (!this.#peer || this.#peer.closed) return;
+    const names = name === undefined ? [...this.#states.keys()] : this.#states.has(name) ? [name] : [];
+    const targets = [...this.#sessions.values()].filter((s) => s.subs.has('state'));
+    if (!targets.length || !names.length) return;
+    for (const n of names) {
+      let value: unknown;
+      try {
+        value = this.#readState(n);
+      } catch {
+        continue;
+      }
+      for (const s of targets) {
+        const patch = s.sent.has(n) ? mergeDiff(s.sent.get(n), value) : value;
+        if (patch === undefined) continue;
+        s.sent.set(n, value);
+        this.#send('state', { name: n, patch }, s.ag);
+      }
+    }
+  }
+
+  #observe(s: Session, p: Record<string, unknown>): Observation {
+    const since = optNum(p, 'since', 0, Number.MAX_SAFE_INTEGER, true);
+    const boxes = optBool(p, 'boxes') ?? false;
+    const snap = this.#tree.snapshot(boxes);
+    this.#uiChanged();
+    const o: Observation = { rev: snap.rev, url: this.#win.location.href, title: clip(this.#doc.title, 300), vp: this.#vp() };
+    if (since !== undefined && s.nodes && since === s.rev) {
+      o.base = since;
+      o.ops = diffNodes(s.nodes, snap.nodes);
+    } else o.nodes = snap.nodes;
+    if (this.#paused) o.paused = true;
+    s.nodes = snap.nodes;
+    s.rev = snap.rev;
+    return o;
+  }
+
+  async #act(s: Session, p: Record<string, unknown>, f: ReqFrame): Promise<{ result?: unknown; rev: number }> {
+    const a = reqStr(p, 'a', 64);
+    const entry = this.#actions.get(a);
+    if (!entry) bad('unknown action');
+    const args = get(p, 'args');
+    const err = validate(entry.def.params, args);
+    if (err) bad(err);
+    let d = decideAction(this.#policy, entry.def);
+    if (f.c === 1) d = stricter(d, 'confirm');
+    if (d === 'deny') throw new ReinsError('E_DENIED', 'action denied by policy');
+    if (d === 'confirm') {
+      const remembered = this.#policy.consent.remember === 'session' && f.c !== 1 && s.approved.has(a);
+      if (!remembered) {
+        const req: ConsentRequest = { kind: 'action', agent: { ...s.agent }, action: jsonClone(entry.def), args: jsonClone(args) };
+        const ok = await this.#consent(req, s.ag);
+        if (this.#sessions.get(s.ag) !== s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
+        if (!ok) throw new ReinsError('E_CONSENT', 'the user declined');
+        if (this.#policy.consent.remember === 'session') s.approved.add(a);
+      }
+    }
+    return this.#queue.push(async () => {
+      this.#live(s);
+      let r: unknown;
+      try {
+        r = await entry.run(args === undefined ? {} : args, this.#ctx(s));
+      } catch (e) {
+        throw fromHandler(e, 'action');
+      }
+      const result = resultJson(r);
+      const rev = this.#refresh();
+      return result === undefined ? { rev } : { result, rev };
+    });
+  }
+
+  async #showView(s: Session, p: Record<string, unknown>): Promise<{ result?: unknown }> {
+    const name = reqStr(p, 'view', 64);
+    const entry = this.#views.get(name);
+    if (!entry) bad('unknown view');
+    const data = get(p, 'data');
+    const err = validate(entry.def.params, data);
+    if (err) bad(err);
+    return this.#queue.push(async () => {
+      this.#live(s);
+      let r: unknown;
+      try {
+        r = await entry.run(data, this.#ctx(s));
+      } catch (e) {
+        throw fromHandler(e, 'view');
+      }
+      const result = resultJson(r);
+      return result === undefined ? {} : { result };
+    });
+  }
+
+  // ───────── ui and cursor ─────────
+
+  /** Resolve a target for an input command: live, exposed and (unless `anyState`) enabled. */
+  #target(h: string, anyState = false): Element {
+    const el = this.#tree.resolve(h);
+    if (!anyState && isDisabled(el)) throw new ReinsError('E_NO_TARGET', 'target is disabled');
+    return el;
+  }
+
+  /** Run a `ui.*` command in the queue, after the person has stopped using the page. */
+  #ui(s: Session, fn: () => Promise<void>): Promise<UiResult> {
+    return this.#queue.push(async () => {
+      this.#live(s);
+      await this.#human.quiet();
+      this.#live(s);
+      await fn();
+      return { rev: this.#refresh() };
+    });
+  }
+
+  /** Bring the target into view and, when the cursor is shown, glide to it and ripple. */
+  async #approach(h: string): Promise<Element> {
+    let el = this.#target(h);
+    scrollIntoView(el);
+    if (this.#cursorOn && this.#motion) {
+      await this.#motion.moveTo(this.#clampPt(centerOf(el)));
+      el = this.#target(h);
+      const c = this.#clampPt(centerOf(el));
+      this.#overlay?.ripple(c.x, c.y);
+    }
+    return el;
+  }
+
+  #clampPt(pt: Point): Point {
+    const [w, h] = this.#vp();
+    return { x: clamp(pt.x, 0, Math.max(0, w)), y: clamp(pt.y, 0, Math.max(0, h)) };
+  }
+
+  #setCursor(on: boolean, s?: Session): void {
+    if (!this.#overlay || !this.#motion) return;
+    if (on && !this.#cursorOn) {
+      if (!this.#cursorLabelSet && s) this.#overlay.cursorLabel(s.agent.name.slice(0, 40));
+      if (!this.#motion.placed) {
+        const [w, h] = this.#vp();
+        this.#motion.jump({ x: Math.round(w / 2), y: Math.round(h / 2) });
+      }
+    }
+    if (!on) this.#motion.finish();
+    this.#cursorOn = on;
+    this.#overlay.cursorVisible(on);
+  }
+
+  async #cursorMove(s: Session, p: Record<string, unknown>): Promise<Point> {
+    const to = get(p, 'to');
+    const ms = optNum(p, 'ms', 0, 600_000);
+    const wait = optBool(p, 'wait') ?? true;
+    let raw: Point | undefined;
+    let h: string | undefined;
+    if (typeof to === 'string') {
+      if (to.length > TARGET_MAX) bad('to: too long');
+      h = to;
+    } else if (isObj(to) && typeof to.x === 'number' && typeof to.y === 'number' && Number.isFinite(to.x) && Number.isFinite(to.y)) {
+      if (!this.#policy.coordinates) throw new ReinsError('E_DENIED', 'raw coordinates are not allowed');
+      raw = { x: to.x, y: to.y };
+    } else bad('to: expected a target or a point');
+    const started = await this.#queue.push(() => {
+      this.#live(s);
+      const pt = this.#clampPt(h !== undefined ? centerOf(this.#tree.resolve(h)) : raw!);
+      this.#setCursor(true, s);
+      const done = this.#motion ? this.#motion.moveTo(pt, ms === undefined ? undefined : Math.min(ms, MAX_GLIDE_MS)) : Promise.resolve(pt);
+      return { pt, done };
+    });
+    if (!wait) return { x: Math.round(started.pt.x), y: Math.round(started.pt.y) };
+    return started.done;
+  }
+
+  #streamClose(p: Record<string, unknown>, f: ReqFrame): Record<string, never> {
+    const ch = optNum(p, 'ch', 0, 0xffff, true);
+    if (ch === undefined) bad('ch: required');
+    const st = this.#streams.get(ch);
+    if (st && (f.ag === undefined || st.ag === f.ag)) this.#streams.delete(ch);
+    return {};
+  }
+
+  #onBinary(bytes: Uint8Array): void {
+    if (bytes.length < 1 || binaryKind(bytes) !== BIN_POINTER) return;
+    let frame;
+    try {
+      frame = decodePointer(bytes);
+    } catch {
+      return;
+    }
+    const st = this.#streams.get(frame.ch);
+    if (!st) return;
+    const n = frame.points.length;
+    const credit = () => {
+      const c = st.granter.consumed(1);
+      if (c > 0 && this.#streams.get(st.ch) === st) {
+        try {
+          this.#peer?.flow(st.ch, c);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const s = this.#sessions.get(st.ag);
+    if (!s || this.#paused || !s.scopes.includes('cursor') || !this.#motion) {
+      for (let i = 0; i < n; i++) credit();
+      return;
+    }
+    const gap = st.nextSeq !== undefined && frame.seq !== st.nextSeq;
+    st.nextSeq = (frame.seq + n) >>> 0;
+    if (!this.#cursorOn) this.#setCursor(true, s);
+    this.#motion.push(frame.points, credit, gap);
+  }
+}
+
+export function createDriver(options: DriverOptions): Driver {
+  return new ReinsDriver(options);
+}

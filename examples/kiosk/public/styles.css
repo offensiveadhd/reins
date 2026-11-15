@@ -481,8 +481,60 @@ input:focus-visible {
 }
 
 #reins-hud {
-  width: 300px;
+  width: 460px;
   height: 64px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.hud-line {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-line strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.hud-detail {
+  padding-left: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--disabled-text);
+  flex: none;
+}
+
+.hud-dot.is-ready {
+  background: var(--ok);
+}
+
+.hud-dot.is-controlled {
+  background: var(--accent);
+}
+
+.hud-dot.is-paused,
+.hud-dot.is-offline {
+  background: var(--danger);
+}
+
+a.hud-mode {
+  color: var(--text-muted);
+}
+
+a.hud-mode:hover {
+  color: var(--accent);
 }
 
 @media (max-width: 1100px) {
