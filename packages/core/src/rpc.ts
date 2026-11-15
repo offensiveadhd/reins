@@ -16,6 +16,8 @@ import type {
 } from './protocol.js';
 import { decodeFrame, encodeFrame, utf8Length } from './codec.js';
 import { hubProof, peerProof, randomToken, timingSafeEqual } from './crypto.js';
+import { deriveSealKeys, sealLink } from './seal.js';
+import type { SealKeys } from './seal.js';
 
 export interface PeerHandlers {
   /** Answer a request. Throw a ReinsError to refuse; anything else thrown becomes `E_INTERNAL`. */
@@ -285,8 +287,40 @@ export function clientHandshake(
   hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
   opts: { timeoutMs?: number } = {},
 ): Promise<WelcomeFrame> {
+  return runHandshake(link, hello, opts).then((r) => r.welcome);
+}
+
+/**
+ * `clientHandshake`, then seal the session when a key was used: derives the seal keys
+ * (side `peer`) from the key and the handshake nonces and returns `sealLink(link, keys)`
+ * with `sealed: true`. Without a key it returns the same link with `sealed: false`.
+ * Frames the hub sends after `welcome` stay queued until the sealed link takes them,
+ * so none is lost or reordered. Build the Peer on the returned `link`.
+ */
+export async function clientConnect(
+  link: Link,
+  hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
+  opts: { timeoutMs?: number } = {},
+): Promise<{ welcome: WelcomeFrame; link: Link; sealed: boolean }> {
+  const r = await runHandshake(link, hello, opts);
+  if (hello.key === undefined) return { welcome: r.welcome, link, sealed: false };
+  let keys: SealKeys;
+  try {
+    keys = await deriveSealKeys(hello.key, r.nonce, r.cnonce, 'peer');
+  } catch {
+    link.close();
+    throw new ReinsError('E_INTERNAL', 'could not derive session keys');
+  }
+  return { welcome: r.welcome, link: sealLink(link, keys), sealed: true };
+}
+
+function runHandshake(
+  link: Link,
+  hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
+  opts: { timeoutMs?: number },
+): Promise<{ welcome: WelcomeFrame; nonce: string; cnonce: string }> {
   const timeoutMs = opts.timeoutMs ?? 10_000;
-  return new Promise<WelcomeFrame>((resolve, reject) => {
+  return new Promise<{ welcome: WelcomeFrame; nonce: string; cnonce: string }>((resolve, reject) => {
     let done = false;
     let stage: 'challenge' | 'welcome' = 'challenge';
     let sent: { v: string; kid: string; nonce: string; cnonce: string } | undefined;
@@ -350,7 +384,7 @@ export function clientHandshake(
       }
       if (done) return;
       finish();
-      resolve(f);
+      resolve({ welcome: f, nonce: sent.nonce, cnonce: sent.cnonce });
     };
 
     const handler = (data: string | Uint8Array) => {

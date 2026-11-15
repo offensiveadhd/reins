@@ -9,5 +9,7 @@ export { TokenBucket, CreditWindow, CreditGranter, PointerCoalescer, playbackRat
 export { randomToken, b64urlEncode, b64urlDecode, sha256, hmacSha256, timingSafeEqual, peerProof, hubProof } from './crypto.js';
 export { linkPair, wsLink, portLink } from './link.js';
 export type { WebSocketLike, MessagePortLike } from './link.js';
-export { Peer, clientHandshake } from './rpc.js';
+export { Peer, clientHandshake, clientConnect } from './rpc.js';
+export { deriveSealKeys, sealLink } from './seal.js';
+export type { SealKeys } from './seal.js';
 export type { PeerHandlers } from './rpc.js';

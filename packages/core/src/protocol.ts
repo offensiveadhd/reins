@@ -605,6 +605,27 @@ export type FrameType = Frame['t'];
  */
 export const AUTH_CONTEXT = { peer: 'reins.v1.auth', hub: 'reins.v1.hub' } as const;
 
+// ───────────────────────────── sealed sessions ─────────────────────────────
+
+/**
+ * Directional session keys, derived when the peer authenticated with a key:
+ * k_dir = HMAC-SHA256(key, `${SEAL_CONTEXT[dir]}\n${nonce}\n${cnonce}`), raw 32 bytes.
+ * `peer` seals what the peer sends, `hub` what the hub sends.
+ */
+export const SEAL_CONTEXT = { peer: 'reins.v1.seal.peer', hub: 'reins.v1.seal.hub' } as const;
+
+/** The kind byte in a seal MAC input: `t` for text, `b` for binary. */
+export const SEAL_KIND = { text: 0x74, binary: 0x62 } as const;
+
+/** Raw MAC length: trails every sealed binary message. */
+export const SEAL_MAC_BYTES = 32;
+
+/** base64url (unpadded) MAC length: leads every sealed text message, followed by SEAL_SEPARATOR. */
+export const SEAL_MAC_TEXT_LENGTH = 43;
+
+/** Separates the MAC from the text in a sealed text message. */
+export const SEAL_SEPARATOR = '.';
+
 /** WebSocket close codes the hub uses. */
 export const WS_CLOSE = { normal: 1000, policy: 1008, tooLarge: 1009, auth: 4401, origin: 4403, version: 4406, busy: 4429 } as const;
 

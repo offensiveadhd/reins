@@ -12,7 +12,7 @@ const MAX_INBOUND_QUEUE = 4096;
  * once, after queued messages have been handed to a handler; if no `onclose` handler is
  * set when the link closes, it fires when one is assigned.
  */
-abstract class QueueLink implements Link {
+export abstract class QueueLink implements Link {
   #handler: ((data: Msg) => void) | null = null;
   #onclose: (() => void) | null = null;
   #queue: Msg[] = [];
