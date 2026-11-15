@@ -1,0 +1,127 @@
+/** The hub process: loopback HTTP server plus WebSocket upgrade (SPEC 3). Node only. */
+import { createServer } from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
+import { WebSocketServer } from 'ws';
+import { DEFAULT_LIMITS, DEFAULT_PORT, WS_SUBPROTOCOL, originAllowed, wsLink } from '@reins/core';
+import type { WebSocketLike } from '@reins/core';
+import { Broker } from './broker.js';
+import type { BrokerConfig } from './broker.js';
+import { fileAudit } from './file-audit.js';
+
+export interface HubOptions extends BrokerConfig {
+  /** `127.0.0.1` (default), `::1` or `localhost`. Anything else is refused. */
+  host?: string;
+  /** Default 7346. 0 picks a free port. */
+  port?: number;
+  /** Append the audit log to this file, unless `audit` is given. */
+  auditFile?: string;
+}
+
+export interface Hub {
+  broker: Broker;
+  port: number;
+  url: string;
+  close(): Promise<void>;
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+/** Is `addr` a loopback socket address (IPv4 127/8, `::1`, or IPv4-mapped 127/8). */
+export function isLoopbackAddress(addr: string | undefined): boolean {
+  if (typeof addr !== 'string') return false;
+  const a = addr.toLowerCase();
+  if (a === '::1' || a === '0:0:0:0:0:0:0:1') return true;
+  const v4 = a.startsWith('::ffff:') ? a.slice(7) : a;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
+}
+
+function reject(socket: Duplex, status: number, text: string): void {
+  socket.once('finish', () => socket.destroy());
+  socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+}
+
+function header(req: IncomingMessage, name: string): string | undefined {
+  const v = req.headers[name];
+  return typeof v === 'string' ? v : undefined;
+}
+
+export async function startHub(opts: HubOptions): Promise<Hub> {
+  const host = opts.host ?? '127.0.0.1';
+  if (!LOOPBACK_HOSTS.has(host)) throw new Error(`refusing to listen on ${host}: the hub binds loopback only (127.0.0.1, ::1, localhost)`);
+  const bindHost = host === '[::1]' ? '::1' : host;
+  const port = opts.port ?? DEFAULT_PORT;
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error('port must be an integer from 0 to 65535');
+
+  const { host: _host, port: _port, auditFile, ...config } = opts;
+  const audit = config.audit ?? (auditFile !== undefined ? fileAudit(auditFile) : undefined);
+  const broker = new Broker(audit ? { ...config, audit } : config);
+  const limits = { ...DEFAULT_LIMITS, ...(opts.limits ?? {}) };
+
+  const surfaceOrigins = [...opts.surfaces.origins];
+  const agentOrigins = opts.agents.flatMap((a) => (Array.isArray(a.origins) ? a.origins : []));
+
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    maxPayload: Math.max(limits.maxText, limits.maxBinary),
+    handleProtocols: (protocols) => (protocols.has(WS_SUBPROTOCOL) ? WS_SUBPROTOCOL : false),
+  });
+
+  const server = createServer((_req, res) => {
+    res.writeHead(426, { 'Content-Length': '0', Connection: 'close' });
+    res.end();
+  });
+
+  let allowedHosts = new Set<string>();
+
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on('error', () => {});
+    const remote = (socket as Duplex & { remoteAddress?: string }).remoteAddress;
+    if (!isLoopbackAddress(remote)) return reject(socket, 403, 'Forbidden');
+    const hostHeader = header(req, 'host')?.toLowerCase();
+    if (hostHeader === undefined || !allowedHosts.has(hostHeader)) return reject(socket, 403, 'Forbidden');
+    const protocols = (header(req, 'sec-websocket-protocol') ?? '').split(',').map((p) => p.trim());
+    if (!protocols.includes(WS_SUBPROTOCOL)) return reject(socket, 400, 'Bad Request');
+    const origin = header(req, 'origin');
+    // An origin no role could ever accept is refused before the upgrade.
+    if (origin !== undefined && !originAllowed(origin, surfaceOrigins) && !originAllowed(origin, agentOrigins)) return reject(socket, 403, 'Forbidden');
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wsLink(ws as unknown as WebSocketLike).then(
+        (link) => broker.accept(link, origin !== undefined ? { origin, remote } : { remote }),
+        () => {},
+      );
+    });
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(port, bindHost, () => {
+      server.off('error', rejectListen);
+      resolveListen();
+    });
+  });
+  const actual = (server.address() as AddressInfo).port;
+  allowedHosts = new Set([`127.0.0.1:${actual}`, `localhost:${actual}`, `[::1]:${actual}`]);
+  if (actual === 80) for (const h of ['127.0.0.1', 'localhost', '[::1]']) allowedHosts.add(h);
+  const urlHost = bindHost === '::1' ? '[::1]' : bindHost;
+
+  let closing: Promise<void> | undefined;
+  const close = (): Promise<void> => {
+    closing ??= (async () => {
+      broker.close();
+      // Let the bye frames and close handshakes go out, then force what is left.
+      for (let i = 0; i < 30 && wss.clients.size > 0; i++) await new Promise((r) => setTimeout(r, 10));
+      for (const ws of wss.clients) ws.terminate();
+      await new Promise<void>((r) => wss.close(() => r()));
+      await new Promise<void>((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      });
+    })();
+    return closing;
+  };
+
+  return { broker, port: actual, url: `ws://${urlHost}:${actual}/`, close };
+}
