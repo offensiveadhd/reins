@@ -810,6 +810,9 @@ export class Overlay implements CursorView {
       }
       armTimer = this.#later(() => {
         armTimer = undefined;
+        // The delay has run. Do not ask the clock again: a timer can fire a moment before
+        // Date.now() reaches the time it was set for, and Allow would then look inactive for good.
+        armedAt = 0;
         refresh();
       }, ALLOW_ARM_MS);
       refresh();

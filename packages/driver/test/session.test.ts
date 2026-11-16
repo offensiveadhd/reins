@@ -343,6 +343,26 @@ describe('built-in consent prompt', () => {
     expect(root.querySelector('.card')).toBeNull();
   });
 
+  it('arms Allow once its delay has run, even when the timer fires before the clock says so', async () => {
+    h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 5000 } } });
+    const p = code(h.attach(['observe']));
+    await sleep(20);
+    const allow = Array.from(overlay().root.querySelectorAll('.card button')).find((b) => b.textContent === 'Allow')!;
+    expect(allow.classList.contains('wait')).toBe(true);
+    // A timer may fire a moment before Date.now() reaches the time it was set for. Hold the
+    // clock still, as the extreme case: the arming timer runs, the clock has not moved.
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      await sleep(700);
+      expect(allow.classList.contains('wait')).toBe(false);
+      expect(allow.hasAttribute('aria-disabled')).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    h.d.disconnect();
+    expect(await p).toBe('E_GONE');
+  });
+
   it('queues prompts one at a time and refuses them when the agent detaches', async () => {
     h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 5000 } } });
     const p1 = code(h.attach(['observe'], 'a1'));
