@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" role="img" aria-labelledby="ht hd">
+<title id="ht">Reins</title>
+<desc id="hd">Let an AI agent drive your web app. You hold the reins. The cursor of an agent runs two app actions, then a rein held by the person stops it short of a sensitive one.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:22px;fill:#a3a4b5;text-anchor:middle}
+</style>
+<rect x="1" y="1" width="1278" height="398" rx="24" fill="#16161d" stroke="#ffffff" stroke-opacity=".1" stroke-width="2"/>
+<text x="68" y="196" font-size="136" font-weight="800" letter-spacing="-4" fill="#f1f1f6">Reins</text>
+<text x="74" y="262" font-size="34" font-weight="500" fill="#f1f1f6" fill-opacity=".9">Let an AI agent drive your web app.</text>
+<text x="74" y="312" font-size="34" font-weight="700" fill="#f1f1f6">You hold the <tspan fill="#8f8fff">reins</tspan>.</text>
+<g fill="none" stroke="#f1f1f6" stroke-opacity=".4" stroke-width="2.5"><circle cx="900" cy="170" r="13"/><circle cx="1030" cy="100" r="13"/><circle cx="1170" cy="170" r="13"/></g>
+<text class="m" x="900" y="134">cart.add</text>
+<text class="m" x="1030" y="64">customer.set</text>
+<text class="m" x="1170" y="112">order.submit</text>
+<g opacity="0"><circle cx="900" cy="170" r="14" fill="#16a34a"/><path d="M893.5 170.5l4.5 4.5 8.5-9.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.11;.13;.92;.95;1"/></g>
+<g opacity="0"><circle cx="1030" cy="100" r="14" fill="#16a34a"/><path d="M1023.5 100.5l4.5 4.5 8.5-9.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.37;.39;.92;.95;1"/></g>
+<g opacity="0"><circle cx="1170" cy="170" r="14" fill="#d97706"/><path d="M1165.5 164v12M1174.5 164v12" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.62;.64;.92;.95;1"/></g>
+<text x="1170" y="138" font-size="20" font-weight="700" fill="#f5a524" text-anchor="middle" opacity="0">waits for you<animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.62;.64;.92;.95;1"/></text>
+<path fill="none" stroke="#f1f1f6" stroke-opacity=".88" stroke-width="5" stroke-linecap="round" d="M792 318Q825 444 858 266" opacity="0">
+<animate attributeName="d" dur="9s" repeatCount="indefinite" calcMode="spline" values="M792 318Q825 444 858 266;M792 318Q850 399 908 200;M792 318Q850 399 908 200;M792 318Q915 311 1038 130;M792 318Q915 311 1038 130;M792 318Q970 263.6 1148 209;M792 318Q965 277 1138 212;M792 318Q965 277 1138 212;M792 318Q825 444 858 266;M792 318Q825 444 858 266" keyTimes="0;.1;.26;.36;.52;.62;.66;.93;.96;1" keySplines=".2 .7 .2 1;0 0 1 1;.2 .7 .2 1;0 0 1 1;.5 0 1 .8;.2 .7 .2 1;0 0 1 1;0 0 1 1;0 0 1 1"/>
+<animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;1;1;0;0;0" keyTimes="0;.03;.9;.93;.96;1"/>
+</path>
+<g><circle cx="792" cy="318" r="16" fill="#16161d" stroke="#f1f1f6" stroke-width="5"/><animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" values="0 0;0 0;6 -2;0 0;0 0" keyTimes="0;.6;.63;.69;1"/></g>
+<text x="792" y="368" font-size="22" font-weight="600" fill="#f1f1f6" text-anchor="middle">you</text>
+<g opacity="0">
+<animateTransform attributeName="transform" type="translate" dur="9s" repeatCount="indefinite" calcMode="spline" values="850 236;900 170;900 170;1030 100;1030 100;1140 179;1130 182;1130 182;850 236;850 236" keyTimes="0;.1;.26;.36;.52;.62;.66;.93;.96;1" keySplines=".2 .7 .2 1;0 0 1 1;.2 .7 .2 1;0 0 1 1;.5 0 1 .8;.2 .7 .2 1;0 0 1 1;0 0 1 1;0 0 1 1"/>
+<animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;1;1;0;0;0" keyTimes="0;.03;.9;.93;.96;1"/>
+<path d="M0 0v30l8.2-7.4 5.8 12.9 5.2-2.3-5.6-12.6h10.9z" fill="#7c7cff" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>
+<rect x="20" y="30" width="92" height="30" rx="15" fill="#7c7cff"/>
+<text x="66" y="51" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">AI agent</text>
+</g>
+</svg>

@@ -1,8 +1,23 @@
-# Reins
+<p align="center">
+  <img src="docs/media/hero.svg" width="100%" alt="Reins. Let an AI agent drive your web app. You hold the reins.">
+</p>
 
-[![CI](https://github.com/offensiveadhd/reins/actions/workflows/ci.yml/badge.svg)](https://github.com/offensiveadhd/reins/actions/workflows/ci.yml)
-![Protocol 0.1](https://img.shields.io/badge/protocol-0.1-blue)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+<p align="center">
+  <a href="https://github.com/offensiveadhd/reins/actions/workflows/ci.yml"><img src="https://github.com/offensiveadhd/reins/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/protocol-0.1-blue" alt="Protocol 0.1">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License: Apache-2.0"></a>
+</p>
+
+<p align="center">
+  <a href="#see-it-run">See it run</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#make-an-app-drivable">Make an app drivable</a> ·
+  <a href="#drive-it-from-an-agent">Drive it from an agent</a> ·
+  <a href="#try-the-demo">Try the demo</a> ·
+  <a href="docs/SPEC.md">Spec</a> ·
+  <a href="docs/SECURITY.md">Security</a>
+</p>
 
 Reins is a protocol, and a reference implementation, for letting an AI agent drive a
 web app that is running in a browser tab. The agent reads the screen as a compact
@@ -10,7 +25,27 @@ tree, calls the app's own actions, moves a visible cursor and puts data in front
 the person. The app decides what an agent may do, the person watches and can stop it,
 and a kiosk can lock it down to a fixed allowlist.
 
-It runs in two shapes:
+## See it run
+
+<p align="center">
+  <img src="docs/media/demo-reel.svg" width="800" alt="Five moments from the Brew Kiosk demo: the page asks before an agent may attach; the agent moves its cursor and shows a toast and a highlight; the order is filled in and a chart is shown; a sensitive action waits for the person; Pause and Stop stay reachable above a modal dialog.">
+</p>
+
+Five moments from the Brew Kiosk demo in this repository, captured in Chromium. To run
+it yourself, see [Try the demo](#try-the-demo).
+
+## How it works
+
+<p align="center">
+  <img src="docs/media/how-it-works.svg" width="100%" alt="An agent talks to a loopback hub, and the hub talks to the driver in the browser tab, both over reins.v1. A safe action passes the policy and runs. A sensitive action waits until the person approves it on screen.">
+</p>
+
+Reins runs in two shapes. With a hub, the agent is outside the browser and reaches the
+tab through a broker on loopback. In the tab, the assistant runs in the page itself:
+no process and no network, the same protocol over in-memory links.
+
+<details>
+<summary>The two shapes as a text diagram</summary>
 
 ```
  with a hub: the agent is outside the browser
@@ -29,6 +64,10 @@ It runs in two shapes:
  │                  in-memory links, same protocol                      │
  └──────────────────────────────────────────────────────────────────────┘
 ```
+
+</details>
+
+## What it gives you
 
 - **Live.** One message moves the cursor smoothly at display rate. A binary pointer
   stream with credit-based flow control carries live trajectories.
