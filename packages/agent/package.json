@@ -1,6 +1,8 @@
 {
   "name": "@reins/agent",
   "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
   "description": "Reins agent SDK: connect an AI harness to a Reins hub, attach to surfaces and drive them. Runs in Node and in the browser.",
   "type": "module",
   "main": "./dist/index.js",

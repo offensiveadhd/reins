@@ -37,6 +37,8 @@ jobs:
         run: npm ci
       - name: Build
         run: npm run build
+      - name: Package
+        run: npm run test:package
       - name: Protocol conformance
         run: npm run test:conformance
       - name: All tests

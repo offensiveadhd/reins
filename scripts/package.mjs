@@ -1,0 +1,127 @@
+// Assembles the root dist/ that the @offensiveadhd/reins package ships.
+//
+//   dist/{core,hub,driver,agent,mcp,kit}/  the .js and .d.ts tsc emitted, workspace imports made relative
+//   dist/bundle/                           self-contained browser bundles, with source maps
+//
+// Run after `tsc -b` and scripts/bundle.mjs. Fails if any `@reins/` specifier survives.
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { bundle, root } from './browser-build.mjs';
+
+const PUBLIC = '@offensiveadhd/reins';
+const PACKAGES = ['core', 'hub', 'driver', 'agent', 'mcp', 'kit'];
+/** Workspace specifier -> file (inside dist/) that it resolves to. */
+const TARGETS = {
+  '@reins/core': 'core/index.js',
+  '@reins/hub': 'hub/index.js',
+  '@reins/hub/broker': 'hub/broker.js',
+  '@reins/driver': 'driver/index.js',
+  '@reins/agent': 'agent/index.js',
+  '@reins/mcp': 'mcp/index.js',
+  '@reins/kit': 'kit/index.js',
+};
+/** Public subpath that names each workspace package, for prose and messages that mention one. */
+const PUBLIC_SUBPATH = {
+  '@reins/hub/broker': 'broker',
+  '@reins/core': 'core',
+  '@reins/hub': 'hub',
+  '@reins/driver': 'driver',
+  '@reins/agent': 'agent',
+  '@reins/mcp': 'mcp',
+  '@reins/kit': '',
+};
+
+const dist = path.join(root, 'dist');
+const posix = (p) => p.split(path.sep).join('/');
+const WS_PATTERN = '@reins/(?:hub/broker|core|hub|driver|agent|mcp|kit)(?![\\w/-])';
+
+/** A quoted `@reins/...` specifier (import, export ... from, import type, import()) becomes a relative path. */
+function relink(text, fileRel) {
+  const re = new RegExp(`(['"])(${WS_PATTERN})\\1`, 'g');
+  return text.replace(re, (_m, q, spec) => {
+    const target = TARGETS[spec];
+    let rel = path.posix.relative(path.posix.dirname(fileRel), target);
+    if (!rel.startsWith('.')) rel = `./${rel}`;
+    return `${q}${rel}${q}`;
+  });
+}
+
+/** Any other mention (comments, messages) names the public subpath instead of the workspace package. */
+function rename(text) {
+  return text.replace(new RegExp(WS_PATTERN, 'g'), (spec) => {
+    const sub = PUBLIC_SUBPATH[spec];
+    return sub ? `${PUBLIC}/${sub}` : PUBLIC;
+  });
+}
+
+const stripMapComment = (text) => text.replace(/^\/\/# sourceMappingURL=.*(?:\r?\n|$)/gm, '');
+
+async function* walk(dir) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) yield* walk(full);
+    else yield full;
+  }
+}
+
+async function copyPackage(name) {
+  const from = path.join(root, 'packages', name, 'dist');
+  let count = 0;
+  for await (const file of walk(from)) {
+    const rel = posix(path.relative(from, file));
+    if (!/\.(?:js|d\.ts)$/.test(rel)) continue; // no maps, no .tsbuildinfo
+    if (/(^|\/)reins-[^/]*\.js$/.test(rel)) continue; // single-file bundles belong to dist/bundle
+    const out = `${name}/${rel}`;
+    let text = await readFile(file, 'utf8');
+    text = rename(relink(stripMapComment(text), out));
+    const dest = path.join(dist, out);
+    await mkdir(path.dirname(dest), { recursive: true });
+    await writeFile(dest, text);
+    count += 1;
+  }
+  if (count === 0) throw new Error(`packages/${name}/dist is empty: run tsc -b first`);
+}
+
+/** Source maps carry the original sources: keep them, with the same renaming applied to their text. */
+async function renameMap(file) {
+  const map = JSON.parse(await readFile(file, 'utf8'));
+  if (Array.isArray(map.sourcesContent)) map.sourcesContent = map.sourcesContent.map((s) => (typeof s === 'string' ? rename(s) : s));
+  await writeFile(file, JSON.stringify(map));
+}
+
+async function buildBundles() {
+  const out = (n) => path.join(dist, 'bundle', n);
+  await Promise.all([
+    bundle('kit', out('reins.js')),
+    bundle('driver', out('reins-driver.js')),
+    bundle('driver', out('reins-driver.iife.js'), 'iife', 'Reins'),
+    bundle('agent', out('reins-agent.js')),
+    bundle('broker', out('reins-broker.js')),
+  ]);
+  for await (const file of walk(path.join(dist, 'bundle'))) {
+    if (file.endsWith('.js')) await writeFile(file, rename(await readFile(file, 'utf8')));
+    else if (file.endsWith('.map')) await renameMap(file);
+  }
+}
+
+/** Nothing under dist/ may still name a workspace package. */
+async function verify() {
+  const bad = [];
+  let files = 0;
+  for await (const file of walk(dist)) {
+    files += 1;
+    if ((await readFile(file, 'utf8')).includes('@reins/')) bad.push(posix(path.relative(dist, file)));
+  }
+  if (bad.length > 0) throw new Error(`@reins/ is still mentioned in: ${bad.join(', ')}`);
+  return files;
+}
+
+await rm(dist, { recursive: true, force: true });
+await mkdir(dist, { recursive: true });
+for (const name of PACKAGES) await copyPackage(name);
+await buildBundles();
+const files = await verify();
+for (const name of ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js']) {
+  await stat(path.join(dist, 'bundle', name));
+}
+console.log(`package: dist/ assembled (${files} files)`);

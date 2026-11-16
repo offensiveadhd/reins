@@ -1,0 +1,177 @@
+// Consumer test: pack the root package, install the tarball into an empty project and use it
+// the way another project would. Run after `npm run build`. Works on Linux and Windows.
+import { spawnSync } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PKG = '@offensiveadhd/reins';
+const isWin = process.platform === 'win32';
+const require = createRequire(import.meta.url);
+
+let failures = 0;
+const pass = (name, detail = '') => console.log(`PASS  ${name}${detail ? `  (${detail})` : ''}`);
+const fail = (name, detail = '') => {
+  failures += 1;
+  console.log(`FAIL  ${name}${detail ? `\n      ${String(detail).replace(/\n/g, '\n      ')}` : ''}`);
+};
+async function check(name, fn) {
+  try {
+    const detail = await fn();
+    pass(name, detail ?? '');
+  } catch (err) {
+    fail(name, err?.message ?? err);
+  }
+}
+
+const quote = (a) => (/[\s"&|<>^()%!]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+
+/** Run a command without shell trouble. `npm` goes through npm-cli.js when known, else through a shell on Windows. */
+function run(command, args, options = {}) {
+  const base = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...options };
+  if (command === 'npm') {
+    const cli = process.env.npm_execpath;
+    if (cli && /\.c?js$/.test(cli)) return spawnSync(process.execPath, [cli, ...args], base);
+    return isWin ? spawnSync(`npm.cmd ${args.map(quote).join(' ')}`, { ...base, shell: true }) : spawnSync('npm', args, base);
+  }
+  return spawnSync(command, args, base);
+}
+const out = (r) => `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
+
+async function removeDir(dir) {
+  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+}
+
+const tmp = await mkdtemp(path.join(os.tmpdir(), 'reins-smoke-'));
+try {
+  // ---- pack and install ----
+  let tarball;
+  const packDir = path.join(tmp, 'pack');
+  await mkdir(packDir);
+  await check('npm pack', async () => {
+    const r = run('npm', ['pack', '--pack-destination', packDir, '--ignore-scripts', '--json', '--silent'], { cwd: root });
+    if (r.status !== 0) throw new Error(out(r));
+    const info = JSON.parse(r.stdout.slice(r.stdout.indexOf('[')))[0];
+    tarball = path.join(packDir, path.basename(info.filename));
+    const files = info.files.map((f) => f.path);
+    const need = ['package.json', 'LICENSE', 'NOTICE', 'README.md', 'docs/SPEC.md', 'docs/SECURITY.md', 'dist/kit/index.js', 'dist/kit/index.d.ts', 'dist/agent/keys.browser.js', 'dist/bundle/reins.js'];
+    const missing = need.filter((f) => !files.includes(f));
+    if (missing.length) throw new Error(`tarball lacks ${missing.join(', ')}`);
+    const stray = files.filter((f) => /(^|\/)(src|test)\/|\.tsbuildinfo$|^packages\//.test(f));
+    if (stray.length) throw new Error(`tarball has stray files: ${stray.slice(0, 5).join(', ')}`);
+    return `${files.length} files, ${(info.size / 1024).toFixed(0)} kB`;
+  });
+  if (!tarball) throw new Error('no tarball: cannot go on');
+
+  const app = path.join(tmp, 'consumer');
+  await mkdir(app);
+  await writeFile(path.join(app, 'package.json'), JSON.stringify({ name: 'reins-consumer', private: true, type: 'module' }, null, 2) + '\n');
+  await check('npm install <tarball> into an empty project', async () => {
+    const r = run('npm', ['install', tarball, '--no-audit', '--no-fund', '--loglevel=error'], { cwd: app });
+    if (r.status !== 0) throw new Error(out(r));
+  });
+  const installed = path.join(app, 'node_modules', ...PKG.split('/'));
+  if (!existsSync(installed)) throw new Error('the package did not install');
+  const pkgJson = JSON.parse(await readFile(path.join(installed, 'package.json'), 'utf8'));
+
+  // ---- Node: imports, in-memory end to end, real hub ----
+  await copyFile(path.join(root, 'scripts', 'smoke', 'consumer.mjs'), path.join(app, 'consumer.mjs'));
+  const node = run(process.execPath, ['consumer.mjs'], { cwd: app, timeout: 90_000 });
+  const line = (node.stdout ?? '').split('\n').find((l) => l.startsWith('RESULTS '));
+  if (!line) fail('node consumer script', out(node));
+  else for (const r of JSON.parse(line.slice('RESULTS '.length))) (r.ok ? pass(r.name, r.detail) : fail(r.name, r.detail));
+
+  // ---- bins ----
+  for (const [name, rel] of Object.entries(pkgJson.bin)) {
+    await check(`bin ${name} --help exits 0`, async () => {
+      const shim = path.join(app, 'node_modules', '.bin', isWin ? `${name}.cmd` : name);
+      if (!existsSync(shim)) throw new Error(`no shim at ${shim}`);
+      const r = isWin ? spawnSync(`${quote(shim)} --help`, { encoding: 'utf8', shell: true, cwd: app, timeout: 30_000 }) : spawnSync(shim, ['--help'], { encoding: 'utf8', cwd: app, timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 300)}`);
+      if (!/usage/i.test(out(r))) throw new Error(`no usage text: ${out(r).slice(0, 200)}`);
+      // and the file the shim points at is the one the package declares
+      if (!existsSync(path.join(installed, rel))) throw new Error(`bin target ${rel} is missing`);
+    });
+  }
+
+  // ---- types ----
+  const tsc = require.resolve('typescript/lib/tsc.js');
+  const typeRoots = path.join(root, 'node_modules', '@types');
+  await copyFile(path.join(root, 'scripts', 'smoke', 'consumer-types.ts'), path.join(app, 'consumer-types.ts'));
+  for (const mode of ['bundler', 'nodenext']) {
+    await check(`types, moduleResolution ${mode}`, async () => {
+      const config = {
+        compilerOptions: {
+          target: 'ES2022',
+          module: mode === 'bundler' ? 'ESNext' : 'NodeNext',
+          moduleResolution: mode === 'bundler' ? 'Bundler' : 'NodeNext',
+          lib: ['ES2022', 'DOM', 'DOM.Iterable'],
+          strict: true,
+          noEmit: true,
+          skipLibCheck: false,
+          isolatedModules: true,
+          verbatimModuleSyntax: true,
+          typeRoots: [typeRoots],
+          types: ['node'],
+        },
+        files: ['consumer-types.ts'],
+      };
+      await writeFile(path.join(app, `tsconfig.${mode}.json`), JSON.stringify(config, null, 2));
+      const r = run(process.execPath, [tsc, '-p', `tsconfig.${mode}.json`, '--pretty', 'false'], { cwd: app, timeout: 180_000 });
+      const errors = out(r).split('\n').filter((l) => /error TS\d+/.test(l));
+      // skipLibCheck stays off so Reins's own declarations are checked. Errors inside other
+      // packages' declarations (zod, the MCP SDK, @types/node) are not Reins's to fix: count them, do not fail on them.
+      const ours = errors.filter((l) => /@offensiveadhd[\\/]reins|consumer-types\.ts/.test(l));
+      const theirs = errors.length - ours.length;
+      if (ours.length) throw new Error(ours.slice(0, 8).join('\n'));
+      if (r.status !== 0 && errors.length === 0) throw new Error(out(r).slice(0, 500));
+      return theirs ? `skipLibCheck off; ${theirs} errors in third-party declarations ignored` : 'skipLibCheck off, no errors';
+    });
+  }
+
+  // ---- bundles ----
+  const bundleDir = path.join(installed, 'dist', 'bundle');
+  const bundles = (await readdir(bundleDir)).filter((f) => f.endsWith('.js'));
+  await check('dist/bundle has the five bundles and their maps', async () => {
+    const want = ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js'];
+    const missing = want.filter((f) => !bundles.includes(f) || !existsSync(path.join(bundleDir, `${f}.map`)));
+    if (missing.length) throw new Error(`missing ${missing.join(', ')}`);
+  });
+  await check('bundles are self-contained: no node: and no bare import specifier', async () => {
+    for (const file of bundles) {
+      const text = await readFile(path.join(bundleDir, file), 'utf8');
+      // esbuild lists every import record (static, dynamic, require) of an unbundled parse.
+      const result = await build({ stdin: { contents: text, sourcefile: file, loader: 'js' }, bundle: false, write: false, metafile: true, format: 'esm', logLevel: 'silent' });
+      const imports = Object.values(result.metafile.outputs).flatMap((o) => o.imports.map((i) => i.path));
+      if (imports.length) throw new Error(`${file} imports ${imports.slice(0, 5).join(', ')}`);
+      if (/["'`]node:[a-z_/]+["'`]/.test(text)) throw new Error(`${file} mentions a node: specifier`);
+      if (text.includes('@reins/')) throw new Error(`${file} still names @reins/`);
+    }
+    return `${bundles.length} files`;
+  });
+  await check('reins.js exports createDriver, connect, Broker, linkPair', async () => {
+    const mod = await import(pathToUrl(path.join(bundleDir, 'reins.js')));
+    for (const n of ['createDriver', 'connect', 'Broker', 'linkPair']) if (typeof mod[n] !== 'function') throw new Error(`${n} is ${typeof mod[n]}`);
+  });
+  await check('reins-driver.iife.js defines the global Reins', async () => {
+    const text = await readFile(path.join(bundleDir, 'reins-driver.iife.js'), 'utf8');
+    const g = new Function(`${text}\nreturn Reins;`)();
+    if (typeof g?.createDriver !== 'function') throw new Error('Reins.createDriver is missing');
+  });
+} catch (err) {
+  fail('smoke setup', err?.message ?? err);
+} finally {
+  await removeDir(tmp);
+}
+
+function pathToUrl(file) {
+  return new URL(`file:///${file.replace(/\\/g, '/').replace(/^\//, '')}`).href;
+}
+
+console.log(failures === 0 ? '\nAll package checks passed.' : `\n${failures} package check(s) failed.`);
+process.exit(failures === 0 ? 0 : 1);

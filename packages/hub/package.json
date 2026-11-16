@@ -1,6 +1,8 @@
 {
   "name": "@reins/hub",
   "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
   "description": "Reins hub: the loopback broker between agents and browser surfaces. Authentication, grants, policy, rate limits, audit.",
   "type": "module",
   "main": "./dist/index.js",

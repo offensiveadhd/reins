@@ -1,23 +1,82 @@
 {
-  "name": "reins",
+  "name": "@offensiveadhd/reins",
   "private": true,
   "version": "0.1.0",
   "description": "Reins: a realtime protocol that lets AI agents drive web apps in the browser through a local hub, under the app's and the user's control.",
+  "license": "Apache-2.0",
+  "repository": "github:offensiveadhd/reins",
   "type": "module",
+  "main": "./dist/kit/index.js",
+  "types": "./dist/kit/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/kit/index.d.ts",
+      "default": "./dist/kit/index.js"
+    },
+    "./driver": {
+      "types": "./dist/driver/index.d.ts",
+      "default": "./dist/driver/index.js"
+    },
+    "./agent": {
+      "types": "./dist/agent/index.d.ts",
+      "default": "./dist/agent/index.js"
+    },
+    "./broker": {
+      "types": "./dist/hub/broker.d.ts",
+      "default": "./dist/hub/broker.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "default": "./dist/core/index.js"
+    },
+    "./hub": {
+      "types": "./dist/hub/index.d.ts",
+      "default": "./dist/hub/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "default": "./dist/mcp/index.js"
+    },
+    "./bundle/*": "./dist/bundle/*",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "reins-hub": "./dist/hub/cli.js",
+    "reins": "./dist/agent/cli.js",
+    "reins-mcp": "./dist/mcp/cli.js"
+  },
+  "browser": {
+    "./dist/agent/keys.js": "./dist/agent/keys.browser.js"
+  },
+  "files": [
+    "dist",
+    "docs/SPEC.md",
+    "docs/SECURITY.md",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
   "workspaces": [
     "packages/*",
     "examples/*"
   ],
   "scripts": {
-    "build": "tsc -b && node scripts/bundle.mjs",
+    "prepare": "npm run build",
+    "build": "tsc -b && node scripts/bundle.mjs && node scripts/package.mjs",
     "typecheck": "tsc -b",
     "test": "vitest run",
     "test:conformance": "vitest run conformance",
+    "test:package": "node scripts/smoke-package.mjs",
     "hub": "node packages/hub/dist/cli.js",
     "reins": "node packages/agent/dist/cli.js",
     "demo": "node examples/kiosk/serve.mjs",
     "demo:hub": "node packages/hub/dist/cli.js --profile open --surface-key brew-kiosk=.reins/surface-key --audit .reins/audit.jsonl --audit-key-file .reins/audit-key",
     "demo:agent": "node examples/kiosk/agent-demo.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "ws": "^8.18.0",
+    "zod": "^3.25.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

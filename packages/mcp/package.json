@@ -1,6 +1,8 @@
 {
   "name": "@reins/mcp",
   "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
   "description": "Reins MCP adapter: exposes Reins surfaces to any MCP-capable agent harness as a small, token-lean tool set over stdio.",
   "type": "module",
   "main": "./dist/index.js",

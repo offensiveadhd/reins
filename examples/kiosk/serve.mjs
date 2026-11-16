@@ -14,6 +14,9 @@ const extra = new Map([
   ['/reins-driver.js.map', path.join(repoRoot, 'packages', 'driver', 'dist', 'reins-driver.js.map')],
   ['/reins-agent.browser.js', path.join(repoRoot, 'packages', 'agent', 'dist', 'reins-agent.browser.js')],
   ['/reins-agent.browser.js.map', path.join(repoRoot, 'packages', 'agent', 'dist', 'reins-agent.browser.js.map')],
+  // The single-file kit bundle (`npm run build` assembles it): driver, agent, broker, core helpers.
+  ['/bundle/reins.js', path.join(repoRoot, 'dist', 'bundle', 'reins.js')],
+  ['/bundle/reins.js.map', path.join(repoRoot, 'dist', 'bundle', 'reins.js.map')],
 ]);
 
 // The demo's surface key, written by the hub (`--surface-key brew-kiosk=.reins/surface-key`).

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brew Kiosk (in-tab assistant)</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="app-header">
+      <div class="brand">
+        <h1>Brew Kiosk</h1>
+        <p class="tagline">Tap a drink, name your order, and we will call you.</p>
+      </div>
+      <button type="button" class="btn btn-quiet" id="staff-toggle" data-reins-id="staff.toggle" aria-expanded="false" aria-controls="staff-panel">Staff</button>
+      <section class="staff" id="staff-panel" aria-label="Staff" hidden>
+        <h2>Staff</h2>
+        <div class="field">
+          <label for="staff-pin">Staff PIN</label>
+          <input id="staff-pin" type="password" autocomplete="one-time-code" inputmode="numeric" data-reins-id="staff.pin">
+        </div>
+        <div class="field">
+          <label for="staff-order">Order id</label>
+          <input id="staff-order" type="text" autocomplete="off" placeholder="A-101" data-reins-id="staff.order">
+        </div>
+        <button type="button" class="btn" id="staff-refund" data-reins-id="staff.refund">Refund order</button>
+        <p class="staff-result" id="staff-result" role="status"></p>
+      </section>
+    </header>
+
+    <main class="app-main">
+      <section class="menu" aria-label="Menu">
+        <h2 class="visually-hidden">Menu</h2>
+        <div class="menu-grid" id="menu-grid"></div>
+      </section>
+
+      <div class="side">
+        <section class="panel order" data-reins-id="cart" aria-label="Your order">
+          <h2>Your order</h2>
+          <ul class="lines" id="cart-lines"></ul>
+          <p class="empty" id="cart-empty">Your order is empty. Pick a drink to begin.</p>
+          <div class="total-row">
+            <span>Total</span>
+            <strong id="cart-total" data-reins-id="cart.total" role="status">$0.00</strong>
+          </div>
+          <div class="field">
+            <label for="customer-name">Name for the order</label>
+            <input id="customer-name" type="text" maxlength="40" autocomplete="off" data-reins-id="customer.name">
+          </div>
+          <button type="button" class="btn btn-primary" id="place-order" data-reins-id="order.submit" disabled>Place order</button>
+          <p class="confirmation" id="order-confirmation" data-reins-id="order.confirmation" role="status"></p>
+        </section>
+
+        <section class="panel insights" data-reins-id="insights" aria-label="Insights">
+          <h2>Insights</h2>
+          <div id="insights-body"></div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="app-footer">
+      <aside id="reins-hud" data-reins="ignore" aria-label="Assistant">
+        <p class="hud-line"><strong>Reins in this tab</strong></p>
+        <p class="hud-line hud-detail" id="assistant-status" role="status">No hub: the page and an assistant share this tab.</p>
+        <p class="hud-line"><button type="button" class="btn btn-small" id="assistant-run" disabled>Run the assistant</button></p>
+      </aside>
+    </footer>
+  </div>
+  <script type="module" src="./main.js"></script>
+  <script type="module" src="./inpage.js"></script>
+</body>
+</html>
