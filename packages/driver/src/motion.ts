@@ -278,6 +278,17 @@ export class CursorMotion {
     }
   }
 
+  /**
+   * Stop where it is (Pause, Stop): end the glide at the current position and discard
+   * queued stream points, returning their credit, without playing or jumping to them.
+   */
+  halt(): void {
+    this.#endGlide();
+    for (const p of this.#points.splice(0)) p.played?.();
+    this.#segFrom = null;
+    this.#segT = 0;
+  }
+
   stop(): void {
     this.#stopped = true;
     this.finish();

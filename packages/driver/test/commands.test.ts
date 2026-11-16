@@ -64,6 +64,9 @@ describe('act', () => {
     answer = false;
     expect(await code(h.req('act', { a: 'order.submit' }))).toBe('E_CONSENT');
     expect(await code(h.req('act', { a: 'admin.refund' }))).toBe('E_DENIED');
+    // The refusal starts a 2 s cool-off for this agent's prompts.
+    expect(await code(h.req('act', { a: 'cart.add', args: { sku: 'latte' } }, { c: 1 }))).toBe('E_RATE');
+    await sleep(2050);
     expect(await code(h.req('act', { a: 'cart.add', args: { sku: 'latte' } }, { c: 1 }))).toBe('E_CONSENT');
     expect(asked[asked.length - 1]!.args).toEqual({ sku: 'latte' });
   });
@@ -373,6 +376,23 @@ describe('nav.go', () => {
     for (const url of ['https://evil.example/shop', 'javascript:alert(1)', '/admin', '/shopping', '//evil.example/shop', '/shop/%2e%2e/admin', 'data:text/html,x']) {
       expect(await code(h.req('nav.go', { url }))).toBe('E_DENIED');
     }
+  });
+
+  it('navigates to an allowed target after answering; Pause in that window cancels it', async () => {
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+    h = await connectVerified({ policy: { profile: 'open', nav: ['/shop'] } });
+    await h.attach();
+    expect(await code(h.req('nav.go', { url: '/shop/cart' }))).toBe('ok');
+    await sleep(80);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(String(assign.mock.calls[0]![0])).toBe(new URL('/shop/cart', location.href).href);
+    expect(await code(h.req('nav.go', { url: '/shop/x' }))).toBe('ok');
+    h.d.pause();
+    await sleep(80);
+    expect(assign).toHaveBeenCalledTimes(1);
+    h.d.resume();
+    await sleep(80);
+    expect(assign).toHaveBeenCalledTimes(1); // a cancelled navigation does not come back on resume
   });
 
   it('kiosk has no nav scope', async () => {

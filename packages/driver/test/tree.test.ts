@@ -118,18 +118,31 @@ describe('private fields', () => {
       `<label for="pw">Password</label><input id="pw" type="password" value="hunter2">
        <input aria-label="Card" autocomplete="billing cc-number" value="4111111111111111">
        <input aria-label="Code" autocomplete="one-time-code" value="123456">
-       <div data-reins="private"><button>Visa 4242</button><input aria-label="Note" value="secret note"></div>`,
+       <div data-reins="private"><button>Visa 4242</button><input data-reins-label="Note" aria-label="Note 5555" value="secret note">
+         <label><input type="radio" name="card" data-reins-id="c1"> Mastercard 6666, exp 09/27</label>
+         <label for="rc">Send receipt to someone@example.com</label><input id="rc" type="checkbox" data-reins-id="rc">
+         <span id="pl">Balance 7777</span><button aria-labelledby="pl" data-reins-id="pb">x</button></div>
+       <div data-reins="private"><label for="out">IBAN DE89 8888</label></div><input id="out" data-reins-id="out">
+       <div data-reins="ignore"><span id="ign">IGNORED 9999</span></div><button aria-labelledby="ign" data-reins-id="ib">Go</button>`,
     );
     const pw = byName(nodes, 'Password')!;
     expect(pw.st).toContain('private');
     expect(pw.val).toBeUndefined();
     expect(byName(nodes, 'Card')!.val).toBeUndefined();
     expect(byName(nodes, 'Code')!.st).toEqual(['private']);
+    // Inside a private subtree only data-reins-label names a node.
     expect(byName(nodes, 'Note')!.val).toBeUndefined();
     const visa = nodes.find((n) => n.role === 'button')!;
     expect(visa.name).toBeUndefined();
     expect(visa.st).toEqual(['private']);
-    expect(JSON.stringify(nodes)).not.toMatch(/hunter2|4111|123456|secret note|4242/);
+    for (const id of ['c1', 'rc', 'pb']) {
+      const n = nodes.find((x) => x.id === id)!;
+      expect([id, n.name, n.st]).toEqual([id, undefined, ['private']]);
+    }
+    // A private label names nothing, not even a public control; an ignored reference neither.
+    expect(nodes.find((x) => x.id === 'out')!.name).toBeUndefined();
+    expect(nodes.find((x) => x.id === 'ib')!.name).toBe('Go');
+    expect(JSON.stringify(nodes)).not.toMatch(/hunter2|4111|123456|secret note|4242|5555|6666|example\.com|7777|8888|9999/);
   });
 
   it('read leaves private and ignored text out, bounds length, and reads one element', async () => {

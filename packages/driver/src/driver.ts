@@ -60,8 +60,8 @@ import type {
 import { HumanWatch, centerOf, click, pressKey, scrollBy, scrollIntoView, scrollTo, selectOption, typeText } from './input.js';
 import { CommandQueue, CursorMotion, Frames, MAX_GLIDE_MS } from './motion.js';
 import { Overlay } from './overlay.js';
-import type { ConsentView } from './overlay.js';
-import { UiTree, clip, isDisabled, isPrivate, isTextEntry, markPrivate, notePrivate, wasPrivateAttr } from './tree.js';
+import type { ConsentOutcome, ConsentView } from './overlay.js';
+import { UiTree, clip, isDisabled, isEditable, isPrivate, isPrivateSelf, isTextEntry, markPrivate, notePrivate, notePrivateAdded, notePrivateRemoved, wasPrivateAttr } from './tree.js';
 
 // ───────────────────────────── public types ─────────────────────────────
 
@@ -160,6 +160,26 @@ const NAV_POLL_MS = 1000;
 const MAX_PROMPTS = 4;
 /** How long a pointer frame may reuse the last overlay visibility check. */
 const OVERLAY_CHECK_CACHE_MS = 250;
+/**
+ * After a refused or timed-out prompt, no new prompt of the same kind (an agent's action
+ * prompts; attach prompts surface-wide) for 2 s, doubling with each further refusal up to
+ * 60 s; an approval resets it. Three explicit refusals in a row of one agent's action
+ * prompts revoke that agent's grant.
+ */
+const COOL_OFF_BASE_MS = 2000;
+const COOL_OFF_MAX_MS = 60_000;
+const REVOKE_AFTER_DENIALS = 3;
+/** Agents tracked for cool-off at once; the oldest entry goes first. */
+const MAX_COOL_OFF_ENTRIES = 64;
+
+interface CoolOff {
+  /** No new prompt before this time (ms since epoch). */
+  until: number;
+  /** Refusals (explicit or timed out) since the last approval. */
+  level: number;
+  /** Explicit refusals since the last approval. */
+  denials: number;
+}
 
 function hasOwn(o: object, k: string): boolean {
   return Object.prototype.hasOwnProperty.call(o, k);
@@ -206,6 +226,19 @@ function jsonClone<T>(v: T): T {
   if (v === undefined) return v;
   const s = JSON.stringify(v);
   return (s === undefined ? undefined : JSON.parse(s)) as T;
+}
+
+/** Keys whose default action edits a text field (Space types a space). */
+const EDIT_KEYS = new Set(['Backspace', 'Delete', 'Space']);
+
+function isReadOnly(el: Element): boolean {
+  return (el as HTMLInputElement).readOnly === true || el.getAttribute('aria-readonly') === 'true';
+}
+
+/** Some element inside `el` is private (marked, a private field, or remembered as either). */
+function hasPrivateInside(el: Element): boolean {
+  for (const e of Array.from(el.querySelectorAll('*'))) if (isPrivateSelf(e)) return true;
+  return false;
 }
 
 /** A thrown handler error as a safe wire error. */
@@ -280,6 +313,10 @@ class ReinsDriver implements Driver {
   /** Consent prompts pending per agent. */
   #asking = new Map<string, number>();
   #askingTotal = 0;
+  /** Cool-off after refused action prompts, per agent (see COOL_OFF_*). */
+  #coolOff = new Map<string, CoolOff>();
+  /** Cool-off after refused attach prompts, one for the whole surface. */
+  #attachCoolOff: CoolOff = { until: 0, level: 0, denials: 0 };
   /** Whether the current hub connection is verified (see `hubVerified`). */
   #hubVerified = false;
   /** Stop was used on this page: every later attach needs at least `confirm`. */
@@ -300,18 +337,36 @@ class ReinsDriver implements Driver {
   #navTitle = '';
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #onDomChange = () => this.#scheduleRefresh();
-  /** Keep privacy sticky: an element that was private when it changed stays private. */
+  /**
+   * Keep privacy sticky: an element that was private when it changed stays private, and a
+   * text entry that takes the place of a removed private field is private too. Removals are
+   * noted before insertions, so a swap within one record is recognised.
+   */
   #onMutations = (records: MutationRecord[]) => {
+    for (const r of records) {
+      if (r.type !== 'childList') continue;
+      const parent = r.target.nodeType === 1 ? (r.target as Element) : null;
+      for (const n of Array.from(r.removedNodes)) if (n.nodeType === 1) notePrivateRemoved(n as Element, parent);
+    }
     for (const r of records) {
       if (r.type === 'attributes') {
         const t = r.target as Element;
-        if (wasPrivateAttr(t, r.attributeName, r.oldValue)) markPrivate(t);
+        if (wasPrivateAttr(t, r.attributeName, r.oldValue)) markPrivate(t, r.attributeName !== 'data-reins');
       } else if (r.type === 'childList') {
-        for (const n of Array.from(r.addedNodes)) if (n.nodeType === 1) notePrivate(n as Element);
+        const parent = r.target.nodeType === 1 ? (r.target as Element) : null;
+        for (const n of Array.from(r.addedNodes)) if (n.nodeType === 1) notePrivateAdded(n as Element, parent);
       }
     }
     this.#scheduleRefresh();
   };
+
+  /** Handle mutations not yet delivered, so the tree never sees a change before its privacy note. */
+  #flushMutations(): void {
+    const mo = this.#mo;
+    if (!mo || typeof mo.takeRecords !== 'function') return;
+    const recs = mo.takeRecords();
+    if (recs.length) this.#onMutations(recs);
+  }
   #onNav = () => this.#checkNav();
   #onVisibility = () => {
     if (!this.#frames.live) this.#motion?.finish();
@@ -697,6 +752,7 @@ class ReinsDriver implements Driver {
   /** Rebuild the tree; tell subscribers when the revision moved. */
   #refresh(): number {
     if (!this.#sessions.size) return this.#tree.rev;
+    this.#flushMutations();
     const rev = this.#tree.snapshot(false).rev;
     this.#uiChanged();
     return rev;
@@ -786,6 +842,8 @@ class ReinsDriver implements Driver {
   pause(): void {
     if (this.#paused) return;
     this.#paused = true;
+    // The cursor stops where it is; queued stream points are dropped, not played.
+    this.#motion?.halt();
     this.#send('user', { kind: 'pause' });
     this.#refreshIndicator();
   }
@@ -803,16 +861,32 @@ class ReinsDriver implements Driver {
     this.#stopGen++;
     // Refuse every pending prompt too, including attach requests not yet granted.
     this.#overlay?.cancel();
-    for (const s of [...this.#sessions.values()]) {
-      this.#send('grant', { kind: 'revoked' }, s.ag);
-      this.#drop(s.ag, 'user');
-    }
+    this.#motion?.halt();
+    for (const s of [...this.#sessions.values()]) this.#revoke(s.ag);
+  }
+
+  /** What Stop does for one agent: refuse its prompts, revoke its grant, drop its session. */
+  #revoke(ag: string): void {
+    this.#stopped = true;
+    this.#overlay?.cancel(ag);
+    if (!this.#sessions.has(ag)) return;
+    this.#send('grant', { kind: 'revoked' }, ag);
+    this.#drop(ag, 'user');
+  }
+
+  /** A consent prompt is showing or queued: only read-only methods are served meanwhile. */
+  get #busy(): boolean {
+    return this.#askingTotal > 0;
   }
 
   /** Throws unless `s` is still the live session for its agent and control is not paused. */
   #live(s: Session): void {
     if (this.#sessions.get(s.ag) !== s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
     if (this.#paused) throw new ReinsError('E_PAUSED', 'the user paused agent control');
+  }
+
+  #requireIdle(): void {
+    if (this.#busy) throw new ReinsError('E_BUSY', 'waiting for the person to answer a consent prompt');
   }
 
   /**
@@ -835,11 +909,13 @@ class ReinsDriver implements Driver {
 
   /**
    * The last check before a command acts, run synchronously right before it does, after
-   * every wait (glide, consent prompt, yield): still attached, not paused, the indicator
-   * usable, and for synthetic input, no recent human input.
+   * every wait (glide, consent prompt, yield): still attached, not paused, no consent prompt
+   * up (unless this is the action the person just approved), the indicator usable, and for
+   * synthetic input, no recent human input.
    */
-  #ready(s: Session, input = false): void {
+  #ready(s: Session, input = false, approved = false): void {
     this.#live(s);
+    if (!approved) this.#requireIdle();
     this.#requireOverlay();
     if (input && !this.#human.idle) throw new ReinsError('E_PAUSED', 'the user is using the page');
   }
@@ -847,19 +923,47 @@ class ReinsDriver implements Driver {
   /**
    * The single privacy gate of every input-synthesising command: a private target (or a
    * label that forwards activation to a private control) is E_DENIED unless
-   * `policy.privateInput`.
+   * `policy.privateInput`. So is a target whose activation changes a private control it
+   * does not point at: a radio whose group has a private member (checking it unchecks the
+   * other), and a reset control whose form holds a private field.
    */
   #guardPrivate(el: Element): void {
     if (this.#policy.privateInput) return;
     if (isPrivate(el)) throw new ReinsError('E_DENIED', 'private field');
     let control: Element | null = null;
+    let button: Element | null = null;
     try {
       const label = el.closest('label') as HTMLLabelElement | null;
       control = label ? label.control : null;
+      button = el.closest('button');
     } catch {
       control = null;
     }
     if (control && isPrivate(control)) throw new ReinsError('E_DENIED', 'private field');
+    for (const c of [el, control, button]) if (c && this.#changesPrivate(c)) throw new ReinsError('E_DENIED', 'would change a private field');
+  }
+
+  /** Where Tab emulation may move focus: exposed elements, and private ones only under `privateInput`. */
+  #tabStop = (e: Element): boolean => this.#tree.exposedNow(e) && (this.#policy.privateInput || !isPrivate(e));
+
+  /** Activating `el` would change a private control elsewhere (radio group, form reset). */
+  #changesPrivate(el: Element): boolean {
+    const tag = el.localName;
+    const type = tag === 'input' || tag === 'button' ? ((el as HTMLInputElement).type || '').toLowerCase() : '';
+    if (tag === 'input' && type === 'radio') {
+      const r = el as HTMLInputElement;
+      if (!r.name) return false;
+      // Compare names and form owners directly; no selector is built from page strings.
+      for (const o of Array.from(el.ownerDocument.getElementsByName(r.name))) {
+        if (o !== el && o.localName === 'input' && (o as HTMLInputElement).type === 'radio' && (o as HTMLInputElement).form === r.form && isPrivate(o)) return true;
+      }
+      return false;
+    }
+    if (type === 'reset') {
+      const form = (el as HTMLInputElement | HTMLButtonElement).form;
+      if (form) for (const f of Array.from(form.elements)) if (isPrivate(f)) return true;
+    }
+    return false;
   }
 
   #ctx(s: Session): CommandContext {
@@ -868,38 +972,80 @@ class ReinsDriver implements Driver {
 
   // ───────── consent ─────────
 
-  /** Ask, with at most one pending prompt per agent and MAX_PROMPTS in total (else E_BUSY). */
+  /**
+   * Ask, with at most one pending prompt per agent and MAX_PROMPTS in total (else E_BUSY),
+   * and not during a cool-off (else E_RATE). Records the answer for the cool-off; the third
+   * explicit refusal in a row of one agent's action prompts revokes its grant.
+   */
   async #consent(req: ConsentRequest, owner: string): Promise<boolean> {
+    const now = Date.now();
+    const cool = req.kind === 'attach' ? this.#attachCoolOff : this.#coolOff.get(owner);
+    if (cool && now < cool.until) throw new ReinsError('E_RATE', `the person refused a recent request; ask again in ${Math.ceil((cool.until - now) / 1000)} s`);
     if ((this.#asking.get(owner) ?? 0) > 0) throw new ReinsError('E_BUSY', 'a consent prompt for this agent is already pending');
     if (this.#askingTotal >= MAX_PROMPTS) throw new ReinsError('E_BUSY', 'too many consent prompts pending');
     this.#asking.set(owner, (this.#asking.get(owner) ?? 0) + 1);
     this.#askingTotal++;
+    let outcome: ConsentOutcome;
     try {
-      return await this.#ask(req, owner);
+      outcome = await this.#ask(req, owner);
     } finally {
       const n = (this.#asking.get(owner) ?? 1) - 1;
       if (n > 0) this.#asking.set(owner, n);
       else this.#asking.delete(owner);
       this.#askingTotal--;
     }
+    if (this.#recordAnswer(req.kind, owner, outcome)) throw new ReinsError('E_CONSENT', 'the user declined three times in a row; access revoked');
+    return outcome === 'allow';
   }
 
-  async #ask(req: ConsentRequest, owner: string): Promise<boolean> {
+  /** Update the cool-off for an answer; true when it revoked the agent's grant. */
+  #recordAnswer(kind: ConsentRequest['kind'], owner: string, outcome: ConsentOutcome): boolean {
+    if (outcome === 'cancel') return false;
+    let cool: CoolOff | undefined;
+    if (kind === 'attach') cool = this.#attachCoolOff;
+    else {
+      cool = this.#coolOff.get(owner);
+      if (!cool) {
+        if (outcome === 'allow') return false;
+        cool = { until: 0, level: 0, denials: 0 };
+        if (this.#coolOff.size >= MAX_COOL_OFF_ENTRIES) this.#coolOff.delete(this.#coolOff.keys().next().value!);
+        this.#coolOff.set(owner, cool);
+      }
+    }
+    if (outcome === 'allow') {
+      cool.until = 0;
+      cool.level = 0;
+      cool.denials = 0;
+      return false;
+    }
+    cool.level++;
+    cool.until = Date.now() + Math.min(COOL_OFF_MAX_MS, COOL_OFF_BASE_MS * 2 ** Math.min(cool.level - 1, 10));
+    if (outcome === 'deny') cool.denials++;
+    if (kind === 'action' && cool.denials >= REVOKE_AFTER_DENIALS && this.#sessions.has(owner)) {
+      cool.denials = 0;
+      this.#revoke(owner);
+      return true;
+    }
+    return false;
+  }
+
+  async #ask(req: ConsentRequest, owner: string): Promise<ConsentOutcome> {
     const timeoutMs = this.#policy.consent.timeoutMs;
     const custom = this.#o.consent;
     if (custom) {
-      const run = async (): Promise<boolean> => {
+      const run = async (): Promise<ConsentOutcome> => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
             Promise.resolve()
               .then(() => custom(jsonClone(req)))
-              .then((v) => v === true),
-            new Promise<boolean>((r) => (timer = setTimeout(() => r(false), timeoutMs))),
+              .then((v): ConsentOutcome => (v === true ? 'allow' : 'deny')),
+            new Promise<ConsentOutcome>((r) => (timer = setTimeout(() => r('timeout'), timeoutMs))),
           ]);
         } catch (e) {
+          // A failing handler is no answer from the person: it counts like a timeout.
           console.error('[reins] consent handler failed:', e);
-          return false;
+          return 'timeout';
         } finally {
           if (timer) clearTimeout(timer);
         }
@@ -912,7 +1058,7 @@ class ReinsDriver implements Driver {
       return p;
     }
     const overlay = this.#overlay;
-    if (!overlay) return false;
+    if (!overlay) return 'cancel';
     const view: ConsentView = { kind: req.kind, agentName: req.agent.name, appName: this.#o.app.name };
     if (req.scopes) view.scopes = req.scopes;
     if (req.action) view.action = { name: req.action.name, description: req.action.description, risk: req.action.risk };
@@ -926,6 +1072,7 @@ class ReinsDriver implements Driver {
 
   async #request(m: string, p: Record<string, unknown>, f: ReqFrame): Promise<unknown> {
     if (!isObj(p)) bad('params must be an object');
+    this.#flushMutations();
     if (m === 'attach') return this.#attach(p, f);
     if (m === 'detach') {
       if (typeof f.ag === 'string') {
@@ -939,11 +1086,14 @@ class ReinsDriver implements Driver {
     const scope = methodScope(m);
     const handler = scope !== undefined && hasOwn(this.#handlers, m) ? this.#handlers[m] : undefined;
     if (!handler || scope === undefined) throw new ReinsError('E_UNKNOWN_METHOD', 'unknown method');
-    // The surface checks for itself, in this order: grant, scope, pause, params.
+    // The surface checks for itself, in this order: grant, scope, pause, prompt up, params.
     const s = typeof f.ag === 'string' ? this.#sessions.get(f.ag) : undefined;
     if (!s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
     if (!s.scopes.includes(scope)) throw new ReinsError('E_SCOPE', `grant lacks scope ${scope}`);
     if (this.#paused && !READ_ONLY_METHODS.includes(m)) throw new ReinsError('E_PAUSED', 'the user paused agent control');
+    // While the person is looking at a consent prompt nothing may change the page under it,
+    // from any agent: what they approve is what runs.
+    if (!READ_ONLY_METHODS.includes(m)) this.#requireIdle();
     if (!READ_ONLY_METHODS.includes(m)) this.#requireOverlay();
     const info: Record<string, unknown> = { agent: { ...s.agent }, m };
     if (m === 'act' && typeof p.a === 'string') info.a = p.a.slice(0, 64);
@@ -1045,14 +1195,16 @@ class ReinsDriver implements Driver {
         const check = (el: Element) => {
           if (!isTextEntry(el)) bad('target does not take text');
           this.#guardPrivate(el);
-          if ((el as HTMLInputElement).readOnly === true || el.getAttribute('aria-readonly') === 'true') throw new ReinsError('E_NO_TARGET', 'target is read-only');
+          if (isReadOnly(el)) throw new ReinsError('E_NO_TARGET', 'target is read-only');
+          // Replacing an editable's content would also wipe the private elements inside it.
+          if (clear && !this.#policy.privateInput && isEditable(el) && hasPrivateInside(el)) throw new ReinsError('E_DENIED', 'target contains private content');
         };
         check(this.#target(h));
         const el = await this.#approach(h, s);
         this.#ready(s, true);
         check(el);
         typeText(el, text, clear);
-        if (enter) pressKey(el, 'Enter', this.#root!, (e) => this.#tree.exposedNow(e));
+        if (enter) pressKey(el, 'Enter', this.#root!, this.#tabStop);
       });
     },
     'ui.select': (s, p) => {
@@ -1106,7 +1258,9 @@ class ReinsDriver implements Driver {
         }
         // Every key, not only editing keys: arrows change a select, Enter submits, Space toggles.
         this.#guardPrivate(el);
-        pressKey(el, key as UiKey, this.#root!, (e) => this.#tree.exposedNow(e));
+        // Editing keys get the same read-only and disabled checks as ui.type.
+        if (EDIT_KEYS.has(key) && (isReadOnly(el) || isDisabled(el))) throw new ReinsError('E_NO_TARGET', 'target is read-only');
+        pressKey(el, key as UiKey, this.#root!, this.#tabStop);
       });
     },
     'cursor.move': (s, p) => this.#cursorMove(s, p),
@@ -1163,9 +1317,10 @@ class ReinsDriver implements Driver {
         const href = this.#win.location.href;
         if (!navAllowed(this.#policy, url, href)) throw new ReinsError('E_DENIED', 'navigation not allowed');
         const target = new URL(url, href).href;
-        // Answer first, then navigate, unless Stop, Pause or a hidden indicator came in between.
+        // Answer first, then navigate, unless Stop, Pause, a consent prompt or a hidden
+        // indicator came in between.
         this.#later(() => {
-          if (this.#sessions.get(s.ag) !== s || this.#paused || !this.#overlayUsable()) return;
+          if (this.#sessions.get(s.ag) !== s || this.#paused || this.#busy || !this.#overlayUsable()) return;
           this.#win.location.assign(target);
         }, 30);
         return {};
@@ -1250,6 +1405,7 @@ class ReinsDriver implements Driver {
     let d = decideAction(this.#policy, entry.def);
     if (f.c === 1) d = stricter(d, 'confirm');
     if (d === 'deny') throw new ReinsError('E_DENIED', 'action denied by policy');
+    let approved = false;
     if (d === 'confirm') {
       const remembered = this.#policy.consent.remember === 'session' && f.c !== 1 && s.approved.has(a);
       if (!remembered) {
@@ -1257,15 +1413,21 @@ class ReinsDriver implements Driver {
         const ok = await this.#consent(req, s.ag);
         if (this.#sessions.get(s.ag) !== s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
         if (!ok) throw new ReinsError('E_CONSENT', 'the user declined');
-        if (this.#policy.consent.remember === 'session') s.approved.add(a);
+        approved = true;
       }
     }
     return this.#queue.push(async () => {
-      this.#ready(s);
+      // The action the person just approved may run while another agent's prompt is up;
+      // anything else waits until no prompt is showing.
+      this.#ready(s, false, approved);
       let r: unknown;
       try {
-        r = await entry.run(args === undefined ? {} : args, this.#ctx(s));
+        const pending = entry.run(args === undefined ? {} : args, this.#ctx(s));
+        // Remember an approval only once the handler has actually been invoked.
+        if (approved && this.#policy.consent.remember === 'session') s.approved.add(a);
+        r = await pending;
       } catch (e) {
+        if (approved && this.#policy.consent.remember === 'session') s.approved.add(a);
         throw fromHandler(e, 'action');
       }
       const result = resultJson(r);
@@ -1410,7 +1572,7 @@ class ReinsDriver implements Driver {
       }
     };
     const s = this.#sessions.get(st.ag);
-    if (!s || this.#paused || !s.scopes.includes('cursor') || !this.#motion || !this.#policy.coordinates || !this.#overlayUsable(true)) {
+    if (!s || this.#paused || this.#busy || !s.scopes.includes('cursor') || !this.#motion || !this.#policy.coordinates || !this.#overlayUsable(true)) {
       for (let i = 0; i < n; i++) credit();
       return;
     }

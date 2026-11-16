@@ -5,7 +5,8 @@
  *
  * Built for a strict CSP (`style-src 'self'`): styles come from a constructable
  * stylesheet, and positions are set through the CSSOM (`style.setProperty`), never
- * through a `style` attribute. Every dynamic string is inserted with `textContent`.
+ * through a `style` attribute. Every dynamic string is inserted with `textContent`, and
+ * every string an agent or the hub wrote is passed through `visible` first.
  * Controls act on trusted input only, so neither an agent nor synthetic events can
  * press them.
  */
@@ -65,7 +66,7 @@ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 8px r
 .cursor.flip-y .chip{top:auto;bottom:10px}
 .ripple{position:fixed;left:0;top:0;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid var(--reins-cursor,#5b5bf6);opacity:0;animation:r-ripple .55s ease-out}
 @keyframes r-ripple{0%{transform:scale(.3);opacity:.9}100%{transform:scale(1.5);opacity:0}}
-.pill{position:fixed;right:16px;bottom:16px;display:flex;align-items:center;gap:10px;max-width:min(480px,calc(100vw - 32px));padding:5px 5px 5px 13px;border-radius:999px;
+.pill{position:fixed;z-index:3;right:16px;bottom:16px;display:flex;align-items:center;gap:10px;max-width:min(480px,calc(100vw - 32px));padding:5px 5px 5px 13px;border-radius:999px;
 background:var(--r-glass);-webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5);border:1px solid var(--r-line);box-shadow:var(--r-shadow);pointer-events:auto;animation:r-rise .28s cubic-bezier(.2,.8,.2,1)}
 .pill .dot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--r-ok);box-shadow:0 0 0 0 rgba(22,163,74,.55);animation:r-pulse 2s infinite}
 .pill.paused .dot{background:var(--r-warn);animation:none}
@@ -77,9 +78,12 @@ background:var(--r-glass);-webkit-backdrop-filter:blur(14px) saturate(1.5);backd
 .pill .ctrls:empty{display:none}
 @keyframes r-pulse{0%{box-shadow:0 0 0 0 rgba(22,163,74,.5)}70%{box-shadow:0 0 0 7px rgba(22,163,74,0)}100%{box-shadow:0 0 0 0 rgba(22,163,74,0)}}
 @keyframes r-rise{from{transform:translateY(12px);opacity:0}to{transform:none;opacity:1}}
-.backdrop{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(8,8,18,.48);pointer-events:auto;animation:r-fade .16s ease-out}
-.card{width:min(440px,100%);max-height:calc(100vh - 32px);overflow:auto;padding:22px 22px 18px;border-radius:18px;background:var(--r-card);color:var(--r-fg);
+.backdrop{position:fixed;z-index:2;inset:0;display:flex;align-items:center;justify-content:center;padding:16px 16px 72px;background:rgba(8,8,18,.48);pointer-events:auto;animation:r-fade .16s ease-out}
+.card{display:flex;flex-direction:column;width:min(440px,100%);max-height:calc(100vh - 88px);overflow:hidden;padding:22px 22px 18px;border-radius:18px;background:var(--r-card);color:var(--r-fg);
 border:1px solid var(--r-line);box-shadow:0 30px 80px rgba(0,0,0,.35);animation:r-pop .2s cubic-bezier(.2,.8,.2,1)}
+.card .body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
+.card .body:focus-visible{outline:2px solid var(--r-accent);outline-offset:2px}
+.card .more{margin:8px 0 0;color:var(--r-warn);font-size:12px;font-weight:600}
 .card .head{display:flex;gap:12px;align-items:flex-start;margin-bottom:14px}
 .card .badge{flex:none;display:flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:12px;background:var(--r-accent);color:#fff}
 .card .badge svg{width:20px;height:20px}
@@ -146,13 +150,22 @@ export interface OverlayHooks {
   stop(): void;
 }
 
+/**
+ * How a prompt ended: Allow, an explicit refusal (Deny or Escape), the timeout, or
+ * cancelled by the driver (agent detached, Stop, disconnect) without the person answering.
+ */
+export type ConsentOutcome = 'allow' | 'deny' | 'timeout' | 'cancel';
+
+/** How long a withdrawn prompt shows "Request withdrawn" before any next card. */
+export const WITHDRAWN_MS = 1500;
+
 interface Prompt {
   view: ConsentView;
   /** The complete argument listing, rendered once when the prompt was queued. */
   argsText: string | undefined;
   timeoutMs: number;
   owner: string | undefined;
-  resolve(ok: boolean): void;
+  resolve(outcome: ConsentOutcome): void;
 }
 
 interface Highlight {
@@ -174,45 +187,54 @@ function textOn(color: string): string {
   return L > 0.42 ? '#111118' : '#ffffff';
 }
 
+/** At most `max` code points (never splitting a surrogate pair), with an ellipsis when shortened. */
 function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  const cps = Array.from(s);
+  return cps.length > max ? `${cps.slice(0, max - 1).join('')}…` : s;
 }
 
-/** Limits of what a consent card shows in full (SPEC 12, consent). */
+/**
+ * Code points that do not show as themselves: every control, format, surrogate, private-use
+ * and unassigned code point (\p{C}), every separator but the plain space (\p{Z}: no-break and
+ * other look-alike spaces, line and paragraph separators), every default-ignorable code point
+ * (zero-width and joiner characters, bidi controls, variation selectors, tag characters,
+ * fillers) and U+2800, the blank braille pattern. An allowlist by exclusion: anything in
+ * these classes is escaped, whatever new code points Unicode adds to them.
+ */
+const UNSEEN = new RegExp('[\\p{C}\\p{Z}\\p{Default_Ignorable_Code_Point}\\u2800]', 'gu');
+
+/**
+ * `s` with every code point that would not show as itself written as a visible `\u{XXXX}`
+ * escape, so what the person reads cannot differ from what the string holds. Used for every
+ * string an agent or the hub wrote that the overlay displays.
+ */
+export function visible(s: string): string {
+  return s.replace(UNSEEN, (c) => (c === ' ' ? c : `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`));
+}
+
+/** `visible`, keeping line breaks as line breaks (for multi-line text such as toasts). */
+function visibleLines(s: string): string {
+  return s.split('\n').map(visible).join('\n');
+}
+
+/** Limits of what a consent card shows (SPEC 12, consent). */
 export const ARGS_MAX_ENTRIES = 40;
 export const ARGS_MAX_DEPTH = 4;
-export const ARGS_MAX_CHARS = 6000;
-/** A longer string value (or key) is shortened on the card, with a marker saying how much is hidden. */
-export const ARGS_VALUE_CHARS = 200;
-const ARGS_KEY_CHARS = 80;
+/** Budget for the complete rendered listing, in code points, escapes and indentation included. */
+export const ARGS_MAX_CODE_POINTS = 2000;
 
-/**
- * Characters that are invisible or reorder text when rendered (soft hyphen, zero-width and
- * joiner characters, bidi controls, line/paragraph separators, variation selectors, BOM,
- * fillers). On the card they are shown as `\uXXXX` escapes, so what is displayed cannot
- * look different from what the handler receives.
- */
-const INVISIBLE = new RegExp('[\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb]', 'g');
-
-function showString(s: string, max: number): string {
-  const cps = Array.from(s);
-  const cut = cps.length > max;
-  const shown = cut ? cps.slice(0, max).join('') : s;
-  // JSON quoting escapes quotes, backslashes, control characters and lone surrogates.
-  let out = JSON.stringify(shown).replace(INVISIBLE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  if (cut) {
-    const more = cps.length - max;
-    out += ` … (+${more} more character${more === 1 ? '' : 's'})`;
-  }
-  return out;
+function showString(s: string): string {
+  // JSON quoting escapes quotes, backslashes, C0 controls and lone surrogates; `visible`
+  // escapes everything else that would not show.
+  return visible(JSON.stringify(s));
 }
 
 /**
- * Arguments as indented JSON-like text for a consent card, never markup. Every key and
- * every array entry is listed; only long strings are shortened, each with a visible marker.
- * Returns null when the complete listing would not fit on a card in full (more than 40
- * entries in total, nesting deeper than 4, or more than 6000 characters): the caller must
- * then refuse rather than ask, because the person would approve something they cannot see.
+ * Arguments as indented JSON-like text for a consent card, never markup. Every key, every
+ * array entry and every string is shown in full; nothing is shortened. Returns null when the
+ * complete listing does not fit on a card (more than 40 entries in total, nesting deeper
+ * than 4, or more than 2000 code points): the caller must then refuse rather than ask,
+ * because the person would approve something they cannot see.
  */
 export function renderArgs(args: unknown): string | null {
   let entries = 0;
@@ -220,7 +242,7 @@ export function renderArgs(args: unknown): string | null {
   const render = (v: unknown, depth: number): string => {
     if (tooBig) return '';
     if (v === null) return 'null';
-    if (typeof v === 'string') return showString(v, ARGS_VALUE_CHARS);
+    if (typeof v === 'string') return showString(v);
     if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'null';
     if (typeof v === 'boolean') return String(v);
     if (typeof v !== 'object') {
@@ -239,7 +261,7 @@ export function renderArgs(args: unknown): string | null {
     const lines: string[] = [];
     for (const k of keys) {
       const item = (v as Record<string | number, unknown>)[k];
-      lines.push(`${pad}${arr ? '' : `${showString(String(k), ARGS_KEY_CHARS)}: `}${render(item, depth + 1)}`);
+      lines.push(`${pad}${arr ? '' : `${showString(String(k))}: `}${render(item, depth + 1)}`);
       if (tooBig) return '';
     }
     return `${arr ? '[' : '{'}\n${lines.join(',\n')}\n${'  '.repeat(depth)}${arr ? ']' : '}'}`;
@@ -250,7 +272,9 @@ export function renderArgs(args: unknown): string | null {
   } catch {
     return null;
   }
-  if (tooBig || s.length > ARGS_MAX_CHARS) return null;
+  if (tooBig) return null;
+  let cps = 0;
+  for (const _ of s) if (++cps > ARGS_MAX_CODE_POINTS) return null;
   return s;
 }
 
@@ -300,7 +324,9 @@ export class Overlay implements CursorView {
   #hls: HTMLElement;
   #highlights: Highlight[] = [];
   #prompts: Prompt[] = [];
-  #current: { prompt: Prompt; close(ok: boolean): void } | null = null;
+  #current: { prompt: Prompt; close(outcome: ConsentOutcome, withdrawn?: boolean): void } | null = null;
+  /** A withdrawn prompt's "Request withdrawn" card, holding back the next card for a moment. */
+  #hold: { backdrop: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null;
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #onScroll = () => this.#placeHighlights();
   #destroyed = false;
@@ -577,7 +603,7 @@ export class Overlay implements CursorView {
     return this.#cursor.classList.contains('on');
   }
   cursorLabel(label: string): void {
-    this.#chip.textContent = label;
+    this.#chip.textContent = visible(label);
   }
   /** `color` must already match COLOR_PATTERN; anything else is ignored. */
   cursorColor(color: string): void {
@@ -599,7 +625,7 @@ export class Overlay implements CursorView {
     this.#paused = s.paused;
     this.#pill.hidden = !s.show;
     this.#pill.classList.toggle('paused', s.paused);
-    const names = s.names.map((n) => truncate(n, 40));
+    const names = s.names.map((n) => visible(truncate(n, 40)));
     this.#pillWho.textContent = names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} +${names.length - 2}`;
     this.#pillState.hidden = !s.paused;
     this.#pillFlag.hidden = !s.unverified;
@@ -623,17 +649,17 @@ export class Overlay implements CursorView {
    * timeout. Rejects with E_TOO_LARGE, without asking, when the action's arguments cannot
    * be shown on the card in full.
    */
-  ask(view: ConsentView, timeoutMs: number, owner?: string): Promise<boolean> {
-    if (this.#destroyed) return Promise.resolve(false);
+  ask(view: ConsentView, timeoutMs: number, owner?: string): Promise<ConsentOutcome> {
+    if (this.#destroyed) return Promise.resolve('cancel');
     let argsText: string | undefined;
     if (view.kind === 'action' && view.args !== undefined && !(typeof view.args === 'object' && view.args !== null && !Array.isArray(view.args) && Object.keys(view.args).length === 0)) {
       const t = renderArgs(view.args);
       if (t === null) return Promise.reject(new ReinsError('E_TOO_LARGE', 'the arguments are too large to show for confirmation'));
       argsText = t;
     }
-    return new Promise<boolean>((resolve) => {
+    return new Promise<ConsentOutcome>((resolve) => {
       this.#prompts.push({ view, argsText, timeoutMs, owner, resolve });
-      if (!this.#current) this.#next();
+      if (!this.#current && !this.#hold) this.#next();
       else this.#updateQueueNote();
     });
   }
@@ -646,15 +672,27 @@ export class Overlay implements CursorView {
     return n;
   }
 
-  /** Refuse queued and showing prompts, for one owner or all. */
+  /**
+   * Refuse queued and showing prompts, for one owner or all. A showing prompt withdrawn for
+   * one owner turns into a "Request withdrawn" card for WITHDRAWN_MS before any next card, so
+   * a different request cannot take its place under the person's pointer. Cancelling all
+   * (Stop, disconnect) closes everything at once.
+   */
   cancel(owner?: string): void {
     const keep: Prompt[] = [];
     for (const p of this.#prompts) {
-      if (owner === undefined || p.owner === owner) p.resolve(false);
+      if (owner === undefined || p.owner === owner) p.resolve('cancel');
       else keep.push(p);
     }
     this.#prompts = keep;
-    if (this.#current && (owner === undefined || this.#current.prompt.owner === owner)) this.#current.close(false);
+    if (this.#current && (owner === undefined || this.#current.prompt.owner === owner)) this.#current.close('cancel', owner !== undefined);
+    if (owner === undefined && this.#hold) {
+      clearTimeout(this.#hold.timer);
+      this.#timers.delete(this.#hold.timer);
+      this.#hold.backdrop.remove();
+      this.#hold = null;
+    }
+    this.#updateQueueNote();
   }
 
   #queueNote: HTMLElement | null = null;
@@ -687,15 +725,20 @@ export class Overlay implements CursorView {
     icon.append(ip);
     badge.append(icon);
     const titles = this.#el('div');
-    const agent = truncate(v.agentName || 'An AI agent', 60);
+    // The agent's name and reason come from the agent (through the hub): shown escaped.
+    const agent = visible(truncate(v.agentName || 'An AI agent', 60));
     const h2 = this.#el('h2', undefined, v.kind === 'attach' ? `${agent} wants to control this page` : `${agent} wants to run an action`);
     h2.id = 'reins-consent-title';
     const sub = this.#el('p', 'sub', `${truncate(v.appName, 60)} · AI agent request`);
     titles.append(h2, sub);
     head.append(badge, titles);
     card.append(head);
+    // Everything between the head and the buttons scrolls when the card is taller than the
+    // viewport; Allow then waits until the person has scrolled to the end.
+    const body = this.#el('div', 'body');
+    card.append(body);
     if (v.unverifiedHub) {
-      card.append(
+      body.append(
         this.#el(
           'p',
           'warn',
@@ -705,55 +748,76 @@ export class Overlay implements CursorView {
     }
 
     if (v.kind === 'attach') {
-      card.append(this.#el('p', 'lead', 'It asks to:'));
+      body.append(this.#el('p', 'lead', 'It asks to:'));
       const ul = this.#el('ul');
       for (const s of v.scopes ?? []) {
         const li = this.#el('li');
         li.append(this.#el('span', 'k', s), this.#el('span', undefined, SCOPE_MEANING[s] ?? s));
         ul.append(li);
       }
-      card.append(ul);
+      body.append(ul);
     } else if (v.action) {
       const name = this.#el('p', 'action', truncate(v.action.name, 80));
       if (v.action.risk !== 'safe') name.append(this.#el('span', `risk ${v.action.risk}`, v.action.risk));
-      card.append(name);
-      if (v.action.description) card.append(this.#el('p', 'desc', truncate(v.action.description, 300)));
-      // The complete listing: every key, long strings shortened with a visible marker.
-      if (prompt.argsText !== undefined) card.append(this.#el('pre', undefined, prompt.argsText));
+      body.append(name);
+      if (v.action.description) body.append(this.#el('p', 'desc', truncate(v.action.description, 300)));
+      // The complete listing: every key and every value in full, invisible characters escaped.
+      if (prompt.argsText !== undefined) body.append(this.#el('pre', undefined, prompt.argsText));
     }
-    if (v.reason) card.append(this.#el('p', 'reason', `“${truncate(v.reason, 240)}”`));
+    if (v.reason) body.append(this.#el('p', 'reason', `“${visible(truncate(v.reason, 240))}”`));
 
+    const more = this.#el('p', 'more', 'Scroll to the end to review everything before allowing.');
+    more.hidden = true;
     const foot = this.#el('div', 'foot');
     const timer = this.#el('span', 'timer');
     this.#queueNote = this.#el('span', 'queue');
     let finished = false;
-    const deny = this.#button('Deny', '', () => close(false));
+    const deny = this.#button('Deny', '', () => close('deny'));
     // Allow ignores activation (pointer or keyboard) until it is armed, so a click or key
-    // press already under way when the card appears cannot approve it.
+    // press already under way when the card appears cannot approve it, and, while the body
+    // overflows, until the person has scrolled it to the end. Without layout (scrollHeight
+    // 0) nothing overflows and only the arming delay applies.
     let armedAt = 0;
     let armTimer: ReturnType<typeof setTimeout> | undefined;
+    let seenEnd = false;
+    const overflows = () => body.scrollHeight - body.clientHeight > 2;
+    const unread = () => overflows() && !seenEnd;
+    const refresh = () => {
+      const wait = Date.now() < armedAt || unread();
+      allow.classList.toggle('wait', wait);
+      if (wait) allow.setAttribute('aria-disabled', 'true');
+      else allow.removeAttribute('aria-disabled');
+      more.hidden = !unread();
+      if (overflows()) body.tabIndex = 0;
+    };
     const allow = this.#button('Allow', 'primary', () => {
-      if (Date.now() < armedAt) return;
-      close(true);
+      if (Date.now() < armedAt || unread()) return;
+      close('allow');
     });
+    body.addEventListener(
+      'scroll',
+      () => {
+        if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) seenEnd = true;
+        refresh();
+      },
+      { passive: true },
+    );
     const arm = () => {
       armedAt = Date.now() + ALLOW_ARM_MS;
-      allow.classList.add('wait');
-      allow.setAttribute('aria-disabled', 'true');
       if (armTimer) {
         clearTimeout(armTimer);
         this.#timers.delete(armTimer);
       }
       armTimer = this.#later(() => {
         armTimer = undefined;
-        allow.classList.remove('wait');
-        allow.removeAttribute('aria-disabled');
+        refresh();
       }, ALLOW_ARM_MS);
+      refresh();
     };
     arm();
     this.#armAllow = arm;
     foot.append(timer, this.#queueNote, deny, allow);
-    card.append(foot);
+    card.append(more, foot);
     this.#updateQueueNote();
 
     const deadline = Date.now() + prompt.timeoutMs;
@@ -763,14 +827,14 @@ export class Overlay implements CursorView {
     };
     tick();
     const interval = setInterval(tick, 1000);
-    const timeout = this.#later(() => close(false), prompt.timeoutMs);
+    const timeout = this.#later(() => close('timeout'), prompt.timeoutMs);
 
     const onKey = (e: KeyboardEvent) => {
       if (!e.isTrusted) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        close(false);
+        close('deny');
       }
     };
     // Keys inside the card stay inside; Escape anywhere denies while the prompt is up.
@@ -778,8 +842,10 @@ export class Overlay implements CursorView {
     card.addEventListener('keydown', onKey);
     doc.addEventListener('keydown', onKey, true);
     backdrop.addEventListener('click', (e) => e.stopPropagation());
+    const win = doc.defaultView;
+    win?.addEventListener('resize', refresh, { passive: true });
 
-    const close = (ok: boolean) => {
+    const close = (outcome: ConsentOutcome, withdrawn = false) => {
       if (finished) return;
       finished = true;
       clearInterval(interval);
@@ -791,19 +857,23 @@ export class Overlay implements CursorView {
       }
       this.#armAllow = null;
       doc.removeEventListener('keydown', onKey, true);
-      backdrop.remove();
+      win?.removeEventListener('resize', refresh);
       this.#current = null;
       this.#queueNote = null;
-      prompt.resolve(ok);
+      if (withdrawn && !this.#destroyed) this.#withdrawn(backdrop, card);
+      else backdrop.remove();
+      prompt.resolve(outcome);
       try {
         if (previous && previous.isConnected && typeof previous.focus === 'function') previous.focus({ preventScroll: true });
       } catch {
         // ignore
       }
-      if (this.#prompts.length) this.#next();
+      if (this.#prompts.length && !this.#hold) this.#next();
     };
     this.#current = { prompt, close };
-    this.#root.append(backdrop);
+    // Below the indicator (also by z-index), so Pause and Stop stay visible and usable.
+    this.#root.insertBefore(backdrop, this.#pill);
+    refresh();
     try {
       deny.focus({ preventScroll: true });
     } catch {
@@ -811,12 +881,40 @@ export class Overlay implements CursorView {
     }
   }
 
+  /**
+   * Replace a withdrawn prompt's card with a "Request withdrawn" notice that has no Allow
+   * button, and hold any next card back for WITHDRAWN_MS: a click or key press aimed at the
+   * old card cannot approve a different request that appears in its place.
+   */
+  #withdrawn(backdrop: HTMLElement, card: HTMLElement): void {
+    if (this.#hold) {
+      clearTimeout(this.#hold.timer);
+      this.#timers.delete(this.#hold.timer);
+      this.#hold.backdrop.remove();
+    }
+    card.className = 'card withdrawn';
+    card.removeAttribute('aria-labelledby');
+    card.setAttribute('aria-label', 'Request withdrawn');
+    const head = this.#el('div', 'head');
+    const titles = this.#el('div');
+    titles.append(this.#el('h2', undefined, 'Request withdrawn'), this.#el('p', 'sub', 'The agent withdrew this request. Nothing was approved.'));
+    head.append(titles);
+    card.replaceChildren(head);
+    const timer = this.#later(() => {
+      if (this.#hold?.timer !== timer) return;
+      this.#hold = null;
+      backdrop.remove();
+      if (this.#prompts.length && !this.#current) this.#next();
+    }, WITHDRAWN_MS);
+    this.#hold = { backdrop, timer };
+  }
+
   // ───────── toasts and highlights ─────────
 
   /** A toast always carries a caption naming the agent, so it cannot pass as the app's or the browser's. */
   toast(text: string, kind: ToastKind, ms: number, from: string): void {
     const t = this.#el('div', `toast ${kind}`);
-    t.append(this.#el('span', 'from', `From AI agent ${truncate(from || 'unnamed', 40)}`), this.#el('span', 'msg', text));
+    t.append(this.#el('span', 'from', `From AI agent ${visible(truncate(from || 'unnamed', 40))}`), this.#el('span', 'msg', visibleLines(text)));
     this.#toasts.append(t);
     while (this.#toasts.childElementCount > 4) this.#toasts.firstElementChild?.remove();
     this.#later(() => {
@@ -829,7 +927,7 @@ export class Overlay implements CursorView {
     const existing = this.#highlights.find((h) => h.target === target);
     if (existing) this.#dropHighlight(existing);
     const box = this.#el('div', 'hl');
-    box.append(this.#el('span', 'tag', label));
+    box.append(this.#el('span', 'tag', visible(label)));
     this.#hls.append(box);
     const h: Highlight = { target, box, timer: this.#later(() => this.#dropHighlight(h, true), ms) };
     this.#highlights.push(h);

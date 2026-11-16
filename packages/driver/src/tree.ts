@@ -52,10 +52,13 @@ export function clip(s: string, max: number): string {
  * drops `autocomplete` or `data-reins="private"`, does not expose it afterwards.
  */
 const privateSeen = new WeakSet<Element>();
+/** Elements classified private as a field (password type, private autocomplete), not by a marker. */
+const fieldSeen = new WeakSet<Element>();
 
-/** Remember `el` as private for the rest of its lifetime. */
-export function markPrivate(el: Element): void {
+/** Remember `el` as private for the rest of its lifetime (`field`: as a private field). */
+export function markPrivate(el: Element, field = false): void {
   privateSeen.add(el);
+  if (field) fieldSeen.add(el);
 }
 
 function privateFieldNow(el: Element): boolean {
@@ -65,14 +68,101 @@ function privateFieldNow(el: Element): boolean {
   return false;
 }
 
+/**
+ * Private text-entry fields that left the document, so that a "show password" toggle that
+ * swaps the node for a fresh `type=text` one does not expose the value: a text entry seen
+ * later with the same non-empty `id`, `name` or `data-reins-id`, or one inserted under the
+ * same parent within SWAP_MS, is private for its lifetime. Bounded to the last MAX_GONE.
+ */
+interface Gone {
+  id: string;
+  name: string;
+  rid: string;
+  parent: Element | null;
+  at: number;
+}
+const gone: Gone[] = [];
+const MAX_GONE = 32;
+const SWAP_MS = 1000;
+const TEXT_ENTRY_SELECTOR = 'input,textarea,[contenteditable]';
+
+function matchesGone(el: Element): boolean {
+  const id = el.getAttribute('id') || '';
+  const name = el.getAttribute('name') || '';
+  const rid = el.getAttribute('data-reins-id') || '';
+  return gone.some((g) => (g.id !== '' && g.id === id) || (g.name !== '' && g.name === name) || (g.rid !== '' && g.rid === rid));
+}
+
+function withTextEntries(node: Element): Element[] {
+  const out: Element[] = [node];
+  try {
+    out.push(...Array.from(node.querySelectorAll(TEXT_ENTRY_SELECTOR)));
+  } catch {
+    // ignore
+  }
+  return out.filter((e) => isTextEntry(e));
+}
+
+/** `node` was removed from `parent`: remember the private text entries it took along. */
+export function notePrivateRemoved(node: Element, parent: Element | null): void {
+  if (node.nodeType !== 1) return;
+  const parentPrivate = parent !== null && isPrivate(parent);
+  for (const e of withTextEntries(node)) {
+    if (!(parentPrivate || privateSeen.has(e) || isPrivate(e))) continue;
+    gone.push({
+      id: e.getAttribute('id') || '',
+      name: e.getAttribute('name') || '',
+      rid: e.getAttribute('data-reins-id') || '',
+      parent: e === node ? parent : e.parentElement,
+      at: Date.now(),
+    });
+    if (gone.length > MAX_GONE) gone.shift();
+  }
+}
+
+/** `node` was inserted under `parent`: classify it, including as a swapped-in private field. */
+export function notePrivateAdded(node: Element, parent: Element | null): void {
+  if (node.nodeType !== 1) return;
+  if (gone.length) {
+    const now = Date.now();
+    const swapped = parent !== null && gone.some((g) => g.parent === parent && now - g.at <= SWAP_MS);
+    for (const e of withTextEntries(node)) if (swapped || matchesGone(e)) markSwapped(e);
+  }
+  notePrivate(node);
+}
+
 /** A private field: now (password type, private autocomplete token) or at any time before. */
 export function isPrivateField(el: Element): boolean {
   if (privateSeen.has(el)) return true;
   if (privateFieldNow(el)) {
     privateSeen.add(el);
+    fieldSeen.add(el);
+    return true;
+  }
+  if (gone.length && isTextEntry(el) && matchesGone(el)) {
+    markSwapped(el);
     return true;
   }
   return false;
+}
+
+/**
+ * Private only as a field (a password or private-autocomplete input outside any private
+ * subtree): such a node may still be named by its own attributes and its (non-private)
+ * labels. Any other private node is named by `data-reins-label` alone.
+ */
+function privateAsFieldOnly(el: Element): boolean {
+  if (!fieldSeen.has(el) && !privateFieldNow(el)) return false;
+  if (el.getAttribute('data-reins') === 'private') return false;
+  // An ancestor marked now, or remembered as private (not as a field), is a private subtree.
+  for (let e = el.parentElement; e; e = e.parentElement) {
+    if (e.getAttribute('data-reins') === 'private' || (privateSeen.has(e) && !fieldSeen.has(e))) return false;
+  }
+  return true;
+}
+
+function markSwapped(el: Element): void {
+  markPrivate(el, true);
 }
 
 /** `el` itself is private: a private field, or marked `data-reins="private"` now or before. */
@@ -396,6 +486,25 @@ export class UiTree {
 
   // ───────── nodes ─────────
 
+  /**
+   * May the text of `ref`, an element another node points at (a label, an `aria-labelledby`
+   * reference), name that node? Only when it is inside the root, connected, and neither it
+   * nor an ancestor is private, ignored, hidden, inert or the overlay.
+   */
+  #nameSource(ref: Element): boolean {
+    const root = this.#o.root();
+    if (!root || !ref.isConnected) return false;
+    if (ref !== root && !root.contains(ref)) return false;
+    if (isPrivate(ref)) return false;
+    let first = true;
+    for (let e: Element | null = ref; e; e = e.parentElement) {
+      const s = this.#skip(e);
+      if (s === 'subtree' || (s === 'self' && first)) return false;
+      first = false;
+    }
+    return true;
+  }
+
   #labelledBy(el: Element): string {
     const ids = (el.getAttribute('aria-labelledby') || '').trim();
     if (!ids) return '';
@@ -403,7 +512,7 @@ export class UiTree {
     const parts: string[] = [];
     for (const id of ids.split(/\s+/).slice(0, 8)) {
       const ref = doc.getElementById(id);
-      if (ref && !this.#o.isOverlay(ref) && !isPrivate(ref)) parts.push(this.text(ref, MAX_NAME_CHARS, true));
+      if (ref && this.#nameSource(ref)) parts.push(this.text(ref, MAX_NAME_CHARS, true));
     }
     return collapse(parts.join(' '));
   }
@@ -420,11 +529,17 @@ export class UiTree {
       const id = el.getAttribute('id');
       if (id) for (const l of Array.from(el.ownerDocument.getElementsByTagName('label'))) if ((l as HTMLLabelElement).htmlFor === id && l !== wrap) labels.push(l);
     }
-    return collapse(labels.filter((l) => !this.#o.isOverlay(l)).map((l) => this.text(l, MAX_NAME_CHARS, true)).join(' '));
+    return collapse(labels.filter((l) => this.#nameSource(l)).map((l) => this.text(l, MAX_NAME_CHARS, true)).join(' '));
   }
 
-  name(el: Element, role: string, priv: boolean): string {
+  /**
+   * Accessible name. `priv` is false for a public node, 'field' for a node private only as
+   * a field (named by its attributes and public labels, never by its content), and
+   * 'subtree' for any other private node, which only `data-reins-label` names.
+   */
+  name(el: Element, role: string, priv: false | 'field' | 'subtree'): string {
     const attr = (a: string) => collapse(el.getAttribute(a) || '');
+    if (priv === 'subtree') return clip(attr('data-reins-label'), MAX_NAME_CHARS);
     let s = attr('data-reins-label') || attr('aria-label') || this.#labelledBy(el) || this.#labelText(el) || attr('placeholder');
     if (!s && !priv) s = attr('alt');
     if (!s) s = attr('title');
@@ -482,7 +597,7 @@ export class UiTree {
     const n: UiNode = { h: this.#handle(el), role };
     const id = el.getAttribute('data-reins-id');
     if (id) n.id = clip(id, MAX_ID_CHARS);
-    const name = this.name(el, role, priv);
+    const name = this.name(el, role, !priv ? false : privateAsFieldOnly(el) ? 'field' : 'subtree');
     if (name) n.name = name;
     if (!priv) {
       const v = this.value(el, role);
