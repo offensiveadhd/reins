@@ -131,6 +131,14 @@ async function run(p: Parsed, client: ReinsClient): Promise<string | undefined> 
   }
 }
 
+/**
+ * Text from a page or a hub goes to a terminal here. Control characters other than newline and
+ * tab are shown escaped, so it cannot carry terminal escape sequences.
+ */
+function printable(s: string): string {
+  return s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
 async function main(): Promise<number> {
   let client: ReinsClient | undefined;
   try {
@@ -165,11 +173,11 @@ async function main(): Promise<number> {
     const key = p.tokenFile !== undefined ? await readTokenFile(p.tokenFile) : undefined;
     client = await connect({ ...(p.url !== undefined && { url: p.url }), ...(key !== undefined && { key }), ...(p.name !== undefined && { name: p.name }) });
     const out = await run(p, client);
-    if (out !== undefined) process.stdout.write(out + '\n');
+    if (out !== undefined) process.stdout.write(printable(out) + '\n');
     return 0;
   } catch (e) {
     const err = e instanceof ReinsError ? e : new ReinsError('E_INTERNAL', 'internal error');
-    process.stderr.write(`error ${err.code}: ${err.message}\n`);
+    process.stderr.write(`error ${err.code}: ${printable(err.message).replace(/\n/g, ' ')}\n`);
     return 1;
   } finally {
     client?.close();

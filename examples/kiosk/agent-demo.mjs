@@ -17,15 +17,18 @@ const pace = Number(arg('pace', 900));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const step = (n, text) => console.log(`\n[${n}] ${text}`);
 
+/** Text from the page ends up in this terminal: show control characters escaped, never raw. */
+const printable = (s) => String(s).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+
 /** Run one command; print a refusal instead of stopping the demo. */
 async function attempt(label, fn) {
   try {
     const result = await fn();
-    console.log(`    ok   ${label}${result === undefined ? '' : ` -> ${JSON.stringify(result)}`}`);
+    console.log(`    ok   ${label}${result === undefined ? '' : ` -> ${printable(JSON.stringify(result))}`}`);
     return result;
   } catch (err) {
     if (!(err instanceof ReinsError)) throw err;
-    console.log(`    held ${label} -> ${err.code}: ${err.message}`);
+    console.log(`    held ${label} -> ${err.code}: ${printable(err.message).replace(/\n/g, ' ')}`);
     return undefined;
   }
 }
@@ -52,11 +55,11 @@ console.log(`    granted: ${kiosk.grant.scopes.join(' ')}`);
 
 step(2, 'the prompt card: everything a model needs to know to drive this app');
 const card = kiosk.card();
-console.log(card.replace(/^/gm, '    '));
+console.log(printable(card).replace(/^/gm, "    "));
 
 step(3, 'what is on screen, as the compact tree');
 const tree = await kiosk.observeText();
-console.log(tree.replace(/^/gm, '    '));
+console.log(printable(tree).replace(/^/gm, "    "));
 console.log(`    (${tree.length} characters for the whole screen; the card was ${card.length})`);
 
 step(4, 'say hello and show the cursor');
@@ -91,7 +94,7 @@ await sleep(pace);
 
 step(8, 'what changed on screen since step 3, as a delta');
 const delta = await kiosk.observeText();
-console.log(delta.replace(/^/gm, '    '));
+console.log(printable(delta).replace(/^/gm, "    "));
 console.log(`    (${delta.length} characters, against ${tree.length} for the full tree)`);
 
 step(9, 'put a chart on screen from a file: the data never passes through the model');

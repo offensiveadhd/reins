@@ -122,6 +122,17 @@ async function resolveKey(options: ConnectOptions): Promise<string> {
   throw new ReinsError('E_AUTH', 'no key: pass options.key' + (isNode() ? ', or set REINS_TOKEN, REINS_TOKEN_FILE, or create .reins/token' : ''));
 }
 
+const HANDSHAKE_ERRORS = new WeakSet<object>();
+
+/**
+ * Whether `connect` threw this error during the handshake. Until the handshake succeeds the
+ * other end is unauthenticated, so the message may be text that whatever answered on the hub's
+ * port chose: show it as data. Errors raised before dialling (no key, bad URL) are the SDK's own.
+ */
+export function isHandshakeError(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && HANDSHAKE_ERRORS.has(e);
+}
+
 /** Connect to a hub, authenticate as an agent and return a client. */
 export async function connect(options: ConnectOptions = {}): Promise<ReinsClient> {
   const key = await resolveKey(options);
@@ -135,6 +146,7 @@ export async function connect(options: ConnectOptions = {}): Promise<ReinsClient
     );
   } catch (e) {
     link.close();
+    if (typeof e === 'object' && e !== null) HANDSHAKE_ERRORS.add(e);
     throw e;
   }
   // Every request and event after this travels on the sealed link.

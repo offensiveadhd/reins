@@ -12,6 +12,7 @@
     "build": "tsc -b && node scripts/bundle.mjs",
     "typecheck": "tsc -b",
     "test": "vitest run",
+    "test:conformance": "vitest run conformance",
     "hub": "node packages/hub/dist/cli.js",
     "reins": "node packages/agent/dist/cli.js",
     "demo": "node examples/kiosk/serve.mjs",

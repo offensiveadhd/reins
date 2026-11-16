@@ -76,7 +76,18 @@ function resolvePublic(pathname) {
   return file;
 }
 
+// Answer only requests addressed to this server by a loopback name. A web page that makes
+// its own host name resolve to 127.0.0.1 (DNS rebinding) then cannot read the demo through
+// the browser, the surface key least of all.
+function hostAllowed(req) {
+  const host = String(req.headers.host ?? '').toLowerCase();
+  const bound = server.address();
+  const p = bound && typeof bound === 'object' ? bound.port : port;
+  return host === `127.0.0.1:${p}` || host === `localhost:${p}` || host === `[::1]:${p}`;
+}
+
 const server = http.createServer(async (req, res) => {
+  if (!hostAllowed(req)) return send(res, 403, 'Forbidden');
   const head = req.method === 'HEAD';
   if (req.method !== 'GET' && !head) {
     res.setHeader('Allow', 'GET, HEAD');
