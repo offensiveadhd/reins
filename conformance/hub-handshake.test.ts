@@ -321,6 +321,19 @@ describe('SPEC 5: agents and surfaces', () => {
     expect(hs.answer.t).toBe('bye');
     expect((await c.closed).code).toBeGreaterThan(0);
   });
+
+  it('HS-26 a surface claiming an app id the hub holds a key for must prove it, even without requireKey; SurfaceInfo.verified tells them apart', async () => {
+    t = await startTestHub({ surfaces: { origins: [ORIGIN], keys: { 'brew-kiosk': SURFACE_KEY } } });
+    const forger = await t.open({ origin: ORIGIN });
+    expect((await handshake(forger, { role: 'surface', surface: surfaceHello() })).answer).toMatchObject({ t: 'bye', code: 'E_AUTH' });
+    const other = await t.surface({ surface: { manifest: testManifest({ app: { id: 'other-app', name: 'Other' } }), url: `${ORIGIN}/`, title: 'Other' } });
+    const real = await t.surface({ key: SURFACE_KEY, kid: 'brew-kiosk' });
+    expect(real.sealed).toBe(true);
+    const a = await t.agent();
+    const { surfaces } = await a.ok('surfaces.list');
+    const bySession = Object.fromEntries(surfaces.map((s: any) => [s.s, s.verified]));
+    expect(bySession).toEqual({ [other.session]: false, [real.session]: true });
+  });
 });
 
 describe('SPEC 16: versioning', () => {

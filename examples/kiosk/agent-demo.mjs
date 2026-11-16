@@ -7,7 +7,7 @@
 // script shows the guarded profile (consent prompts) and the kiosk profile (hard limits).
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { connect, ReinsError } from '@reins/agent';
+import { connect, printable, ReinsError } from '@reins/agent';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -17,8 +17,7 @@ const pace = Number(arg('pace', 900));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const step = (n, text) => console.log(`\n[${n}] ${text}`);
 
-/** Text from the page ends up in this terminal: show control characters escaped, never raw. */
-const printable = (s) => String(s).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+// Text from the page ends up in this terminal: `printable` shows control characters escaped.
 
 /** Run one command; print a refusal instead of stopping the demo. */
 async function attempt(label, fn) {
@@ -44,14 +43,14 @@ if (!target) {
   process.exit(1);
 }
 
-step(1, `attach to ${target.app.name} (${target.origin}, profile ${target.profile})`);
+step(1, `attach to ${printable(target.app.name)} (${printable(target.origin)}, profile ${printable(target.profile)})`);
 console.log('    asking for: observe act ui cursor show. Approve on the page if it asks.');
 const kiosk = await client.attach(target.s, {
   scopes: ['observe', 'act', 'ui', 'cursor', 'show'],
   reason: 'Help you order a coffee',
 });
 const can = (scope) => kiosk.grant.scopes.includes(scope);
-console.log(`    granted: ${kiosk.grant.scopes.join(' ')}`);
+console.log(`    granted: ${printable(kiosk.grant.scopes.join(' '))}`);
 
 step(2, 'the prompt card: everything a model needs to know to drive this app');
 const card = kiosk.card();
@@ -148,7 +147,7 @@ if (can('ui')) {
   await attempt('ui.click #staff.toggle', () => kiosk.click('#staff.toggle'));
   const staff = await kiosk.observeText();
   const pinLine = staff.split('\n').find((line) => line.includes('staff.pin'));
-  console.log(`    the tree shows the PIN field as: ${pinLine?.trim() ?? '(not exposed)'}`);
+  console.log(`    the tree shows the PIN field as: ${printable(pinLine?.trim() ?? '(not exposed)')}`);
   await attempt('ui.type #staff.pin', () => kiosk.type('#staff.pin', '2468'));
   await attempt('ui.click #staff.toggle', () => kiosk.click('#staff.toggle'));
 } else {

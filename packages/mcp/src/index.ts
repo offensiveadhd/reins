@@ -36,10 +36,13 @@ interface Out {
 const one = (s: string): string => s.replace(/[\s\u0085]+/g, ' ').trim();
 /** Everything a reader may take for a line break. */
 const LINE_BREAK = new RegExp(`\\r\\n|[\\n\\r\\v\\f\\x85${String.fromCharCode(0x2028, 0x2029)}]`);
-/** One line, cut to `max` characters: for text a surface supplied. */
+/** One line, cut to `max` code points: for text a surface supplied. */
 const clip = (s: string, max: number): string => {
   const t = one(s);
-  return t.length > max ? `${t.slice(0, max)}…` : t;
+  if (t.length <= max) return t;
+  // By code points, so a cut never splits a surrogate pair.
+  const points = Array.from(t);
+  return points.length > max ? `${points.slice(0, max).join('')}…` : t;
 };
 
 /** Marks what follows as supplied by a surface (rule 14): the model must read it as data. */

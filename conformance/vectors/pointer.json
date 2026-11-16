@@ -2,16 +2,17 @@
   "reins": "0.1",
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "Binary pointer frames",
-  "spec": "SPEC.md section 11 (\"layout in protocol.ts\") and section 15 (encodePointer clamps)",
+  "spec": "SPEC.md section 11, \"Pointer stream\" (layout table and encoding of fractions)",
   "layout": [
     "offset 0  u8   kind  0x01 (BIN_POINTER)",
     "offset 1  u8   flags 0x01 PTR_FLAG_DROPPABLE, 0x02 PTR_FLAG_END",
     "offset 2  u16  ch",
     "offset 4  u32  seq of the first point",
     "offset 8  u16  n, number of points",
-    "offset 10 n x { u16 x, u16 y, u16 dt }, all little-endian; x and y are viewport fractions scaled to 0..65535"
+    "offset 10 n x { u16 x, u16 y, u16 dt }, all little-endian",
+    "a fraction f is sent as round(f x 65535) after clamping to 0..1 (non-finite as 0), halves up; read back as u / 65535; dt is rounded and clamped to 0..65535"
   ],
-  "note": "SPEC.md does not contain the layout; section 11 points to the comment in packages/core/src/protocol.ts, copied above. Coordinates here are exact multiples of 1/65535, so any rounding rule gives the same bytes. The spec does not say how a fraction that is not such a multiple is rounded: `rounding` records what the reference implementation does (round to nearest, half up) and is informative only.",
+  "note": "The layout and the rounding rule are in SPEC 11. `cases` use exact multiples of 1/65535; `rounding` checks fractions between two steps; `clamp` checks out-of-range values; `invalid` frames are not pointer frames.",
   "cases": [
     {
       "name": "one point, no flags",
@@ -125,17 +126,43 @@
   ],
   "rounding": [
     {
+      "name": "halves round up",
       "point": {
         "x": 0.5,
         "y": 0.25,
-        "dt": 0
+        "dt": 16.5
       },
       "expect": {
         "xu": 32768,
         "yu": 16384,
+        "dt": 17
+      }
+    },
+    {
+      "name": "0.1 and 0.9 land on halves and round up; dt rounds to nearest",
+      "point": {
+        "x": 0.1,
+        "y": 0.9,
+        "dt": 16.4
+      },
+      "expect": {
+        "xu": 6554,
+        "yu": 58982,
+        "dt": 16
+      }
+    },
+    {
+      "name": "between steps",
+      "point": {
+        "x": 0.123,
+        "y": 0.876,
         "dt": 0
       },
-      "note": "reference implementation: Math.round(x * 65535); not stated in the spec"
+      "expect": {
+        "xu": 8061,
+        "yu": 57409,
+        "dt": 0
+      }
     }
   ],
   "invalid": [

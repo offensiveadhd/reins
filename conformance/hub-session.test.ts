@@ -3,6 +3,8 @@
 // Black-box against a hub on port 0; agents and surfaces are raw sockets.
 import { afterEach, describe, expect, it } from 'vitest';
 import { connect } from '@reins/agent';
+import { Broker } from '@reins/hub/broker';
+import type { BrokerConfig } from '@reins/hub/broker';
 import { NO_ANSWER, PTR_FLAG_END, WireError, b64url, handshake, hmac, pointerFrame, sha256 } from './lib/wire.js';
 import type { Frame, RawConn } from './lib/wire.js';
 import { AGENT_KEY, ORIGIN, defaultSurfaceHandler, startTestHub, testManifest, until } from './lib/hub.js';
@@ -189,6 +191,40 @@ describe('SPEC 6: requests, responses, events, heartbeat', () => {
     expect(surface.isOpen).toBe(true);
     expect(agent.frames.some((f) => f.topic === 'future.topic')).toBe(false);
   });
+
+  it('RQ-11 events reach only grants with the scope their topic needs; grant and surface events from a surface are not relayed', async () => {
+    t = await startTestHub();
+    const surface = await t.surface();
+    const actOnly = await t.agent();
+    await actOnly.ok('surface.attach', { s: surface.session, scopes: ['act'] });
+    const observer = await t.agent();
+    await observer.ok('surface.attach', { s: surface.session, scopes: ['observe'] });
+    surface.send({ t: 'evt', topic: 'ui', d: { rev: 2 } });
+    surface.send({ t: 'evt', topic: 'state', d: { name: 'cart', patch: { n: 1 } } });
+    surface.send({ t: 'evt', topic: 'user', d: { kind: 'override' } });
+    surface.send({ t: 'evt', topic: 'grant', d: { kind: 'expired' } });
+    surface.send({ t: 'evt', topic: 'surface', d: { kind: 'added', surface: { forged: true } } });
+    surface.send({ t: 'evt', topic: 'nav', d: { url: `${ORIGIN}/cart`, title: 'Cart' } });
+    await until(() => observer.frames.some((f) => f.topic === 'nav'), 'nav event');
+    await until(() => actOnly.frames.some((f) => f.topic === 'user'), 'user event');
+    await actOnly.ok('hub.info');
+    const topics = (c: RawConn) => c.frames.filter((f) => f.t === 'evt' && f.s === surface.session && ['ui', 'state', 'user', 'nav'].includes(f.topic)).map((f) => f.topic);
+    expect(topics(observer)).toEqual(['ui', 'state', 'user', 'nav']);
+    expect(topics(actOnly)).toEqual(['user']);
+    for (const c of [observer, actOnly]) {
+      expect(c.frames.some((f) => f.topic === 'grant'), 'grant').toBe(false);
+      expect(c.frames.some((f) => f.topic === 'surface' && f.d?.surface?.forged), 'forged surface event').toBe(false);
+    }
+  });
+
+  it('RQ-12 params nested too deeply to canonicalise are refused with E_BAD_ARGS and not forwarded; an unknown method is still E_UNKNOWN_METHOD', async () => {
+    const { agent, surface, s } = await attached();
+    let deep: unknown = 'x';
+    for (let i = 0; i < 150; i++) deep = { d: deep };
+    expect(await agent.code('act', { s, a: 'cart.add', args: { sku: deep } })).toBe('E_BAD_ARGS');
+    expect(await agent.code('teleport.now', { s, deep })).toBe('E_UNKNOWN_METHOD');
+    expect(surface.requests.some((f) => f.m === 'act')).toBe(false);
+  });
 });
 
 describe('SPEC 8: grants and scopes', () => {
@@ -334,6 +370,52 @@ describe('SPEC 8: grants and scopes', () => {
     await outsider.ok('hub.info');
     expect(outsider.frames.some((f) => f.topic === 'surface' && f.d.kind === 'changed')).toBe(false);
   });
+
+  it('GR-17 one attach in flight per credential and surface across its sessions; a disconnect withdraws a pending attach with detach {why:"agent"}', async () => {
+    let release: (() => void) | undefined;
+    t = await startTestHub();
+    const s = await t.surface({ handler: (f) => (f.m === 'attach' ? new Promise((r) => (release = () => r({ scopes: f.p.scopes, ttlMs: 60_000 }))) : defaultSurfaceHandler(f)) });
+    const first = await t.agent();
+    const twin = await t.agent();
+    void first.request('surface.attach', { s: s.session, scopes: ['observe'] }).catch(() => {});
+    await until(() => release !== undefined, 'attach forwarded');
+    expect(await twin.code('surface.attach', { s: s.session, scopes: ['observe'] })).toBe('E_BUSY');
+    first.close();
+    await until(() => s.requests.some((f) => f.m === 'detach' && f.ag === first.session && f.p.why === 'agent'), 'detach {why:"agent"}');
+    release!();
+  });
+
+  it('GR-18 a surface the credential may not attach to answers exactly like a missing one: E_NO_SURFACE on every method that takes s', async () => {
+    t = await startTestHub({ agents: [{ kid: 'default', key: AGENT_KEY, surfaces: ['http://elsewhere.test'] }] });
+    const s = await t.surface();
+    const a = await t.agent();
+    expect((await a.ok('surfaces.list')).surfaces).toEqual([]);
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['surface.attach', { scopes: ['observe'] }],
+      ['surface.detach', {}],
+      ['stream.open', { kind: 'pointer' }],
+      ['observe', {}],
+      ['act', { a: 'cart.add', args: { sku: 'x' } }],
+    ];
+    for (const [m, p] of calls) {
+      const hidden = await a.request(m, { ...p, s: s.session });
+      const missing = await a.request(m, { ...p, s: 's999' });
+      expect(hidden.e, m).toEqual(missing.e);
+      expect(hidden.e.code, m).toBe('E_NO_SURFACE');
+    }
+    expect(s.requests).toHaveLength(0);
+  });
+
+  it("GR-19 hub.info counts only the surfaces an agent may attach to and only its own credential's sessions", async () => {
+    const key2 = AGENT_KEY.split('').reverse().join('');
+    t = await startTestHub({ agents: [{ kid: 'default', key: AGENT_KEY, surfaces: ['http://elsewhere.test'] }, { kid: 'other', key: key2 }] });
+    await t.surface();
+    const limited = await t.agent();
+    const o1 = await t.agent({ key: key2, kid: 'other' });
+    await t.agent({ key: key2, kid: 'other' });
+    expect(await limited.ok('hub.info')).toMatchObject({ surfaces: 0, agents: 1 });
+    expect(await o1.ok('hub.info')).toMatchObject({ surfaces: 1, agents: 2 });
+  });
 });
 
 describe('SPEC 11: pointer stream', () => {
@@ -418,6 +500,37 @@ describe('SPEC 11: pointer stream', () => {
     } finally {
       client.close();
     }
+  });
+
+  it('ST-9 a sender (the agent SDK) that gives up on a stream for lack of credit still sends stream.close', async () => {
+    // The SDK waits for credit no longer than the request timeout the hub announced.
+    t = await startTestHub({ limits: { reqTimeoutMs: 500 } });
+    const surface = await t.surface({ handler: (f) => (f.m === 'stream.open' ? { credit: 1 } : defaultSurfaceHandler(f)) });
+    const client = await connect({ url: t.url, key: AGENT_KEY, kid: 'default', name: 'sdk' });
+    try {
+      const handle = await client.attach(surface.session, { scopes: ['cursor'] });
+      const stream = await handle.pointer();
+      for (let i = 0; i < 3; i++) stream.push(i / 10, i / 10, 16);
+      await expect(stream.end()).rejects.toMatchObject({ code: 'E_TIMEOUT' });
+      // Without it the hub would keep counting the stream against the session.
+      await until(() => surface.requests.some((f) => f.m === 'stream.close'), 'stream.close at the surface');
+    } finally {
+      client.close();
+    }
+  });
+
+  it('ST-8 the pointer rate is one budget for all streams of a credential on a surface, across its sessions', async () => {
+    const { t: hub, agent, surface, s } = await attached({ policy: { profile: 'open', pointerRate: 10 } });
+    const twin = await hub.agent();
+    await twin.ok('surface.attach', { s, scopes: ['cursor'] });
+    const a = await agent.ok('stream.open', { s, kind: 'pointer' });
+    const b = await twin.ok('stream.open', { s, kind: 'pointer' });
+    agent.sendBinary(pointerFrame(a.ch, 0, 0, 6));
+    await until(() => surface.binaries.length === 1, 'first stream frame');
+    twin.sendBinary(pointerFrame(b.ch, 0, 0, 6));
+    await until(() => surface.requests.some((f) => f.m === 'stream.close' && f.p.ch === b.ch), 'second stream closed');
+    expect(surface.binaries).toHaveLength(1);
+    expect(await twin.code('stream.close', { ch: b.ch })).toBe('E_RATE');
   });
 
   it('CAP-3 an agent may hold 8 open streams; the next is E_BUSY', async () => {
@@ -528,6 +641,65 @@ describe('SPEC 13: rate limits, capacity, audit, shutdown', () => {
     const sup = t.audit.records.find((r) => r.outcome === 'suppressed')!;
     expect(refused.length).toBeLessThanOrEqual(20);
     expect(refused.length + (sup.count ?? 0)).toBe(30);
+  });
+
+  it('RL-3 hub.info and surfaces.list share one bucket per credential: 10 a second, burst 20', async () => {
+    t = await startTestHub();
+    const a = await t.agent();
+    const twin = await t.agent();
+    const started = performance.now();
+    const answers = await Promise.all(Array.from({ length: 30 }, (_, i) => (i % 2 ? a : twin).code(i % 3 ? 'hub.info' : 'surfaces.list')));
+    const elapsed = (performance.now() - started) / 1000;
+    expect(answers).toContain('E_RATE');
+    expect(answers.filter((x) => x === 'ok').length).toBeLessThanOrEqual(20 + Math.ceil(elapsed * 10) + 1);
+  });
+
+  it('CAP-4 admissions are rate limited: surfaces per origin, agents per credential (E_RATE); a full hub answers E_BUSY first', async () => {
+    t = await startTestHub({ surfaceAdmission: { rate: 0.001, burst: 1 }, agentAdmission: { rate: 0.001, burst: 1 } });
+    await t.surface();
+    const s2 = await t.open({ origin: ORIGIN });
+    expect((await handshake(s2, { role: 'surface', surface: { manifest: testManifest(), url: `${ORIGIN}/`, title: 'x' } })).answer).toMatchObject({ t: 'bye', code: 'E_RATE' });
+    await t.agent();
+    const a2 = await t.open();
+    expect((await handshake(a2, { role: 'agent', key: AGENT_KEY })).answer).toMatchObject({ t: 'bye', code: 'E_RATE' });
+    await t.close();
+    t = await startTestHub({ maxSurfaces: 1, surfaceAdmission: { rate: 0.001, burst: 1 } });
+    await t.surface();
+    const full = await t.open({ origin: ORIGIN });
+    expect((await handshake(full, { role: 'surface', surface: { manifest: testManifest(), url: `${ORIGIN}/`, title: 'x' } })).answer).toMatchObject({ t: 'bye', code: 'E_BUSY' });
+  });
+
+  it('CFG-1 malformed configuration is refused; a mistyped restriction never means "any"', () => {
+    const base = { agents: [{ kid: 'default', key: AGENT_KEY }], surfaces: { origins: [ORIGIN] } };
+    const bad: unknown[] = [
+      { ...base, surfaces: { origins: ORIGIN } },
+      { ...base, agents: [{ kid: 'default', key: AGENT_KEY, surfaces: 'http://elsewhere.test' }] },
+      { ...base, agents: [{ kid: 'default', key: AGENT_KEY, origins: 'http://assistant.test' }] },
+      { ...base, agents: [{ kid: 'default', key: AGENT_KEY, scopes: ['observe', 'admin'] }] },
+      { ...base, surfaces: { origins: [ORIGIN], requireKey: 'yes' } },
+      { ...base, limits: { heartbeatMs: 0 } },
+      { ...base, agents: [{ kid: 'default', key: 'short' }] },
+    ];
+    for (const c of bad) expect(() => new Broker(c as BrokerConfig), JSON.stringify(c)).toThrow(TypeError);
+    const ok = new Broker(base);
+    ok.close();
+  });
+
+  it('AU-6 with an audit key args is HMAC-SHA256(auditKey, canonical JSON); show.toast, show.highlight and stream.open are audited, cursor.* and show.clear are not', async () => {
+    const auditKey = b64url(sha256('conformance audit key 2'));
+    const { t: hub, agent, s } = await attached({ auditKey });
+    await agent.ok('act', { s, a: 'cart.add', args: { sku: 'latte' } });
+    await agent.ok('show.toast', { s, text: 'hi' });
+    await agent.ok('show.highlight', { s, h: 'e1' });
+    await agent.ok('stream.open', { s, kind: 'pointer' });
+    await agent.ok('cursor.move', { s, to: 'e1' });
+    await agent.ok('show.clear', { s });
+    await hub.hub.broker.flushAudit();
+    const recs = hub.audit.records;
+    const act = recs.find((r) => r.method === 'act' && r.outcome === 'ok')!;
+    expect(act.args).toBe(b64url(hmac(auditKey, canonicalJson({ a: 'cart.add', args: { sku: 'latte' } }))));
+    for (const m of ['show.toast', 'show.highlight', 'stream.open']) expect(recs.some((r) => r.method === m && r.outcome === 'accepted'), m).toBe(true);
+    for (const m of ['cursor.move', 'show.clear']) expect(recs.some((r) => r.method === m), m).toBe(false);
   });
 
   it('SH-1 on shutdown the hub sends bye {code:"OK"} to every peer', async () => {

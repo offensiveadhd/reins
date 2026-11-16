@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { printable } from './printable.js';
 import { ReinsError } from '@reins/core';
 import type { Scope } from '@reins/core';
 import { connect } from './client.js';
@@ -129,14 +130,6 @@ async function run(p: Parsed, client: ReinsClient): Promise<string | undefined> 
   } finally {
     await h.detach().catch(() => undefined);
   }
-}
-
-/**
- * Text from a page or a hub goes to a terminal here. Control characters other than newline and
- * tab are shown escaped, so it cannot carry terminal escape sequences.
- */
-function printable(s: string): string {
-  return s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
 }
 
 async function main(): Promise<number> {

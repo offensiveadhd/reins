@@ -107,6 +107,7 @@ export class PointerStreamImpl implements PointerStream {
   async #end(): Promise<void> {
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     this.#timer = undefined;
+    let closing = false;
     try {
       for (;;) {
         if (this.#dead) throw this.#dead;
@@ -127,7 +128,13 @@ export class PointerStreamImpl implements PointerStream {
         }
         await this.#waitForCredit();
       }
+      closing = true;
       await this.#host.closeChannel(this.#ch);
+    } catch (e) {
+      // Still tell the hub the stream is over: one it never hears the end of stays counted
+      // against the session. Not when the close itself failed, or the link is gone.
+      if (!closing && !this.#dead) await this.#host.closeChannel(this.#ch).catch(() => undefined);
+      throw e;
     } finally {
       this.#host.release(this.#ch);
     }

@@ -9,7 +9,7 @@
     "mac = HMAC-SHA256(k, u64be(seq) || kind || payload), kind 0x74 text, 0x62 binary; seq counts from 0 per direction and is never sent",
     "sealed text = b64url(mac) + \".\" + text; sealed binary = bytes || mac"
   ],
-  "note": "Three details are not written in the spec and were taken from the reference implementation (packages/core/src/seal.ts): (1) the SHA-256 input and the HMAC message are UTF-8 bytes; (2) the HMAC output k is used as the raw 32-byte key of the frame MAC (not its base64url text); (3) the payload of a text message is its UTF-8 bytes. The spec writes `b64url(SHA-256(...))` inside the key formula, which fixes th as base64url text. `macOnly` entries use sequence numbers that the public API cannot reach (the counter starts at 0 and is internal); they are here for other implementations.",
+  "note": "Everything here is stated in SPEC 5: the HMAC key and message are UTF-8 bytes, th is base64url text, k is the raw 32-byte HMAC output used as the key of the frame MAC, and the payload of a text message is its UTF-8 bytes. `macOnly` entries use sequence numbers that the public API cannot reach (the counter starts at 0 and is internal); they are here for other implementations. `illFormed` is a text with a lone surrogate (written as a JSON escape), which must never be sealed or opened.",
   "key": "HebNZMN9EImpyoAZxAMca3WUyq-yG5DAkpSIfXpS294",
   "nonce": "X4jwsNU4ZbyLfcfpTAjqL6YTHwJFRJnhOkaAiob2bbU",
   "cnonce": "WI8VBFzQHSRrn0GqeV7pEYkNsGcnJACIX8XysTe0wuc",
@@ -90,5 +90,6 @@
       "mac": "9FdNozTl7LLWZdMc0hR7_eAVGaj7iaSjbmLrjfdwnE4",
       "wireHex": "01000100050000000100ff7f00401000f4574da334e5ecb2d665d31cd2147bfde01519a8fb89a4a36e62eb8df7709c4e"
     }
-  ]
+  ],
+  "illFormed": "{\"t\":\"ping\",\"ts\":1,\"x\":\"\ud800\"}"
 }

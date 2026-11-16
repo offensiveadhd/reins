@@ -285,6 +285,26 @@ describe('SPEC 9: act', () => {
     expect(await h.code('act', { a: 'big.result' })).toBe('E_TOO_LARGE');
   });
 
+  it('SF-ACT-7 a result JSON cannot hold is E_INTERNAL ("result is not JSON")', async () => {
+    h = await connectSurface({}, (d) => d.action({ name: 'big.int', description: 'BigInt', risk: 'safe' }, () => ({ n: BigInt(1) })));
+    await h.attach();
+    const r = await h.send('act', { a: 'big.int' });
+    expect(r.e).toMatchObject({ code: 'E_INTERNAL', msg: 'result is not JSON' });
+  });
+
+  it('SF-ACT-8 with remember: session one approval covers the action name with any arguments', async () => {
+    const consent = vi.fn(async () => true);
+    const calls: unknown[] = [];
+    h = await connectSurface({ policy: 'open', consent }, (d) =>
+      d.action({ name: 'note.set', description: 'Set', risk: 'sensitive', params: { type: 'object', properties: { text: { type: 'string' } } } }, (a) => void calls.push(a)),
+    );
+    await h.attach();
+    await h.ok('act', { a: 'note.set', args: { text: 'a' } });
+    await h.ok('act', { a: 'note.set', args: { text: 'something else entirely' } });
+    expect(consent).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(2);
+  });
+
   it('SF-ACT-5 a handler that throws yields E_INTERNAL with a generic message, unless it throws a ReinsError', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     h = await connectSurface({}, (d) => shop(d));
@@ -408,6 +428,57 @@ describe('SPEC 8 and 12: attach, consent and human control on the surface', () =
     expect(await h.code('act', { a: 'order.submit' })).toBe('E_CONSENT');
   });
 
+  it('SF-CON-5 while a consent prompt is up, every method outside READ_ONLY_METHODS from every agent fails with E_BUSY; read-only methods and detach still work', async () => {
+    let release!: (v: boolean) => void;
+    h = await connectSurface({ consent: (r) => (r.kind === 'action' ? new Promise((res) => (release = res)) : Promise.resolve(true)) }, (d) => shop(d));
+    await h.attach(ALL_SCOPES, 'a1');
+    await h.attach(ALL_SCOPES, 'a2');
+    const first = h.code('act', { a: 'order.submit' }, { ag: 'a1' });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(await h.code('act', { a: 'cart.add', args: { sku: 'latte' } }, { ag: 'a2' })).toBe('E_BUSY');
+    expect(await h.code('show.toast', { text: 'hi' }, { ag: 'a2' })).toBe('E_BUSY');
+    expect(await h.code('cursor.set', { visible: true }, { ag: 'a2' })).toBe('E_BUSY');
+    expect(await h.code('observe', {}, { ag: 'a2' })).toBe('ok');
+    expect(await h.code('read', {}, { ag: 'a2' })).toBe('ok');
+    expect(await h.code('detach', { why: 'agent' }, { ag: 'a2' })).toBe('ok');
+    release(true);
+    expect(await first).toBe('ok');
+    expect(await h.code('show.toast', { text: 'hi' }, { ag: 'a1' })).toBe('ok');
+  });
+
+  it('SF-CON-6 after a refusal the same agent is refused with E_RATE for a cool-off; three refusals in a row revoke its grant, and later attaches need approval', async () => {
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + offset);
+    const asked: ConsentRequest[] = [];
+    h = await connectSurface({ policy: 'open', consent: async (r) => (asked.push(r), r.kind === 'attach') }, (d) => shop(d));
+    await h.attach();
+    expect(await h.code('act', { a: 'order.submit' })).toBe('E_CONSENT');
+    expect(await h.code('act', { a: 'order.submit' })).toBe('E_RATE');
+    offset += 61_000;
+    expect(await h.code('act', { a: 'order.submit' })).toBe('E_CONSENT');
+    offset += 61_000;
+    expect(await h.code('act', { a: 'order.submit' })).toBe('E_CONSENT');
+    await vi.waitFor(() => expect(h!.frames.some((f) => f.t === 'evt' && f.topic === 'grant' && f.d.kind === 'revoked' && f.ag === 'a1')).toBe(true));
+    expect(await h.code('observe')).toBe('E_NOT_ATTACHED');
+    expect(asked.filter((r) => r.kind === 'action')).toHaveLength(3);
+    await h.attach();
+    expect(asked.filter((r) => r.kind === 'attach')).toHaveLength(1);
+  });
+
+  it('SF-CON-7 the prompt shows arguments in full: a listing over 2000 code points or nesting deeper than 4 is E_TOO_LARGE', async () => {
+    const deep = { type: 'array', items: { type: 'array', items: { type: 'array', items: { type: 'array', items: { type: 'integer' } } } } };
+    h = await connectSurface({ policy: { profile: 'open', consent: { timeoutMs: 200 } } }, (d) =>
+      d.action({ name: 'note.set', description: 'Set', risk: 'sensitive', params: { type: 'object', properties: { s: { type: 'string' }, v: deep as any, w: deep.items as any } } }, () => 'ok'),
+    );
+    await h.attach();
+    expect(await h.code('act', { a: 'note.set', args: { s: 'x'.repeat(1990) } })).toBe('E_TOO_LARGE');
+    expect(await h.code('act', { a: 'note.set', args: { v: [[[[1]]]] } })).toBe('E_TOO_LARGE');
+    // What fits is put to the person (and, unanswered, refused). 990 emoji are about 1070 code
+    // points of listing but more than 2000 UTF-16 units: the budget counts code points.
+    expect(await h.code('act', { a: 'note.set', args: { s: '\u{1F600}'.repeat(990), w: [[[1]]] } })).toBe('E_CONSENT');
+  });
+
   it('SF-CON-4 arguments that cannot be shown in full (more than 40 entries) are not put to the person: E_TOO_LARGE', async () => {
     h = await connectSurface({}, (d) => d.action({ name: 'bulk.set', description: 'Set many', risk: 'sensitive', params: { type: 'object', properties: { v: { type: 'array', items: { type: 'integer' } } } } }, () => 'ok'));
     await h.attach();
@@ -467,6 +538,22 @@ describe('SPEC 9: ui, cursor, show, nav and streams on the surface', () => {
     await h.attach();
     expect(await h.code('ui.key', { key: 'Enter', h: '#q' })).toBe('ok');
     expect(await h.code('ui.key', { key: 'F5', h: '#q' })).not.toBe('ok');
+  });
+
+  it('SF-UI-6 Backspace, Delete and Space on a read-only or disabled target fail as ui.type does; Tab never moves focus to a private field', async () => {
+    page(
+      '<input aria-label="ro" data-reins-id="ro" readonly value="keep"><input aria-label="aro" data-reins-id="aro" aria-readonly="true" value="keep">' +
+        '<input aria-label="a" data-reins-id="a"><input type="password" aria-label="p" data-reins-id="p"><input aria-label="b" data-reins-id="b">',
+    );
+    h = await connectSurface();
+    await h.attach();
+    for (const id of ['#ro', '#aro']) {
+      expect(await h.code('ui.type', { h: id, text: 'x' }), id).toBe('E_NO_TARGET');
+      for (const key of ['Backspace', 'Delete', 'Space']) expect(await h.code('ui.key', { key, h: id }), `${id} ${key}`).toBe('E_NO_TARGET');
+    }
+    (document.querySelector('[data-reins-id="a"]') as HTMLElement).focus();
+    expect(await h.code('ui.key', { key: 'Tab', h: '#a' })).toBe('ok');
+    expect(document.activeElement?.getAttribute('data-reins-id')).toBe('b');
   });
 
   it('SF-CUR-1 cursor.set takes a label of at most 40 characters and a colour matching COLOR_PATTERN', async () => {

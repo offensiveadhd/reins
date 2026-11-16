@@ -2,24 +2,68 @@
   "reins": "0.1",
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "Error codes",
-  "spec": "SPEC.md sections 4 to 13 and 16",
-  "note": "Every code the spec text names, with where. E_ORIGIN and E_NO_SURFACE appear only in packages/core/src/protocol.ts; the spec names no code for an origin refusal or an unknown surface id.",
+  "spec": "SPEC.md section 6 (the table of codes) and sections 4 to 16",
+  "note": "`codes` is the complete list of SPEC 6, in the order of the table, with where the spec uses each.",
   "codes": [
     {
       "code": "E_BAD_FRAME",
       "where": "4: invalid JSON, unknown t, missing field"
     },
     {
+      "code": "E_VERSION",
+      "where": "16 no common version"
+    },
+    {
+      "code": "E_AUTH",
+      "where": "5 failed hello, surface key required, key confirmation failed, transcript not well-formed"
+    },
+    {
+      "code": "E_ORIGIN",
+      "where": "5 origin not allowed for an agent credential or on the surface allowlist; surface url of another origin"
+    },
+    {
       "code": "E_TOO_LARGE",
       "where": "4 oversize frame; 9 act result over 32 KiB; 12 consent arguments too large"
     },
     {
-      "code": "E_AUTH",
-      "where": "5 failed hello"
+      "code": "E_UNKNOWN_METHOD",
+      "where": "6 and 16 unknown method"
     },
     {
-      "code": "E_BUSY",
-      "where": "5 more than 16 pending handshakes; 8 second concurrent attach; 12 prompts; 13 capacity"
+      "code": "E_BAD_ARGS",
+      "where": "6 params nested too deeply; 9 unknown action, args fail the schema"
+    },
+    {
+      "code": "E_NO_SURFACE",
+      "where": "6 unknown surface id, or one the credential may not attach to"
+    },
+    {
+      "code": "E_NOT_ATTACHED",
+      "where": "8 no live grant"
+    },
+    {
+      "code": "E_SCOPE",
+      "where": "8 empty scope intersection, grant lacks scope"
+    },
+    {
+      "code": "E_DENIED",
+      "where": "5 manifest pin; 8 attach deny; 9 act deny, private target, nav, stream.open without coordinates"
+    },
+    {
+      "code": "E_CONSENT",
+      "where": "8 attach refused; 9 act refused; 12 third refusal revokes"
+    },
+    {
+      "code": "E_PAUSED",
+      "where": "9 pause; 12 indicator not usable, the person keeps using the page"
+    },
+    {
+      "code": "E_RATE",
+      "where": "8 attach burst; 11 pointer rate; 12 cool-off; 13 token buckets and admission"
+    },
+    {
+      "code": "E_NO_TARGET",
+      "where": "9 disabled, unknown, detached, unexposed or read-only target"
     },
     {
       "code": "E_TIMEOUT",
@@ -30,48 +74,12 @@
       "where": "6 surface disconnected with requests pending"
     },
     {
-      "code": "E_SCOPE",
-      "where": "8 empty scope intersection, grant lacks scope"
-    },
-    {
-      "code": "E_DENIED",
-      "where": "8 attach deny; 9 act deny, private target, nav, stream.open without coordinates"
-    },
-    {
-      "code": "E_CONSENT",
-      "where": "8 attach refused; 9 act refused"
-    },
-    {
-      "code": "E_NOT_ATTACHED",
-      "where": "8 no live grant"
-    },
-    {
-      "code": "E_RATE",
-      "where": "8 attach burst; 11 pointer rate; 13 token bucket"
-    },
-    {
-      "code": "E_BAD_ARGS",
-      "where": "9 unknown action, args fail the schema"
+      "code": "E_BUSY",
+      "where": "5 more than 16 pending handshakes; 8 attach in flight; 9 prompt up; 12 prompts; 13 capacity, a peer that does not read"
     },
     {
       "code": "E_INTERNAL",
-      "where": "9 handler threw; 13 audit unavailable"
-    },
-    {
-      "code": "E_NO_TARGET",
-      "where": "9 disabled, unknown, detached or unexposed target"
-    },
-    {
-      "code": "E_PAUSED",
-      "where": "9 pause; 12 indicator not usable"
-    },
-    {
-      "code": "E_UNKNOWN_METHOD",
-      "where": "16 unknown method"
-    },
-    {
-      "code": "E_VERSION",
-      "where": "16 no common version"
+      "where": "9 handler threw, result not JSON; 13 audit unavailable"
     }
   ],
   "byeOk": "OK"

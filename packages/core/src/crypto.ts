@@ -95,12 +95,23 @@ export function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/**
+ * Whether a string is well-formed UTF-16: no lone surrogates. UTF-8 encoding maps every
+ * lone surrogate to U+FFFD, so two different ill-formed strings would share one MAC. Such a
+ * string is never sealed, opened or used in a proof.
+ */
+export function wellFormed(s: string): boolean {
+  const native = (s as { isWellFormed?: () => boolean }).isWellFormed;
+  if (typeof native === 'function') return native.call(s);
+  return !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+}
+
 type ProofFields = { role: Role; kid: string; nonce: string; cnonce: string };
 
 function proofInput(context: string, f: ProofFields): string {
   const parts = [f.role, f.kid, f.nonce, f.cnonce];
-  // A newline inside a field would make the message ambiguous.
-  if (parts.some((p) => typeof p !== 'string' || p.includes('\n'))) throw new ReinsError('E_AUTH', 'invalid proof fields');
+  // A newline inside a field would make the message ambiguous; so would a lone surrogate.
+  if (parts.some((p) => typeof p !== 'string' || p.includes('\n') || !wellFormed(p))) throw new ReinsError('E_AUTH', 'invalid proof fields');
   return `${context}\n${parts.join('\n')}`;
 }
 

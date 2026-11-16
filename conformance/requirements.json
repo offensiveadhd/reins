@@ -70,7 +70,7 @@
   {
     "id": "FR-1",
     "section": "4",
-    "text": "A receiver closes with E_TOO_LARGE on an oversize frame and with E_BAD_FRAME on invalid JSON, an unknown t or a missing field.",
+    "text": "A receiver closes with E_TOO_LARGE on an oversize frame and with E_BAD_FRAME on invalid JSON, an unknown t or a missing field; closing with a code is bye {code} then close, and a message the transport cannot take is closed with WebSocket code 1009.",
     "quotes": [
       "A receiver MUST close with `E_TOO_LARGE`"
     ],
@@ -87,10 +87,11 @@
   {
     "id": "FR-2",
     "section": "4",
-    "text": "The hub announces its limits in welcome; defaults are 256 KiB text and 16 KiB binary.",
+    "text": "The hub announces its limits in welcome; defaults are 256 KiB text, 16 KiB binary, heartbeatMs 15000, reqTimeoutMs 15000, consentTimeoutMs 60000.",
     "tests": [
       "FR-4 the hub announces its limits in welcome and closes an oversize text frame with E_TOO_LARGE",
-      "VEC-LIMITS the default limits and fixed sizes match the spec"
+      "VEC-LIMITS the default limits and fixed sizes match the spec",
+      "VEC-LIMITS heartbeatMs, reqTimeoutMs, consentTimeoutMs and the initial pointer credit have the stated defaults"
     ]
   },
   {
@@ -104,7 +105,7 @@
   {
     "id": "HS-2",
     "section": "5",
-    "text": "Proofs are HMAC-SHA256 over role, kid, nonce and cnonce with the contexts reins.v1.auth and reins.v1.hub.",
+    "text": "Proofs are base64url HMAC-SHA256 over the UTF-8 bytes of the context, role, kid, nonce and cnonce joined by line feeds, keyed by the UTF-8 bytes of the secret, with the contexts reins.v1.auth and reins.v1.hub.",
     "tests": [
       "HS-2 a correct agent proof is answered with welcome {v, session, role, limits, proof} and the hub proof verifies",
       "VEC-AUTH peerProof reproduces every hello.auth.proof vector",
@@ -180,14 +181,15 @@
   {
     "id": "HS-10",
     "section": "5",
-    "text": "Every message after welcome of a keyed session is sealed with directional keys bound to hello and welcome.",
+    "text": "Every message after welcome of a keyed session is sealed with directional keys bound to the challenge, hello and welcome texts.",
     "tests": [
       "HS-12 after welcome the hub answers the sealed ping with a sealed pong, and every later hub message is sealed",
       "VEC-SEAL a peer-side sealed link emits exactly the vector wire messages, counting from 0",
       "VEC-SEAL a hub-side sealed link emits exactly the vector wire messages",
       "VEC-SEAL the hub side opens the vector messages and delivers the payloads in order",
       "VEC-SEAL keys depend on every byte of hello and welcome",
-      "S14.2 seal MACs are bound to the handshake: a message sealed for another session is rejected"
+      "S14.2 seal MACs are bound to the handshake: a message sealed for another session is rejected",
+      "VEC-SEAL keys depend on every byte of the challenge and on where each transcript text ends"
     ]
   },
   {
@@ -214,9 +216,9 @@
   {
     "id": "HS-13",
     "section": "5",
-    "text": "An agent connecting with an Origin header is admitted only if the credential lists that origin.",
+    "text": "An agent connecting with an Origin header is admitted only if the credential lists that origin, else E_ORIGIN.",
     "quotes": [
-      "that origin MUST be listed on the credential."
+      "that origin MUST be listed on the credential"
     ],
     "tests": [
       "HS-18 an agent connecting with an Origin header is admitted only if the credential lists that origin"
@@ -233,9 +235,9 @@
   {
     "id": "HS-15",
     "section": "5",
-    "text": "A surface origin must be in the allowlist (exact, scheme://host:*, or *).",
+    "text": "A surface origin must be in the allowlist (exact, scheme://host:*, or *), else E_ORIGIN.",
     "quotes": [
-      "MUST find it in the configured allowlist."
+      "MUST find it in the configured allowlist"
     ],
     "tests": [
       "HS-20 a surface is admitted only from an allowlisted origin, exact or scheme://host:*"
@@ -255,7 +257,7 @@
   {
     "id": "HS-17",
     "section": "5",
-    "text": "requireKey makes a surface key mandatory; a hub may pin an app id to a manifest digest.",
+    "text": "requireKey refuses every surface without a key; a hub may pin an app id to a manifest digest (E_DENIED).",
     "tests": [
       "HS-22 with requireKey a surface without a key is refused with E_AUTH and one with the key is sealed",
       "HS-23 a hub that pins an app id to a manifest digest refuses a different manifest"
@@ -299,6 +301,42 @@
     ]
   },
   {
+    "id": "HS-22",
+    "section": "5",
+    "text": "Seal keys: th = b64url(SHA-256(L(c) || c || L(h) || h || L(w) || w)) over the UTF-8 challenge, hello and welcome texts with u32 BE byte lengths; k = raw HMAC-SHA256(key, context + \"\\n\" + nonce + \"\\n\" + cnonce + \"\\n\" + th); text payloads MACed as UTF-8.",
+    "quotes": [
+      "Both ends MUST derive the keys exactly this way"
+    ],
+    "tests": [
+      "VEC-SEAL a peer-side sealed link emits exactly the vector wire messages, counting from 0",
+      "VEC-SEAL a hub-side sealed link emits exactly the vector wire messages",
+      "VEC-SEAL keys depend on every byte of the challenge and on where each transcript text ends",
+      "HS-12 after welcome the hub answers the sealed ping with a sealed pong, and every later hub message is sealed"
+    ]
+  },
+  {
+    "id": "HS-23",
+    "section": "5",
+    "text": "Text that is not well-formed Unicode is never sealed or opened; such a transcript text fails with E_AUTH.",
+    "quotes": [
+      "Text that is not well-formed Unicode (it holds a lone surrogate) MUST NOT be sealed or opened"
+    ],
+    "tests": [
+      "VEC-SEAL text that is not well-formed Unicode is never sealed or opened, and such a transcript fails with E_AUTH"
+    ]
+  },
+  {
+    "id": "HS-24",
+    "section": "5",
+    "text": "A surface claiming an app id the hub holds a key for must prove it, with or without requireKey (E_AUTH); SurfaceInfo.verified is true only for a surface that proved a key.",
+    "quotes": [
+      "A surface whose manifest claims an app id the hub holds a key for MUST prove that key"
+    ],
+    "tests": [
+      "HS-26 a surface claiming an app id the hub holds a key for must prove it, even without requireKey; SurfaceInfo.verified tells them apart"
+    ]
+  },
+  {
     "id": "RQ-1",
     "section": "6",
     "text": "A forwarded request reaches the surface without s, with ag, and c:1 when the hub policy demands confirmation; the answer is relayed unchanged.",
@@ -336,14 +374,33 @@
     ]
   },
   {
+    "id": "RQ-5",
+    "section": "6",
+    "text": "The hub relays ui, state and nav events only to live grants with observe, user events to every live grant; grant events from a surface are revocations and surface events from a surface are dropped.",
+    "tests": [
+      "RQ-11 events reach only grants with the scope their topic needs; grant and surface events from a surface are not relayed"
+    ]
+  },
+  {
+    "id": "RQ-6",
+    "section": "6",
+    "text": "An unknown method is E_UNKNOWN_METHOD before any parameter check; a hidden surface answers exactly like a missing one (E_NO_SURFACE); params that cannot be canonicalised are E_BAD_ARGS and not forwarded.",
+    "tests": [
+      "VER-4 an unknown method without a surface id is refused with E_UNKNOWN_METHOD",
+      "GR-18 a surface the credential may not attach to answers exactly like a missing one: E_NO_SURFACE on every method that takes s",
+      "RQ-12 params nested too deeply to canonicalise are refused with E_BAD_ARGS and not forwarded; an unknown method is still E_UNKNOWN_METHOD"
+    ]
+  },
+  {
     "id": "MAN-1",
     "section": "7",
-    "text": "A surface describes itself in hello.surface.manifest; the hub computes digest = b64url SHA-256 of canonical JSON.",
+    "text": "A surface describes itself in hello.surface.manifest; the hub computes digest = b64url SHA-256 of canonical JSON (keys sorted by UTF-16 code units, no whitespace, ECMAScript number and string forms).",
     "tests": [
       "SF-MAN-1 hello carries the manifest: reins, app, actions, views, state, exposure, profile",
       "HS-24 the hub computes the manifest digest as base64url SHA-256 of the canonical JSON",
       "VEC-CARD canonicalJson sorts keys and drops whitespace",
-      "VEC-CARD manifestDigest is the base64url SHA-256 of the canonical JSON"
+      "VEC-CARD manifestDigest is the base64url SHA-256 of the canonical JSON",
+      "VEC-CARD canonicalJson sorts keys by UTF-16 code units and writes strings and numbers as ECMAScript does"
     ]
   },
   {
@@ -357,7 +414,7 @@
   {
     "id": "MAN-3",
     "section": "7",
-    "text": "The prompt card is the same wherever it is produced.",
+    "text": "The prompt card is rendered by the section 7 rules and is the same wherever it is produced.",
     "tests": [
       "VEC-CARD renderCard reproduces the section 7 prompt card"
     ]
@@ -393,10 +450,11 @@
   {
     "id": "GR-4",
     "section": "8",
-    "text": "One attach at a time per agent and surface (E_BUSY); a burst of 3 attaches then one every 2 s (E_RATE).",
+    "text": "One attach in flight per credential and surface across its sessions (E_BUSY); a burst of 3 attaches then one every 2 s (E_RATE); a disconnect withdraws a pending attach with detach {why:\"agent\"}.",
     "tests": [
       "GR-7 one attach at a time per agent and surface: a second concurrent attach is E_BUSY",
-      "GR-8 attach is rate limited per credential and surface: a burst of 3, then E_RATE"
+      "GR-8 attach is rate limited per credential and surface: a burst of 3, then E_RATE",
+      "GR-17 one attach in flight per credential and surface across its sessions; a disconnect withdraws a pending attach with detach {why:\"agent\"}"
     ]
   },
   {
@@ -419,7 +477,7 @@
   {
     "id": "GR-7",
     "section": "8",
-    "text": "A grant ends on detach, disconnect, expiry, idleMs or Stop; the surface gets detach, the agent a grant event.",
+    "text": "A grant ends on detach, disconnect, expiry, idleMs or revocation, and each side is told as the section 8 table says.",
     "tests": [
       "GR-5 at expiry the grant ends: the surface gets detach, the agent a grant event, requests fail E_NOT_ATTACHED",
       "GR-6 a grant without a request for idleMs ends",
@@ -461,25 +519,27 @@
   {
     "id": "M-3",
     "section": "9",
-    "text": "An act result is JSON of at most 32 KiB, else E_TOO_LARGE; a throwing handler yields a generic E_INTERNAL unless it throws a ReinsError.",
+    "text": "An act result is JSON of at most 32 KiB, else E_TOO_LARGE; a value JSON cannot hold is E_INTERNAL; a throwing handler yields a generic E_INTERNAL unless it throws a ReinsError.",
     "quotes": [
       "Its result MUST be JSON and at most 32 KiB"
     ],
     "tests": [
       "SF-ACT-4 a result over 32 KiB is E_TOO_LARGE",
-      "SF-ACT-5 a handler that throws yields E_INTERNAL with a generic message, unless it throws a ReinsError"
+      "SF-ACT-5 a handler that throws yields E_INTERNAL with a generic message, unless it throws a ReinsError",
+      "SF-ACT-7 a result JSON cannot hold is E_INTERNAL (\"result is not JSON\")"
     ]
   },
   {
     "id": "M-4",
     "section": "9",
-    "text": "ui.click, ui.type, ui.select and ui.key behave as described; disabled, unknown or unexposed targets are E_NO_TARGET; ui.* never takes coordinates.",
+    "text": "ui.click, ui.type, ui.select and ui.key behave as described; disabled, unknown, unexposed or read-only targets are E_NO_TARGET; Tab never focuses a private field; ui.* never takes coordinates.",
     "tests": [
       "SF-UI-1 disabled, unknown and unexposed targets are E_NO_TARGET; ui.* never accepts coordinates",
       "SF-UI-2 ui.click dispatches pointer, mouse and click events",
       "SF-UI-3 ui.type sets the value and dispatches input and change",
       "SF-UI-4 ui.select chooses an option by value or by label",
-      "SF-UI-5 ui.key accepts only keys from UI_KEYS"
+      "SF-UI-5 ui.key accepts only keys from UI_KEYS",
+      "SF-UI-6 Backspace, Delete and Space on a read-only or disabled target fail as ui.type does; Tab never moves focus to a private field"
     ]
   },
   {
@@ -533,9 +593,18 @@
   {
     "id": "M-10",
     "section": "9",
-    "text": "Input-synthesising commands on a private target fail with E_DENIED unless policy.privateInput.",
+    "text": "Input-synthesising commands on a private target, or that would change a private control they do not target, fail with E_DENIED unless policy.privateInput.",
     "tests": [
-      "S14.9 private fields are never read and, by default, never written"
+      "S14.9 private fields are never read and, by default, never written",
+      "S14.9 commands that would change a private control they do not target are refused: clear on an editable holding one, a radio of its group, a form reset"
+    ]
+  },
+  {
+    "id": "M-11",
+    "section": "9",
+    "text": "While a consent prompt is showing or queued, every method outside READ_ONLY_METHODS from every agent fails with E_BUSY; read-only methods and detach still work.",
+    "tests": [
+      "SF-CON-5 while a consent prompt is up, every method outside READ_ONLY_METHODS from every agent fails with E_BUSY; read-only methods and detach still work"
     ]
   },
   {
@@ -561,10 +630,12 @@
   {
     "id": "OBS-3",
     "section": "10",
-    "text": "Private fields: state private, no val, only disabled/focused besides; privacy is sticky.",
+    "text": "Private fields: state private, no val, only disabled/focused besides; privacy is sticky, also across a node swap; private text never names another node.",
     "tests": [
       "SF-OBS-7 private fields appear with state private, no val, and only disabled/focused besides",
-      "SF-OBS-8 privacy is sticky: a password field switched to type=text stays private"
+      "SF-OBS-8 privacy is sticky: a password field switched to type=text stays private",
+      "S14.9 a text field swapped in for a private one stays private",
+      "S14.9 private text never names another node, and a node in a private subtree is named only by data-reins-label"
     ]
   },
   {
@@ -578,23 +649,25 @@
   {
     "id": "OBS-5",
     "section": "10",
-    "text": "Deltas apply in order with the set/del placement rule; diffNodes and applyOps implement it.",
+    "text": "Deltas apply in order with the set/del placement rule (del of an absent handle does nothing); a sender emits only set and del, deletes first; diffNodes and applyOps implement it.",
     "quotes": [
       "every implementation MUST use them, or match them exactly."
     ],
     "tests": [
       "VEC-DELTA applyOps follows the ordering rule",
       "VEC-DELTA applyOps(prev, diffNodes(prev, next)) equals next",
-      "VEC-DELTA diffNodes uses only set and del ops and nothing when the trees are equal"
+      "VEC-DELTA diffNodes uses only set and del ops and nothing when the trees are equal",
+      "VEC-DELTA diffNodes emits every del before the first set"
     ]
   },
   {
     "id": "OBS-6",
     "section": "10",
-    "text": "Compact text rendering, one node per line, children indented; + ~ - for deltas.",
+    "text": "Compact text rendering: node lines as section 10 gives them, children indented; + ~ - for deltas, a move as one ~ line.",
     "tests": [
       "VEC-DELTA renderTree prints the section 10 example exactly",
-      "VEC-DELTA renderOps marks new nodes +, replaced nodes ~ and removed handles -"
+      "VEC-DELTA renderOps marks new nodes +, replaced nodes ~ and removed handles -",
+      "VEC-DELTA node lines and delta lines have the exact section 10 text form"
     ]
   },
   {
@@ -612,12 +685,13 @@
   {
     "id": "PTR-1",
     "section": "11",
-    "text": "Binary pointer frame layout (in protocol.ts).",
+    "text": "Binary pointer frame layout of the section 11 table; fractions sent as round(f x 65535), halves up.",
     "tests": [
       "VEC-PTR encodePointer produces the vector bytes",
       "VEC-PTR decodePointer reads the vector bytes back",
       "VEC-PTR encodePointer clamps x, y to 0..1 and dt to 0..65535",
-      "VEC-PTR decodePointer refuses malformed frames with E_BAD_FRAME"
+      "VEC-PTR decodePointer refuses malformed frames with E_BAD_FRAME",
+      "VEC-PTR a fraction is sent as round(f x 65535), halves up, and dt is rounded"
     ]
   },
   {
@@ -637,11 +711,23 @@
   {
     "id": "PTR-3",
     "section": "11",
-    "text": "The hub closes a stream that overruns its credit or policy.pointerRate (E_RATE); empty frames without END are dropped.",
+    "text": "The hub closes a stream that overruns its credit or the pointer rate, which is one budget per credential and surface across its sessions; the agent learns it from stream.close (E_RATE); empty frames without END are dropped.",
     "tests": [
       "ST-3 a frame that overruns the credit is not forwarded and the hub closes the stream",
       "ST-4 the hub caps points per second at policy.pointerRate and closes the stream with E_RATE",
-      "ST-5 a frame with no points is dropped unless it carries PTR_FLAG_END"
+      "ST-5 a frame with no points is dropped unless it carries PTR_FLAG_END",
+      "ST-8 the pointer rate is one budget for all streams of a credential on a surface, across its sessions"
+    ]
+  },
+  {
+    "id": "PTR-5",
+    "section": "11",
+    "text": "An agent that gives up on a pointer stream, for example because no credit arrived in time, still sends stream.close for it.",
+    "quotes": [
+      "MUST still send `stream.close` for it"
+    ],
+    "tests": [
+      "ST-9 a sender (the agent SDK) that gives up on a stream for lack of credit still sends stream.close"
     ]
   },
   {
@@ -655,10 +741,11 @@
   {
     "id": "POL-1",
     "section": "12",
-    "text": "The three profiles match the section 12 table.",
+    "text": "The three profiles match the section 12 table, defaults included.",
     "tests": [
       "VEC-POLICY each profile matches the section 12 table",
-      "VEC-POLICY decideAction uses the risk tier of each profile"
+      "VEC-POLICY decideAction uses the risk tier of each profile",
+      "VEC-POLICY each profile has the remembered approvals, timeouts, rates and pointer rate of the section 12 table"
     ]
   },
   {
@@ -674,13 +761,15 @@
   {
     "id": "POL-3",
     "section": "12",
-    "text": "Consent prompts: one per agent, four in total (E_BUSY); unanswered is a refusal; oversize arguments are E_TOO_LARGE; remember: session.",
+    "text": "Consent prompts: one per agent, four in total (E_BUSY); unanswered is a refusal; arguments over 40 entries, depth 4 or 2000 code points are E_TOO_LARGE; remember: session covers the action name with any arguments.",
     "tests": [
       "SF-CON-1 one pending prompt per agent: a second prompt for the same agent is E_BUSY",
       "SF-CON-2 at most four prompts in total: a fifth agent is E_BUSY",
       "SF-CON-3 an unanswered prompt is a refusal after consent.timeoutMs",
       "SF-CON-4 arguments that cannot be shown in full (more than 40 entries) are not put to the person: E_TOO_LARGE",
-      "SF-ACT-6 with remember: session an approved action is not asked again under the same grant, unless c:1"
+      "SF-ACT-6 with remember: session an approved action is not asked again under the same grant, unless c:1",
+      "SF-CON-7 the prompt shows arguments in full: a listing over 2000 code points or nesting deeper than 4 is E_TOO_LARGE",
+      "SF-ACT-8 with remember: session one approval covers the action name with any arguments"
     ]
   },
   {
@@ -694,12 +783,21 @@
     ]
   },
   {
+    "id": "POL-5",
+    "section": "12",
+    "text": "Cool-off: after a refusal or timeout the same agent is refused with E_RATE, 2 s doubling to 60 s; three refusals in a row revoke the grant; later attaches need approval.",
+    "tests": [
+      "SF-CON-6 after a refusal the same agent is refused with E_RATE for a cool-off; three refusals in a row revoke its grant, and later attaches need approval"
+    ]
+  },
+  {
     "id": "HUB-1",
     "section": "13",
-    "text": "One token bucket per credential, surface and scope, shared by its sessions; over the limit E_RATE.",
+    "text": "One token bucket per credential, surface and scope, shared by its sessions; hub.info and surfaces.list share a bucket per credential (10/s, burst 20); over a limit E_RATE.",
     "tests": [
       "RL-1 requests over policy.rates for a scope fail with E_RATE and do not reach the surface",
-      "RL-2 the rate bucket is shared by all of a credential's sessions"
+      "RL-2 the rate bucket is shared by all of a credential's sessions",
+      "RL-3 hub.info and surfaces.list share one bucket per credential: 10 a second, burst 20"
     ]
   },
   {
@@ -715,20 +813,22 @@
   {
     "id": "HUB-3",
     "section": "13",
-    "text": "Without a live observe grant the SurfaceInfo is reduced; changed events go only to grant holders.",
+    "text": "Without a live observe grant the SurfaceInfo is reduced; changed events go only to grant holders; hub.info counts only what the agent may see.",
     "tests": [
       "GR-15 without a live observe grant an agent sees the origin as url and the app name as title",
-      "GR-16 evt surface changed goes only to agents holding a grant on that surface"
+      "GR-16 evt surface changed goes only to agents holding a grant on that surface",
+      "GR-19 hub.info counts only the surfaces an agent may attach to and only its own credential's sessions"
     ]
   },
   {
     "id": "HUB-4",
     "section": "13",
-    "text": "Audit: records for connections, attach, detach, grant end, refusals and audited requests; accepted before forwarding; args as a digest.",
+    "text": "Audit: records for connections, attach, detach, grant end, refusals and audited requests (act, ui.*, nav.*, show.view, show.toast, show.highlight, stream.open, surface.attach); accepted before forwarding; args as a digest, an HMAC under the audit key.",
     "tests": [
       "AU-1 an audited request is recorded as accepted before it is forwarded, and its outcome refers to that record",
       "AU-2 arguments are logged as the SHA-256 of their canonical JSON, never in clear",
-      "AU-3 the audit records connections, attach, detach, grant end and refused requests"
+      "AU-3 the audit records connections, attach, detach, grant end and refused requests",
+      "AU-6 with an audit key args is HMAC-SHA256(auditKey, canonical JSON); show.toast, show.highlight and stream.open are audited, cursor.* and show.clear are not"
     ]
   },
   {
@@ -758,6 +858,22 @@
     ]
   },
   {
+    "id": "HUB-8",
+    "section": "13",
+    "text": "Admission: surfaces per origin and overall, agents per credential (E_RATE); a full hub answers E_BUSY first.",
+    "tests": [
+      "CAP-4 admissions are rate limited: surfaces per origin, agents per credential (E_RATE); a full hub answers E_BUSY first"
+    ]
+  },
+  {
+    "id": "HUB-9",
+    "section": "13",
+    "text": "Malformed configuration is refused; a present but mistyped restriction never means any.",
+    "tests": [
+      "CFG-1 malformed configuration is refused; a mistyped restriction never means \"any\""
+    ]
+  },
+  {
     "id": "MCP-1",
     "section": "15",
     "text": "The MCP server negotiates a protocol version in initialize.",
@@ -780,6 +896,22 @@
     "text": "The scopes the server was started with are a ceiling.",
     "tests": [
       "MCP-4 the scopes the server was started with are a ceiling for reins_attach"
+    ]
+  },
+  {
+    "id": "MCP-4",
+    "section": "15",
+    "text": "Only reins_attach attaches; every other tool answers E_NOT_ATTACHED on a surface that is not attached.",
+    "tests": [
+      "MCP-5 only reins_attach attaches: other tools answer E_NOT_ATTACHED on a surface that is not attached"
+    ]
+  },
+  {
+    "id": "MCP-5",
+    "section": "15",
+    "text": "In reins_batch page text sits on lines behind \"| \", apart from the step results.",
+    "tests": [
+      "MCP-6 in reins_batch page text sits on lines behind \"| \", apart from the step results; the listing marks verified surfaces"
     ]
   },
   {
@@ -812,9 +944,10 @@
   {
     "id": "ERR-1",
     "section": "4-16",
-    "text": "Every error code the spec names exists.",
+    "text": "The error codes are exactly those of the section 6 table.",
     "tests": [
-      "VEC-ERR every error code the spec names exists"
+      "VEC-ERR every error code the spec names exists",
+      "VEC-ERR the error codes are exactly those of the section 6 table"
     ]
   },
   {
@@ -848,9 +981,10 @@
   {
     "id": "S14-4",
     "section": "14",
-    "text": "Surfaces are admitted by origin allowlist, and by key where required.",
+    "text": "Surfaces are admitted by origin allowlist, and by key where the deployment requires it or holds a key for the app id they claim.",
     "tests": [
-      "S14.4 surfaces are admitted by origin allowlist, and by key where required"
+      "S14.4 surfaces are admitted by origin allowlist, and by key where required",
+      "HS-26 a surface claiming an app id the hub holds a key for must prove it, even without requireKey; SurfaceInfo.verified tells them apart"
     ]
   },
   {
@@ -890,7 +1024,10 @@
     "section": "14",
     "text": "Private fields are never read and, by default, never written.",
     "tests": [
-      "S14.9 private fields are never read and, by default, never written"
+      "S14.9 private fields are never read and, by default, never written",
+      "S14.9 commands that would change a private control they do not target are refused: clear on an editable holding one, a radio of its group, a form reset",
+      "S14.9 a text field swapped in for a private one stays private",
+      "S14.9 private text never names another node, and a node in a private subtree is named only by data-reins-label"
     ]
   },
   {
@@ -922,10 +1059,11 @@
   {
     "id": "S14-13",
     "section": "14",
-    "text": "The audit log is append-only and hash-chained, keyed where needed, and the hub stops acting when it cannot record.",
+    "text": "The audit log is append-only and hash-chained, keyed where needed, and the hub refuses attach and every audited request while it cannot record.",
     "tests": [
       "S14.13 when the audit log cannot be written, the hub refuses attach and audited requests with E_INTERNAL",
-      "S14.13 the audit chain is keyed when the hub has an audit key: the plain SHA-256 chain does not verify it"
+      "S14.13 the audit chain is keyed when the hub has an audit key: the plain SHA-256 chain does not verify it",
+      "AU-6 with an audit key args is HMAC-SHA256(auditKey, canonical JSON); show.toast, show.highlight and stream.open are audited, cursor.* and show.clear are not"
     ]
   },
   {

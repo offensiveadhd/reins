@@ -9,6 +9,10 @@ The wire types are in [`packages/core/src/protocol.ts`](../packages/core/src/pro
 This document describes the behaviour behind them. The words MUST, SHOULD and MAY are
 normative.
 
+Conventions: a size in bytes counts the UTF-8 bytes of text. A length in characters counts
+UTF-16 code units unless code points are named. Strings that are hashed or MACed are
+taken as their UTF-8 bytes. base64url is RFC 4648 section 5 without padding.
+
 ## 1. Goals
 
 1. **Live control.** Commands take effect within one animation frame of arriving. Cursor
@@ -72,7 +76,8 @@ frames with strings for text frames and `Uint8Array` for binary frames. An assis
 that runs inside the browser uses this to reach a surface with no network at all.
 
 Every transport is wrapped as a `Link` (see `protocol.ts`). A link queues inbound
-messages until a handler is assigned.
+messages until a handler is assigned, at most 4096 messages and 16 MiB; past either bound
+it drops the queue and closes.
 
 ## 4. Framing
 
@@ -82,10 +87,16 @@ messages until a handler is assigned.
 **Binary frames** start with a kind byte. The only kind in 0.1 is the pointer frame
 (section 11).
 
-Limits (`DEFAULT_LIMITS`): text frame 256 KiB, binary frame 16 KiB. The hub announces
-its limits in `welcome`. A receiver MUST close with `E_TOO_LARGE` on an oversize frame
+Limits (`DEFAULT_LIMITS`): text frame 256 KiB (`maxText`), binary frame 16 KiB
+(`maxBinary`), `heartbeatMs` 15 000, `reqTimeoutMs` 15 000, `consentTimeoutMs` 60 000. The
+hub announces its limits in `welcome`. A size limit applies to a frame after its seal
+(section 5) is removed. A receiver MUST close with `E_TOO_LARGE` on an oversize frame
 and with `E_BAD_FRAME` on a frame that is not valid JSON, has an unknown `t`, or lacks
-a required field. Decoding validates shape: field presence and primitive types.
+a required field. To close with a code is to send `bye {code}` and then close the
+transport. A message too large for the transport to take at all (the hub's WebSocket
+accepts the frame limit plus a seal MAC: 44 more characters of text, 32 more bytes of
+binary) is closed by the transport without a `bye`, with WebSocket close code 1009.
+Decoding validates shape: field presence and primitive types.
 
 ## 5. Handshake and authentication
 
@@ -97,35 +108,52 @@ hub  → peer   welcome   { v, session, role, limits, proof? }      or   bye { c
 
 - `nonce` and `cnonce` are 32 random bytes, base64url, fresh per connection.
 - `auth.proof = b64url(HMAC-SHA256(key, "reins.v1.auth\n" + role + "\n" + kid + "\n" + nonce + "\n" + cnonce))`.
-  The key is the UTF-8 bytes of the shared secret. Secrets are 32 random bytes,
-  base64url. A secret never appears in a URL or a log.
+  The key is the UTF-8 bytes of the shared secret and the message the UTF-8 bytes of
+  the string, so a non-ASCII `kid` is hashed as UTF-8. A field that contains a line feed,
+  or that is not well-formed Unicode, makes the proof fail. Secrets are 32 random bytes, base64url. A secret never appears
+  in a URL or a log.
 - When the peer authenticated, `welcome.proof` is the same HMAC with the context
   `reins.v1.hub`. A peer that holds a key MUST verify it and close on mismatch. This
   defeats a process squatting on the hub's port.
 - The hub compares proofs in constant time, answers a failed hello with
   `bye {code:"E_AUTH"}`, and closes. A peer that sends anything but `hello` first, or
-  takes longer than 5 s, is closed.
-- A failed proof is answered after a delay: 200 ms, doubling with each failure in the
-  last minute, up to 3 s. A correct proof is never delayed and never refused because
-  others failed. At most 16 handshakes may be pending or waiting out a delay; further
-  connections are closed with `E_BUSY`.
+  takes longer than 5 s, is closed. Until a connection has authenticated, the hub holds
+  at most 16 inbound messages and 64 KiB from it, and closes it beyond that.
+- A failed proof (a missing or wrong proof, an unknown `kid`) is answered after a delay:
+  200 ms, doubling with each failure in the last minute, up to 3 s. Nothing more the
+  peer sends is kept; only its handshake slot is held until the delayed `E_AUTH`. A
+  correct proof is never delayed and never refused because others failed. At most 16
+  handshakes may be pending or waiting out a delay; further connections are closed with
+  `E_BUSY`.
 - Keys shorter than 32 characters are rejected when the hub is configured.
 
 **Sealed sessions.** When a peer authenticated with a key, every message after
-`welcome` is sealed in both directions, so a process relaying the connection cannot
-inject, alter, drop, reorder or replay anything.
+`welcome` is sealed in both directions. A process relaying the connection cannot inject,
+alter or reorder a message or replay one, and cannot drop one unless it also withholds
+everything after it in that direction: the next message fails to verify. Withholding the
+last messages of a direction is not detected; neither end notices until the heartbeat
+(section 6) drops the silent peer.
 
-- Both sides derive one key per direction from the shared secret and the handshake:
-  `k = HMAC-SHA256(key, context + "\n" + nonce + "\n" + cnonce + "\n" + b64url(SHA-256(helloText + "\n" + welcomeText)))`
-  with context `reins.v1.seal.peer` for what the peer sends and `reins.v1.seal.hub`
-  for what the hub sends. `helloText` and `welcomeText` are the exact frame strings,
-  so the keys only agree if both sides saw the same handshake.
+- Both sides derive one key per direction from the shared secret and the transcript
+  of the handshake:
+  `th = b64url(SHA-256(L(c) || c || L(h) || h || L(w) || w))` and
+  `k = HMAC-SHA256(key, context + "\n" + nonce + "\n" + cnonce + "\n" + th)`,
+  where c, h and w are the UTF-8 bytes of the `challenge`, `hello` and `welcome` frame
+  texts exactly as sent, and L(x) is the byte length of x as an unsigned 32-bit
+  big-endian integer. The context is `reins.v1.seal.peer` for what the peer sends and
+  `reins.v1.seal.hub` for what the hub sends, and `k` is the raw 32-byte HMAC output.
+  Both ends MUST derive the keys exactly this way, so that they agree only if both saw
+  the same three frames.
 - Each direction counts its messages from 0. The MAC of a message is
   `HMAC-SHA256(k, u64be(seq) || kind || payload)`, with kind `0x74` for text and `0x62`
-  for binary. The counter is never sent.
+  for binary; the payload of a text message is its UTF-8 bytes. The counter is never
+  sent.
 - A sealed text message is the base64url MAC (43 characters), `.`, then the text. A
   sealed binary message is the bytes followed by the 32 MAC bytes.
 - A message that does not verify closes the connection and is not delivered.
+- Text that is not well-formed Unicode (it holds a lone surrogate) MUST NOT be sealed or
+  opened: a sender refuses to seal it, a receiver treats it as a message that does not
+  verify, and a transcript text that is not well-formed fails the session with `E_AUTH`.
 - **Key confirmation.** Right after `welcome` the peer sends a sealed `ping`. The hub
   answers with a sealed `pong` and only then registers the peer and acts on anything
   that was in `hello`. The peer treats the session as established only when that
@@ -134,18 +162,23 @@ inject, alter, drop, reorder or replay anything.
 **Agents** MUST authenticate. Each agent credential has a `kid`, a key, and optional
 caps: allowed scopes, allowed surface origins, a session limit (4 by default). If the
 connection carries an `Origin` header (the agent is a browser page), that origin MUST
-be listed on the credential. The name shown to users is the credential's `name` when
-the operator set one, otherwise the name the agent declared, with control characters
-removed and cut to 64 characters.
+be listed on the credential (else `E_ORIGIN`). The name shown to users is the
+credential's `name` when the operator set one, otherwise the name the agent declared,
+with control characters (`\p{Cc}`) and the bidirectional marks and overrides (U+200E,
+U+200F, U+202A to U+202E, U+2066 to U+2069) removed and cut to 64 code points.
 
 **Surfaces** are identified by origin. The hub takes the origin from the WebSocket
 `Origin` header, or from the embedding code for in-page links, and MUST find it in the
-configured allowlist. Entries are exact origins, `scheme://host:*` for any port, or `*`.
-`hello.surface.url` MUST have that origin. A hub MAY also demand a surface key
-(`kid` = app id): `requireKey` makes it mandatory, and kiosk deployments SHOULD use it,
-because a local non-browser process can forge an `Origin` header. A hub MAY pin an app
-id to a manifest digest and refuse a surface whose manifest differs. Pinning catches
-a modified build of the app. It does not stop a forger, who can copy the manifest.
+configured allowlist (else `E_ORIGIN`). Entries are exact origins, `scheme://host:*` for
+any port, or `*`. `hello.surface.url` MUST have that origin. A hub MAY hold surface keys
+by app id (`kid` = app id). A surface whose manifest claims an app id the hub holds a key
+for MUST prove that key, whether or not the hub sets `requireKey`; without a proof it is
+refused with `E_AUTH` ("surface key required"). `requireKey` also refuses every surface
+without a key, and kiosk deployments SHOULD set it, because a local non-browser process
+can forge an `Origin` header. `SurfaceInfo.verified` is true only for a surface that
+proved a key. A hub MAY pin an app id to a manifest digest and refuse a surface whose
+manifest differs (`E_DENIED`). Pinning catches a modified build of the app. It does not
+stop a forger, who can copy the manifest.
 
 A surface that holds no key cannot check the hub's proof, so it cannot tell the hub
 from another process listening on the same port. Such a surface treats the hub as
@@ -154,7 +187,9 @@ from another process listening on the same port. Such a surface treats the hub a
 kiosk profile has nobody to ask, so a kiosk surface MUST hold a key. A link the app
 built itself (the in-page transport) counts as verified.
 
-Session ids (`a1`, `s1`) are labels. Nothing is authorised by knowing one.
+Session ids (`a1`, `s1`) are labels. Nothing is authorised by knowing one. They are
+assigned in sequence (`s1`, `s2`, ...), so an id reveals how many sessions of its kind
+connected before it; this is accepted.
 
 Either side sends `bye` before closing on purpose.
 
@@ -163,22 +198,56 @@ Either side sends `bye` before closing on purpose.
 `req {id, m, p}` is answered by exactly one `res {re, ok, r}` or
 `res {re, ok:false, e:{code, msg}}`. Ids count up from 1 per sender per connection.
 Error messages are short and safe to show to a model. They never contain stack traces,
-file paths or secrets.
+file paths or secrets. The codes (`ERROR_CODES`):
+
+| code | meaning |
+|---|---|
+| `E_BAD_FRAME` | malformed frame, unknown frame type, a frame out of place |
+| `E_VERSION` | no protocol version in common |
+| `E_AUTH` | missing or wrong proof, surface key required, key confirmation failed |
+| `E_ORIGIN` | the connection's origin, or `hello.surface.url`, is not allowed for the role |
+| `E_TOO_LARGE` | a frame, request, manifest, result or set of consent arguments over its limit |
+| `E_UNKNOWN_METHOD` | the method does not exist |
+| `E_BAD_ARGS` | params fail validation |
+| `E_NO_SURFACE` | no such surface id, or a surface the credential may not attach to |
+| `E_NOT_ATTACHED` | no live grant for this surface |
+| `E_SCOPE` | the grant lacks the method's scope, or no requested scope is permitted |
+| `E_DENIED` | policy says no |
+| `E_CONSENT` | the person refused, or the prompt timed out |
+| `E_PAUSED` | control is paused, the indicator cannot be shown, or the person is using the page |
+| `E_RATE` | a rate or admission limit, or a consent cool-off |
+| `E_NO_TARGET` | the target is not a live, exposed, enabled element, or is read-only |
+| `E_TIMEOUT` | the other side did not answer in time |
+| `E_GONE` | the other side disconnected |
+| `E_BUSY` | a capacity, a pending attach or consent prompt, or a peer that does not read |
+| `E_INTERNAL` | an unexpected failure, the audit log unavailable, a result that is not JSON |
+
+`bye` also takes `OK`. A receiver reads an unknown code in a `res` as `E_INTERNAL` and in
+a `bye` as `E_GONE`.
 
 An agent addresses a surface with `p.s`. The hub answers the methods in `HUB_METHODS`
-itself. Every other method is forwarded: the hub checks the grant, the scope
+itself: `hub.info`, `surfaces.list`, `surface.attach`, `surface.detach`, `stream.open`
+and `stream.close`. Every other method is forwarded: the hub checks the grant, the scope
 (`METHOD_SCOPE`) and the rate limit, strips `s`, and sends the request to the surface
 with `ag` set to the agent's session id, and `c:1` when the hub policy demands a human
-confirmation. The surface's answer is relayed back unchanged.
+confirmation. The surface's answer is relayed back unchanged. An unknown method is
+answered `E_UNKNOWN_METHOD` before any parameter is checked. A surface id that does not
+exist, and one naming a surface the credential may not attach to, get the same answer on
+every method that takes `s`: `E_NO_SURFACE`, with the same message. Params that cannot be
+put in canonical JSON (section 7), because they are nested more than 100 levels deep, are
+refused with `E_BAD_ARGS` and not forwarded.
 
 A request waits `reqTimeoutMs` for its answer, plus `consentTimeoutMs` when a consent
 prompt may be involved (`surface.attach`, `act`). On timeout the asker gets
 `E_TIMEOUT`. When a surface disconnects, its pending requests fail with `E_GONE`.
 
 Events are `evt {topic, d}`. A surface addresses one agent with `ag`, or omits it to
-reach every attached agent. The hub adds `s` when it relays. Agents opt into `ui`,
-`state`, `user` and `nav` with `sub`. `grant` and `surface` events need no
-subscription.
+reach every attached agent. The hub adds `s` when it relays, and relays an event only to
+live grants with the scope its topic needs: `ui`, `state` and `nav` need `observe`, and
+`user` goes to every live grant. A `grant` event from a surface is a revocation
+(section 8) and is not relayed. `surface` events come from the hub alone; one sent by a
+surface is dropped, as is an event with an unknown topic. Agents opt into `ui`, `state`,
+`user` and `nav` with `sub`. `grant` and `surface` events need no subscription.
 
 Either side sends `ping {ts}` after `heartbeatMs` of silence. The answer is
 `pong {ts}` with the same value. A peer silent for 2.5 × `heartbeatMs` is dropped.
@@ -194,8 +263,14 @@ A surface describes itself in `hello.surface.manifest`:
 - `exposure` and `profile`: what the UI tree exposes and which policy profile runs.
 
 Names match `NAME_PATTERN`. A manifest is at most 64 KiB, 256 actions, 64 views. The
-hub validates it and computes `digest`, the base64url SHA-256 of its canonical JSON
-(keys sorted, no whitespace).
+hub validates it and computes `digest`, the base64url SHA-256 of its canonical JSON.
+
+**Canonical JSON** (also used by the audit log) is JSON without whitespace, with object
+keys sorted by UTF-16 code units, strings and finite numbers written as ECMAScript
+`JSON.stringify` writes them (the shortest form that reads back as the same number, so
+`1e+21`, `0.1`, and `0` for -0), other numbers as `null`, and properties whose value is
+undefined left out. For JSON input this is the serialisation of RFC 8785. A value nested
+more than 100 levels deep has no canonical JSON.
 
 The **prompt card** is the text an assistant is given so it can drive the app. It is
 rendered from the manifest by `renderCard` and is the same wherever it is produced:
@@ -218,9 +293,25 @@ chart(title: str, series: [{label: str, value: num}]). Bar chart panel.
 cart: items and totals
 ```
 
-Signature syntax: `name: type`, `?` marks optional, enums as quoted alternatives,
-`int a..b` and `num a..b` for ranges, `str`, `bool`, `[T]` for arrays, `{...}` for
-objects. The decision tag is what policy says for that action. `allow` has no tag.
+Rendering, line by line: `# Reins surface`, then ` <s>` when the surface is known, then
+`: <app.name>`, ` <app.version>` if there is one, and ` (<app.id>)`; the app description,
+if any; `origin <origin>` (when the surface is known), `profile <profile>` and
+`scopes <scopes>` (when the granted scopes are known, in canonical order), joined by
+` | `; the fixed line shown above. Then, for each of actions, views and state that is
+not empty, an empty line, the heading (`## actions`, `## views`, `## state`) and one
+line per entry in manifest order. An action line is the name, its signature,
+` -> <returns>` if any, ` [<decision>]` unless the decision is `allow`, and
+`. <description>`. A view line is the name, its signature and `. <description>`. A state
+line is `<name>: <description>`, or the name alone. Free text is put on one line first:
+every run of whitespace and control characters becomes one space and the ends are
+trimmed. The manifest behind the example is in `conformance/vectors/manifest.json`.
+
+Signature syntax: the params of an object schema in declaration order inside
+parentheses, `()` without params. Each is `name: type`, with `?` after the name when it
+is not required. Types: enums as JSON strings joined by `|`, `str`, `int` and `num` with
+` a..b` when a range is given (either end may be missing), `bool`, `[T]` for arrays,
+`{name: T, ...}` for objects. The decision tag is what policy says for that action.
+`allow` has no tag.
 
 A manifest names its profile but does not carry policy overrides, so a card rendered
 on the agent side shows the profile's decision for each risk tier. Where an app
@@ -251,20 +342,33 @@ Scopes, in canonical order:
    (`allow`, `confirm` with an on-screen prompt, `deny`), and answers
    `{scopes, ttlMs}`. A refusal is `E_CONSENT` or `E_DENIED`.
 4. The hub records the grant with expiry `min(hub ttl, surface ttl)` and returns
-   `{grant, surface, manifest}`.
+   `{grant, surface, manifest}`. An answer that is malformed, or grants none of the
+   scopes asked for, is `E_INTERNAL` or `E_SCOPE`, and the hub sends the surface
+   `detach {why:"hub"}`.
 
 Attach is bounded, because each one may put a prompt in front of a person. The hub
-forwards one attach at a time per agent session per surface (`E_BUSY` for a second)
-and allows a credential a burst of 3 attaches per surface, then one every 2 s
-(`E_RATE`). The surface asks even when its policy says `allow` if the hub is
-unverified, or if the user has pressed Stop since the page loaded.
+forwards one attach at a time per credential and surface, across all of the
+credential's sessions (`E_BUSY` for another), and allows a credential a burst of 3
+attaches per surface, then one every 2 s (`E_RATE`). When an agent session disconnects
+while its attach is pending, the hub sends the surface `detach {why:"agent"}`, which
+withdraws the prompt. The surface asks even when its policy says `allow` if the hub is
+unverified, or if the user has pressed Stop, or a revocation after refusals (section 12)
+has happened, since the page loaded.
 
 One agent holds at most one grant per surface. Attaching again replaces it. A grant
-ends when the agent detaches or disconnects, when the surface disconnects, when it
-reaches `exp`, after `idleMs` without a request, or when the user presses Stop. The
-hub tells the surface with `detach {why}` and the agent with a `grant` event. A request
-without a live grant fails with `E_NOT_ATTACHED`. A request whose scope the grant
-lacks fails with `E_SCOPE`.
+ends, and the hub tells each side, as follows:
+
+| the grant ends because | the surface gets | the agent gets |
+|---|---|---|
+| the agent sends `surface.detach` | `detach {why:"agent"}` | the answer `{}` |
+| the agent disconnects | `detach {why:"agent"}` | |
+| the surface disconnects | | `evt surface {kind:"gone"}`, like every agent that may attach to it |
+| it reaches `exp`, or `idleMs` passes without a request | `detach {why:"expired"}` | `evt grant {kind:"expired"}` |
+| the surface sends `evt grant {kind:"revoked"}` (Stop, or refusals, section 12), with `ag` for one agent, without for all | | `evt grant {kind:"revoked"}` |
+| a new attach by the same agent replaces it | | the new attach result |
+
+A request without a live grant fails with `E_NOT_ATTACHED`. A request whose scope the
+grant lacks fails with `E_SCOPE`.
 
 ## 9. Methods
 
@@ -302,24 +406,30 @@ Surface behaviour:
   schema (`E_BAD_ARGS` with the failing path). Policy decides by the action's risk and
   overrides: `deny` is `E_DENIED`; `confirm`, or a request carrying `c:1`, shows a
   consent prompt and a refusal is `E_CONSENT`. Then the handler runs. Its result MUST
-  be JSON and at most 32 KiB, else `E_TOO_LARGE`. A handler that throws yields
-  `E_INTERNAL` with a generic message, unless it throws a `ReinsError`.
+  be JSON and at most 32 KiB: a larger one is `E_TOO_LARGE`, a value JSON cannot hold
+  (a cycle, a BigInt) is `E_INTERNAL` ("result is not JSON"), and parts that
+  `JSON.stringify` drops (undefined, functions) are left out. A handler that throws
+  yields `E_INTERNAL` with a generic message, unless it throws a `ReinsError`.
 - **ui.click.** Resolves the handle, scrolls it into view, dispatches pointer and mouse
   events and the click. Disabled elements fail with `E_NO_TARGET`.
 - **ui.type.** Focuses the element, optionally clears it, sets the value through the
   native setter and dispatches `input` and `change`. `enter` then sends Enter and
   submits the enclosing form. A private field fails with `E_DENIED` unless
-  `policy.privateInput`.
+  `policy.privateInput`. A target that takes no text is `E_BAD_ARGS`; a read-only
+  (`readonly`, `aria-readonly="true"`) or disabled one is `E_NO_TARGET`.
 - **ui.select.** Chooses an option of a `<select>` by value or label.
 - **ui.scroll.** Scrolls the element or the page by `dx, dy`, to `top` or `bottom`, or
   brings `h` into `view`.
 - **ui.key.** Dispatches one key from `UI_KEYS` on `h` or the focused element.
+  Backspace, Delete and Space on a read-only or disabled target fail as `ui.type` does
+  (`E_NO_TARGET`). Tab moves focus as the browser would among exposed elements, and
+  never to a private one unless `policy.privateInput`.
 - **cursor.move.** Animates the virtual cursor to a target or, when
   `policy.coordinates`, to a point. Answers when the motion ends, or at once with
   `wait:false`. When the cursor is visible, `ui.click`, `ui.type` and `ui.select` glide
   it to their target first.
-- **cursor.set.** Shows or hides the cursor, sets its label (at most 40 chars) and
-  colour (`COLOR_PATTERN`).
+- **cursor.set.** Shows or hides the cursor, sets its label and colour
+  (`COLOR_PATTERN`). A label longer than 40 characters is `E_BAD_ARGS`.
 - **show.toast / show.highlight / show.clear.** Driver-rendered overlays. Text is
   always inserted as text.
 - **show.view.** Validates `data` against the view's schema and calls the app's
@@ -336,15 +446,24 @@ Surface behaviour:
 - **Ordering.** A surface runs commands that change the page one at a time, in arrival
   order. `observe`, `read` and `state.get` are answered immediately.
 - **Pause.** While the user has paused control, every method outside
-  `READ_ONLY_METHODS` fails with `E_PAUSED`.
+  `READ_ONLY_METHODS` (`observe`, `read`, `state.get`, `sub`, `unsub`) fails with
+  `E_PAUSED`.
+- **Prompt up.** While a consent prompt is showing or queued, every method outside
+  `READ_ONLY_METHODS`, from every agent, fails with `E_BUSY`, and pointer frames are
+  dropped (their credit is returned). `attach`, `detach` and `stream.close` still work.
+  The page cannot change between the person reading a prompt and answering it.
 - **Checks hold across waits.** A command that waited (for a cursor glide, a consent
   prompt, or the person to stop typing) checks again, right before it acts, that the
-  grant is live, control is not paused and the indicator is usable. Stop or Pause
-  pressed during a glide means the click never happens.
+  grant is live, control is not paused, no consent prompt is up (except for the action
+  just approved) and the indicator is usable. Stop or Pause pressed during a glide means
+  the click never happens.
 - **Private targets.** Every command that synthesises input (`ui.click`, `ui.type`,
   `ui.select`, `ui.key` on any key, `ui.scroll` aimed at an element), and a click on
   the label of a private control, fails with `E_DENIED` on a private target unless
-  `policy.privateInput`.
+  `policy.privateInput`. So does a command that would change a private control it does
+  not target: `ui.type` with `clear` on an editable element that contains private
+  elements, a radio whose group has a private member, and a reset control whose form
+  holds a private field.
 - **Pointer stream.** `stream.open` fails with `E_DENIED` when `policy.coordinates` is
   off, at the hub and at the surface.
 
@@ -370,15 +489,25 @@ appears with state `private` and never carries `val`. Besides `private` it repor
 only `disabled` and `focused`, never `checked` or `selected`. Its text is never
 returned by `read`. Privacy is sticky: an element that was ever private stays private
 for its lifetime, so a "show password" toggle that changes the input's type exposes
-nothing.
+nothing. It also survives a node swap. A text field (a `textarea`, an `input` of type
+text, search, email, tel, url, password or number, or a `contenteditable` element) is
+private for its lifetime when it has the same non-empty `id`, `name` or `data-reins-id`
+as one of the last 32 private text fields that left the document, or when it is
+inserted under the same parent as one of them within one second of its removal.
 
 **Hidden text.** Text of an element with `visibility: hidden` or `collapse` is left
 out of `read` and out of names, while its visible descendants are still read.
 
 **Fields.** `role` is the ARIA role, explicit or implied by the tag. `name` follows a
 simplified accessible-name order: `data-reins-label`, `aria-label`, `aria-labelledby`,
-`<label>`, `placeholder`, `alt`, `title`, text content. `val` is the current value of
-a form control. Names are cut to 120 characters and values to 200.
+`<label>`, `placeholder`, `alt`, `title`, text content. A `<label>` or an
+`aria-labelledby` reference counts only when it is inside the root and neither it nor an
+ancestor is private, ignored, hidden or inert. A node inside a private subtree, or itself
+marked `data-reins="private"`, is named only by `data-reins-label`. A field that is
+private for another reason (its type, its `autocomplete`, a swap) is named by its
+attributes and labels, never by `alt`, its value or its content. `val` is the current
+value of a form control. Names are cut to 120 characters and values to 200, never inside
+a surrogate pair.
 
 **Handles** are `e` plus a base36 counter, assigned when an element is first seen and
 kept for its lifetime.
@@ -393,9 +522,15 @@ at most once per 100 ms, and asks for the delta when it wants it.
 **Applying a delta.** Ops apply in order. A `set` whose handle is already in the tree
 replaces that node in place. A `set` with a new handle is inserted right after the
 node of the preceding op when that op was a `set`, and at the front of the list
-otherwise. To place a new node, a delta may therefore repeat an unchanged neighbour
-as an anchor. `diffNodes` and `applyOps` implement this rule and every implementation
-MUST use them, or match them exactly.
+otherwise. A `del` removes the node with its handle, and does nothing when there is
+none; either way a new handle right after it goes to the front. To place a new node, a
+delta may therefore repeat an unchanged neighbour as an anchor. A sender emits only
+`set` and `del`: `diffNodes` first deletes every handle that is gone or has moved (is
+not on a longest run of surviving nodes that keep their old order), then
+walks the new tree in order, sending every node that changed, moved or is new, each moved
+or new node right after a `set` of its predecessor (the first node of the tree right
+after the deletes). `diffNodes` and `applyOps` implement this
+rule and every implementation MUST use them, or match them exactly.
 
 **Text rendering.** `renderTree` and `renderOps` turn observations into the compact
 form a model reads, one node per line, children indented one space under `p`:
@@ -407,7 +542,14 @@ e3 textbox "Name" = "Dana" [focused]
  e4 checkbox "Extra shot" [checked]
 ```
 
-Deltas use `+` for a new node, `~` for a replaced one and `-` for a removed handle.
+A node line is the handle and the role, then ` "<name>"` when the name is not empty,
+` #<id>`, ` = "<val>"`, ` [<states>]` (space-separated) and ` @x,y,w,h`, each only when
+present. Names and values are JSON strings. The handle, role, id and states are printed
+bare when they match `[A-Za-z0-9_][A-Za-z0-9_.:-]*`, and as JSON strings otherwise.
+Delta lines are `+ <node line>` for a new node, `~ <node line>` for a replaced one and
+`- <h>` for a removed handle. A handle deleted and set again in the same delta (a move)
+shows only its `~` line. Rendered against the tree the delta applies to, an anchor that
+changes nothing shows no line.
 
 **State.** An app exposes named state with a getter. `state.get` returns current
 values. A subscribed agent gets `evt state {name, patch}`, an RFC 7396 merge patch
@@ -420,13 +562,28 @@ display rate along a curved path with ease-in-out timing. Without `ms` the durat
 follows distance: `clamp(120 + 110 * log2(1 + d / 40), 120, 900)` milliseconds.
 
 **Pointer stream.** For live trajectories an agent opens a channel with `stream.open`
-and sends binary pointer frames (layout in `protocol.ts`). Points are viewport
-fractions with a millisecond delta each. The stream is visual, like the rest of the
-`cursor` scope.
+and sends binary pointer frames. Points are viewport fractions with a millisecond delta
+each. The stream is visual, like the rest of the `cursor` scope. The frame layout, with
+every integer little-endian:
+
+| offset | size | field |
+|---|---|---|
+| 0 | u8 | kind: `0x01` (`BIN_POINTER`) |
+| 1 | u8 | flags: `0x01` `PTR_FLAG_DROPPABLE`, `0x02` `PTR_FLAG_END` |
+| 2 | u16 | `ch`, the channel `stream.open` returned |
+| 4 | u32 | `seq` of the first point; each later point adds 1 |
+| 8 | u16 | `n`, the number of points |
+| 10 | 6 × n | the points, each u16 `x`, u16 `y`, u16 `dt` |
+
+A fraction f is sent as round(f × 65535) after clamping f to 0..1 (a non-finite f as 0),
+rounding halves up, and read back as u / 65535. `dt` is milliseconds since the previous
+point, rounded and clamped to 0..65535. A frame holds at most 2729 points (16 KiB). A
+binary frame whose kind is not `0x01`, or whose length is not exactly 10 + 6 × n, is
+not a pointer frame and is dropped.
 
 *Credit.* The surface answers `stream.open` with an initial credit in points
-(`PTR_INITIAL_CREDIT`). A sender MUST NOT have more unacknowledged points outstanding
-than its credit. As the surface plays points back it returns credit with
+(`PTR_INITIAL_CREDIT`, 512). A sender MUST NOT have more unacknowledged points
+outstanding than its credit. As the surface plays points back it returns credit with
 `flow {ch, credit}`, batched: it sends a `flow` once at least a quarter of the window
 has been consumed. The hub relays `flow` to the agent and closes a stream that
 overruns its credit.
@@ -439,16 +596,24 @@ duration. The first and last points are never dropped.
 *Receiver playback.* The driver queues points and plays them on animation frames,
 interpolating between points by `dt`. When the queue holds more than 120 ms of motion
 it plays faster, in proportion to the lag and up to 4×, so the cursor converges on the
-live position instead of falling behind.
+live position instead of falling behind. Pause and Stop stop the cursor where it is and
+discard the queued points, returning their credit.
 
 *Drop policy.* Frames flagged `PTR_FLAG_DROPPABLE` MAY be dropped by the hub when the
-surface's send buffer exceeds 256 KiB. A frame flagged `PTR_FLAG_END` is never dropped.
-`seq` lets the receiver notice a gap, which it bridges with a straight segment.
+surface's send buffer exceeds 256 KiB; the hub then returns their credit to the agent.
+A frame flagged `PTR_FLAG_END` is never dropped. `seq` lets the receiver notice a gap,
+which it bridges with a straight segment.
 
-*Rate.* The hub caps a stream at `policy.pointerRate` points per second and closes it
-with `E_RATE` beyond that. Every forwarded frame costs at least one point of rate. A
-frame with no points is dropped unless it carries `PTR_FLAG_END`. A stream whose
-surface stops reading, so that more than 1 MiB is waiting to be sent, is closed.
+*Rate.* The hub caps the points of all pointer streams one credential has open on one
+surface, across all its sessions, at `policy.pointerRate` per second (a token bucket
+with a burst of one second). Every forwarded frame costs at least one point of rate. A
+frame with no points is dropped unless it carries `PTR_FLAG_END`. A stream that goes
+beyond the rate, overruns its credit, or whose surface stops reading so that more than
+1 MiB is waiting to be sent, is closed: the hub sends the surface `stream.close`, drops
+later frames on the channel and relays no more credit. The agent is not told at once:
+its `stream.close` for that channel answers `E_RATE`, and until it sends that the stream
+counts toward its open streams. An agent that gives up on a stream, for example because
+no credit arrived in time, MUST still send `stream.close` for it.
 
 **Command batching.** The driver runs queued commands at the start of each animation
 frame and stops when the frame has used 6 ms, so a burst of commands never blocks
@@ -468,6 +633,12 @@ A `Policy` (see `protocol.ts`) is a profile plus overrides. Three profiles exist
 | raw coordinates | yes | yes | no |
 | navigation | same origin | same origin | off |
 | user controls | pause, stop | pause, stop | pause |
+| remember approvals (`consent.remember`) | session | never | never |
+| `consent.timeoutMs` | 60 s | 60 s | 30 s |
+| `human.yieldMs` | 600 ms | 800 ms | 400 ms |
+| grant `ttlMs` / `idleMs` | 8 h / 30 min | 2 h / 15 min | 8 h / 5 min |
+| `rates` per second: observe, act, ui, cursor, show, nav | 30, 30, 60, 120, 30, 2 | 20, 20, 40, 60, 20, 1 | 20, 10, 0, 60, 10, 0 |
+| `pointerRate` per second | 4000 | 2000 | 2000 |
 
 **Action decisions.** `decideAction` looks for an override in `policy.actions`: exact
 name first, then the longest matching `prefix.*`. Without one it uses
@@ -482,32 +653,54 @@ are the hub's job. Exposure, privacy, consent and human control are the surface'
 arguments as text. It lives in a closed shadow root owned by the driver and accepts
 only trusted input events, so an agent cannot approve its own request. An unanswered
 prompt is a refusal after `consent.timeoutMs`. With `remember: session` an approved
-action is not asked again under the same grant, unless the hub sent `c:1`. An app MAY
-supply its own consent handler, for example an attendant PIN on a kiosk.
+action is remembered once its handler has run, and is not asked again under the same
+grant unless the hub sends `c:1`. The approval then covers that action name with any
+arguments, which is why only the `open` profile remembers by default. An app MAY
+supply its own consent handler, for example an attendant PIN on a kiosk; it gets the
+request as data, and the display rules below are those of the driver's own prompt.
 
-- *What is approved is what runs.* The prompt lists every argument. A long string is
-  shortened on its own, with a marker saying how much is hidden. Invisible and
-  direction-changing characters are shown escaped. Arguments that cannot be shown in
-  full (more than 40 entries, nesting deeper than 4, or more than 6000 characters) are
-  not put to the person at all: the request fails with `E_TOO_LARGE`.
+- *What is approved is what runs.* The prompt lists every argument in full and
+  shortens nothing: indented JSON, two spaces per level, `"key": value` in objects.
+  Every code point in `\p{C}`, in `\p{Z}` other than U+0020, in
+  `\p{Default_Ignorable_Code_Point}`, and U+2800 is shown as a `\u{XXXX}` escape
+  (hexadecimal, upper case), in the arguments and in every other string an agent or
+  the hub wrote that the overlay shows: agent names, the attach reason, toasts and their
+  captions, cursor and highlight labels. Arguments that cannot be shown in full are not
+  put to the person at all: more than 40 object keys and array items in total,
+  containers nested deeper than 4, a rendered listing of more than 2000 code points
+  (escapes and indentation included), or a value that is not JSON. The request fails
+  with `E_TOO_LARGE`. A card taller than the screen scrolls, and Allow stays inactive
+  until the person has scrolled to its end.
 - *Bounded.* One pending prompt per agent and four in total. More fail with `E_BUSY`.
+- *Cool-off.* After a refusal or a timeout, that agent's action prompts, and attach
+  prompts from any agent, are refused with `E_RATE` for 2 s, doubling with each further
+  refusal or timeout up to 60 s. An approval resets it. Three explicit refusals in a row
+  of one agent's action prompts revoke its grant as Stop does, and the third request
+  fails with `E_CONSENT`; timeouts do not count toward the three.
 - *No accidental approval.* Allow ignores clicks and keys for the first 500 ms after
   the prompt appears, and shows that it is not yet active.
+- *No silent swap.* A prompt withdrawn while it is showing (its agent detached or
+  disconnected) becomes a "Request withdrawn" notice with no Allow button for 1.5 s
+  before any next prompt.
 - *Honest about the hub.* When the hub is unverified the prompt says so.
 
 **Human control.** While an agent is attached the driver shows an indicator naming
 it, with Pause and Stop when the policy enables them. Pause holds every command that
 changes the page. Stop revokes the grant: the surface sends `evt grant {kind:"revoked"}`
-and the hub ends the grant. After Stop, every later attach on that page needs the
-person's approval until the page is reloaded. After any trusted pointer, key, wheel
-or touch input the driver holds input-synthesising commands for `human.yieldMs` and
+and the hub ends the grant. After Stop, or a revocation after refusals, every later
+attach on that page needs the person's approval until the page is reloaded. Trusted
+pointer, key, wheel and touch input (a pointer move only with a button down) holds
+input-synthesising commands: every `ui.*` command waits until there has been no such
+input for `human.yieldMs`, then runs, and fails with `E_PAUSED` if the person keeps
+using the page for 5 s. The first such input after a quiet period of `human.yieldMs`
 emits `evt user {kind:"override"}`.
 
 The indicator has to stay visible and usable. A modal dialog or a fullscreen element
 covers the rest of the page and makes it inert, so while one is open the driver moves
-its overlay inside it. Whenever the overlay cannot be shown where the person can see
-and use it, every method outside `READ_ONLY_METHODS`, and attach, fails with
-`E_PAUSED`.
+its overlay inside it. The indicator also stays above a consent prompt's backdrop, so
+Pause and Stop work while a prompt is up. Whenever the overlay cannot be shown where
+the person can see and use it, every method outside `READ_ONLY_METHODS`, and attach,
+fails with `E_PAUSED`.
 
 Toasts are agent-written, so each one carries a caption naming the agent that sent it.
 
@@ -519,32 +712,52 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
 
 - **Rate limits.** One token bucket per credential, surface and scope, sized by
   `policy.rates`, with a burst of one second, shared by all of that credential's
-  sessions. Over the limit: `E_RATE`.
+  sessions. `hub.info` and `surfaces.list` share one bucket per credential: 10 a
+  second, burst 20. Over a limit: `E_RATE`.
 - **Capacity.** At most 64 surfaces, 32 agents, 4 sessions per credential and 8 open
-  streams per agent by default. Beyond that: `E_BUSY`.
+  streams per agent by default. Beyond that: `E_BUSY`. A peer whose send buffer at the
+  hub holds more than max(8 MiB, 4 × `maxText`) after a send is not reading: it is sent
+  `bye {code:"E_BUSY"}` and closed.
+- **Admission.** Surface connections from an allowed origin are admitted by a token
+  bucket per origin, `surfaceAdmission.rate` a second (default 2) with a burst of
+  `surfaceAdmission.burst` (default 2 × the surface capacity), and by one for all
+  origins together with 5 × the rate and 2 × the burst. A full hub answers `E_BUSY`
+  first; an attempt without a token is `E_RATE`. Agent sessions are admitted after a
+  correct proof by a bucket per credential, `agentAdmission.rate` a second (default 2),
+  burst `agentAdmission.burst` (default 20), else `E_RATE`.
+- **Configuration.** A hub refuses malformed configuration at start: a field of the
+  wrong type, a key shorter than 32 characters, a limit that is not a positive number.
+  A restriction that is present but mistyped never means "any".
 - **Surface events and listing.** An agent hears about a surface only if its
   credential may attach to it. Without a live grant that includes `observe`, the
   `SurfaceInfo` it gets is reduced: `url` is the origin and `title` is the app's name.
   The full URL and title go only to agents holding such a grant. `evt surface` with
   kind `added` or `gone` goes to every agent that may attach; `changed` goes only to
-  agents holding a grant on that surface.
+  agents holding a grant on that surface. For an agent, `hub.info` counts only the
+  surfaces it may attach to and only its own credential's sessions.
 - **Audit.** The hub appends one record for each connection, attach, detach, grant
-  end, every refused request, and every `act`, `ui.*`, `nav.*` and `show.view`
-  request. A record has `seq`, `ts`, `kind`, agent, surface, method, action name,
-  outcome, the SHA-256 of the canonical args, the duration, `prev` and `hash`.
-  Arguments are logged as a digest, never in clear.
-  - *Chain.* `hash = sha256(prev + "\n" + canonicalJson(record without hash))`, or an
-    HMAC-SHA256 of the same input when the hub has an audit key. The unkeyed chain
-    shows corruption and careless edits. Only the keyed chain shows an edit by
-    someone who can write the file. Truncation shows only against the **head**
-    (`{seq, hash}` of the last record), which the hub writes next to the log and
-    which should be kept somewhere the log's writer cannot change. A hub refuses to
+  end, every refused request, and every `act`, `ui.*`, `nav.*`, `show.view`,
+  `show.toast`, `show.highlight`, `stream.open` and `surface.attach` request.
+  `cursor.*`, `show.clear` and pointer frames are not audited. A record has `seq`
+  (counting from 1), `ts`, `kind`, agent, surface, method, action name, outcome,
+  `args`, the duration, `prev` and `hash`. `args` covers the request params without `s`:
+  `b64url(HMAC-SHA256(auditKey, canonical JSON))` when the hub has an audit key, else
+  `b64url(SHA-256(canonical JSON))`. Arguments are never logged in clear; without a key,
+  a reader of the log can still test guesses of low-entropy arguments against `args`.
+  - *Chain.* `hash = b64url(SHA-256(prev + "\n" + canonicalJson(record without hash)))`,
+    or `b64url(HMAC-SHA256(auditKey, ...))` of the same input when the hub has an audit
+    key. `prev` is the `hash` of the record before, and the empty string for the first
+    record. The unkeyed chain shows corruption and careless edits. Only the keyed
+    chain shows an edit by someone who can write the file. Truncation shows only against
+    the **head** (`{seq, hash}` of the last record), which the hub writes next to the log
+    and which should be kept somewhere the log's writer cannot change. A hub refuses to
     continue a log whose chain or head does not verify.
   - *Recorded before it happens.* For a request that is audited when it succeeds, an
     `accepted` record is written before the request is forwarded, and the outcome
     record that follows refers to it with `ref`.
   - *Fail closed.* When the log cannot be written, or more than 1000 records are
-    waiting, audited requests and attach fail with `E_INTERNAL`.
+    waiting, audited requests and attach fail with `E_INTERNAL`. Requests that are not
+    audited are still served.
   - *Bounded.* At most 20 refusal records per second per connection and 20
     failed-connection records per second overall. The excess is counted and written
     as one `suppressed` record.
@@ -563,7 +776,7 @@ model behind them.
 3. Secrets are never placed in URLs, never logged, and stored in files only the
    owner can read.
 4. Surfaces are admitted by origin allowlist, and by key where the deployment
-   requires it.
+   requires it or holds a key for the app id they claim.
 5. Every forwarded request is checked against a live grant, its scope and its rate.
 6. The surface re-checks every request against the app's policy.
 7. Arguments are validated against a schema before any handler runs. Undeclared
@@ -576,7 +789,8 @@ model behind them.
     hub's cooperation.
 12. Errors carry no internals. Observations are size-bounded.
 13. The audit log is append-only and hash-chained, keyed where the deployment needs
-    to detect edits, and the hub stops acting when it cannot record.
+    to detect edits, and the hub refuses attach and every audited request while it
+    cannot record.
 14. Everything a surface reports (names, values, text) is untrusted input to the
     agent and is presented to a model as data.
 
@@ -604,7 +818,7 @@ schemaSignature(schema: Schema | undefined): string                   // "(sku: 
 
 // manifest
 validateManifest(m: unknown): Manifest                         // throws E_BAD_ARGS / E_TOO_LARGE
-canonicalJson(v: unknown): string
+canonicalJson(v: unknown): string                              // section 7; throws E_BAD_ARGS when nested deeper than 100, cyclic or BigInt
 manifestDigest(m: Manifest): Promise<string>
 renderCard(m: Manifest, ctx?: { surface?: SurfaceInfo; scopes?: Scope[]; policy?: Policy }): string
 
@@ -652,7 +866,7 @@ portLink(port: MessagePortLike): Link
 
 // rpc
 class Peer {
-  constructor(link: Link, handlers: PeerHandlers, opts?: { limits?: Partial<Limits>; now?: () => number })
+  constructor(link: Link, handlers: PeerHandlers, opts?: { limits?: Partial<Limits>; now?: () => number; maxBuffered?: number })   // over maxBuffered bytes waiting after a send: bye E_BUSY
   request<R = unknown>(m: string, p?: object, opts?: { timeoutMs?: number; ag?: string; c?: 1 }): Promise<R>
   event(topic: Topic, d?: unknown, extra?: { s?: string; ag?: string }): void
   sendBinary(bytes: Uint8Array): void
@@ -674,9 +888,9 @@ clientConnect(link: Link, hello: { role: Role; name: string; kid?: string; key?:
 clientHandshake(link, hello, opts?): Promise<WelcomeFrame>     // unauthenticated sessions only; rejects when given a key
 
 // sealed sessions
-deriveSealKeys(key: string, t: { nonce; cnonce; helloText; welcomeText }, side: 'peer' | 'hub'): Promise<SealKeys>   // directional keys from the secret and the handshake
+deriveSealKeys(key: string, t: { nonce; cnonce; challengeText; helloText; welcomeText }, side: 'peer' | 'hub'): Promise<SealKeys>   // directional keys from the secret and the transcript; E_AUTH on a text that is not well-formed
 sealLink(link: Link, keys: SealKeys): Link                     // a Link that seals what it sends and opens what it receives
-hubSeal(link: Link, handshake: { key; nonce; cnonce; helloText; welcomeText }, opts?): Promise<Link>   // the hub's half, with key confirmation
+hubSeal(link: Link, handshake: { key; nonce; cnonce; challengeText; helloText; welcomeText }, opts?): Promise<Link>   // the hub's half, with key confirmation
 ```
 
 `clientConnect` runs the handshake and, when a key was used, returns the sealed link
@@ -703,12 +917,14 @@ interface BrokerConfig {
   audit?: AuditSink
   auditKey?: string                              // keys the audit chain with HMAC-SHA256
   maxSurfaces?: number; maxAgents?: number; maxStreams?: number
+  surfaceAdmission?: { rate?: number; burst?: number }   // per origin; defaults 2/s, 2 x maxSurfaces
+  agentAdmission?: { rate?: number; burst?: number }     // per credential; defaults 2/s, 20
   now?: () => number
 }
 interface LinkMeta { origin?: string; remote?: string }
-interface AuditSink { write(record: AuditRecord): void }   // throwing means the log is unavailable
+interface AuditSink { write(record: AuditRecord): void; readonly last?: { seq: number; hash: string } }   // throwing means the log is unavailable
 class Broker {
-  constructor(config: BrokerConfig)              // throws on keys shorter than 32 characters
+  constructor(config: BrokerConfig)              // throws a TypeError on malformed configuration, keys shorter than 32 characters included
   accept(link: Link, meta?: LinkMeta): void      // runs the hub side of the handshake, then serves the peer
   info(): HubInfo
   auditHead(): { seq: number; hash: string } | undefined
@@ -721,17 +937,32 @@ verifyAuditChain(records: AuditRecord[], opts?: { key?: string; head?: { seq: nu
 // @reins/hub: Node only
 interface HubOptions extends BrokerConfig { host?: string; port?: number; auditFile?: string }
 startHub(opts: HubOptions): Promise<{ broker: Broker; port: number; url: string; close(): Promise<void> }>
-fileAudit(path: string, opts?: { key?: string; head?: { seq: number; hash: string } }): AuditSink   // verifies an existing log first, throws if it is broken
+fileAudit(path: string, opts?: { key?: string; head?: { seq: number; hash: string } }): AuditSink   // one JSON record per line; verifies an existing log first, throws if it is broken
 ```
+
+`fileAudit` treats an existing log like a secret file first: it is refused on POSIX if
+group or others have any permission on it, and restricted to the current user again on
+Windows. It then reads the log in chunks and refuses it when a line is longer than
+1 MiB, the last line is incomplete, or the chain or the head does not verify.
 
 CLI: `reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
 [--config hub.json] [--token-file <path>] [--surface-key <appId>=<path>]... [--require-key]
 [--audit <path>] [--audit-key-file <path>]`. With no agent configured it creates one
 credential (`kid` `default`) and writes the secret to the token file (default
-`.reins/token`). Secret files that do not exist are created with a random key. Secret
-files and the audit log are restricted to the current user, by file mode on POSIX and
-by ACL on Windows. The hub prints file paths, never secrets. With `--audit` it keeps
-the chain's head in `<path>.head`.
+`.reins/token`). A malformed configuration stops it with "invalid configuration ...".
+Secret files that do not exist are created with a random key: written inside a new
+temporary directory next to the file that is restricted to the current user first, then
+hard-linked into place (moved, on a volume without hard links); a file that appears
+meanwhile is not overwritten. An existing secret file is refused on
+POSIX if group or others have any permission on it, and restricted again at start on
+Windows. Secret files, a new audit log and the directories the hub creates are restricted
+to the current user, by file mode on POSIX and by ACL on Windows, where `icacls` is run
+from `%SystemRoot%\System32`. There the hub removes inherited entries and also every
+entry set on the file itself for anyone but the current user (SYSTEM and Administrators
+included), then reads the ACL back and requires that only the current user's entry
+remains. A failure to restrict stops the hub. The hub prints file
+paths, never secrets. With `--audit` it keeps the chain's head in `<path>.head`, replaced
+through a temporary file and a rename.
 
 ### `@reins/driver` (browser)
 
@@ -773,6 +1004,7 @@ when the profile is `kiosk` and the driver would dial a hub without a `key`.
 
 ```ts
 connect(options: { url?: string; link?: Link; kid?: string; key?: string; name?: string }): Promise<ReinsClient>
+isHandshakeError(e: unknown): boolean            // connect threw e during the handshake: its message came from an unverified peer
 
 interface ReinsClient {
   readonly session: string
@@ -810,6 +1042,8 @@ interface PointerStream { push(x: number, y: number, dt?: number): void; end(): 
 `connect` reads the key from `options.key`, else `REINS_TOKEN`, else the file named by
 `REINS_TOKEN_FILE`, else `.reins/token` (Node only). CLI: `reins surfaces | card |
 observe | act <name> [json] | click <h> | type <h> <text> | move <h> | toast <text>`.
+The CLI prints text from a page or the hub with every control character other than tab
+and line feed escaped as `\xNN`.
 
 ### `@reins/mcp`
 
@@ -827,9 +1061,16 @@ cost few tokens:
 | `reins_show` | toast, highlight, view, clear. `file` sends a JSON file's content to a view without the model reading it |
 | `reins_batch` | run several of the above in one call |
 
+Only `reins_attach` attaches: every other tool answers `E_NOT_ATTACHED` for a surface
+that is not attached, so a tool marked read-only never raises a prompt on the page.
 Tool results that carry text a page or the hub supplied (observations, action
-results, surface listings, relayed error messages) are marked as page data. The
-scopes the server was started with are a ceiling: a tool call cannot request more.
+results, surface listings, relayed error messages) are marked as page data. In
+`reins_batch` the step results are lines of their own (`2 ok`, `3 error E_DENIED: ...`,
+`4 skipped`), and page text follows its step on lines that start with `| `, so it cannot
+pass for a step result. An error from a handshake that did not finish is one line, cut
+to 200 characters and marked `[unverified hub data]`. The surface listing marks a
+surface `verified` and `attached` when that is true. The scopes the server was started with are
+a ceiling: a tool call cannot request more.
 
 ## 16. Versioning
 

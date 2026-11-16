@@ -1033,6 +1033,25 @@ describe('R2-H11 secret files are owner-only before they hold a secret, and chec
     expect(aces(file)).toHaveLength(1);
   });
 
+  it.runIf(WIN)('R2-H14 an existing audit log is restricted to its owner again before it is continued', () => {
+    const dir = tempDir();
+    const file = join(dir, 'audit.jsonl');
+    writeFileSync(file, '');
+    expect(aces(file).length).toBeGreaterThan(1);
+    fileAudit(file);
+    expect(aces(file)).toHaveLength(1);
+  });
+
+  it.runIf(!WIN)('R2-H14 an existing audit log that group or others can use is refused', () => {
+    const dir = tempDir();
+    const file = join(dir, 'audit.jsonl');
+    writeFileSync(file, '', { mode: 0o600 });
+    chmodSync(file, 0o644);
+    expect(() => fileAudit(file)).toThrow(/accessible to other users/);
+    chmodSync(file, 0o600);
+    expect(() => fileAudit(file)).not.toThrow();
+  });
+
   it.runIf(WIN)('R2-H11 entries set on the file itself, not handed down by its directory, are removed too', () => {
     const dir = tempDir();
     const file = join(dir, 'token');
@@ -1260,6 +1279,21 @@ describe('R2-H16 toasts, highlights and pointer streams are audited', () => {
 });
 
 describe('R2-H17 unknown methods', () => {
+  it('R2-H17 an unknown method is E_UNKNOWN_METHOD also while the audit log cannot be written', async () => {
+    let failing = false;
+    const sink: AuditSink = {
+      write() {
+        if (failing) throw new Error('ENOSPC');
+      },
+    };
+    ({ broker } = makeBroker({ audit: sink }));
+    const a = await connectAgent(broker);
+    await connectSurface(broker);
+    failing = true;
+    await a.peer.request('act', { s: 's1', a: 'x' }).catch(() => undefined);
+    for (const m of ['ui.teleport', 'nav.warp', 'show.everything']) await rejectsWith(a.peer.request(m, { s: 's1' }), 'E_UNKNOWN_METHOD');
+  });
+
   it('R2-H17 an unknown method is E_UNKNOWN_METHOD with or without s, attached or not, before anything else', async () => {
     ({ broker } = makeBroker());
     const a = await connectAgent(broker);

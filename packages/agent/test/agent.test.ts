@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PTR_FLAG_DROPPABLE, PTR_FLAG_END, PTR_INITIAL_CREDIT, PTR_MAX_POINTS, ReinsError, applyOps, decodePointer } from '@reins/core';
 import type { Observation, TreeOp, UiNode } from '@reins/core';
-import { connect } from '../src/index.js';
+import { connect, printable } from '../src/index.js';
 import type { ReinsClient, SurfaceHandle } from '../src/index.js';
 import { FakeHub, KEY, defaultRespond, surfaceInfo, tick } from './fakehub.js';
 import type { FakeOptions } from './fakehub.js';
@@ -600,7 +600,7 @@ describe('pointer stream', () => {
     expect(total(hub)).toBe(2);
     expect(hub.last('stream.close')).toBeUndefined();
     hub.peer.flow(3, 1);
-    await tick(20);
+    for (let i = 0; i < 100 && total(hub) < 3; i++) await tick(10);
     expect(total(hub)).toBe(3);
     expect(done).toBe(false);
     hub.peer.flow(3, 50);
@@ -656,5 +656,29 @@ describe('pointer stream', () => {
     await tick(10);
     client.close();
     await expect(ended).rejects.toMatchObject({ code: 'E_GONE' });
+  });
+
+  it('R2-D13 an end() that gives up waiting for credit still closes the stream at the hub', async () => {
+    const { hub, h } = await attached({
+      limits: { reqTimeoutMs: 120 },
+      respond: (m, p) => (m === 'stream.open' ? { ch: 2, credit: 0 } : defaultRespond(m, p)),
+    });
+    const ps = await h.pointer();
+    ps.push(0.1, 0.1);
+    await expect(ps.end()).rejects.toMatchObject({ code: 'E_TIMEOUT' });
+    // Otherwise the hub would keep counting the stream against the session.
+    expect(hub.last('stream.close')?.p).toEqual({ ch: 2 });
+    expect(hub.received.filter((r) => r.m === 'stream.close')).toHaveLength(1);
+  });
+});
+
+describe('printable', () => {
+  it('R2-D12 shows terminal control characters escaped and keeps newlines and tabs', () => {
+    const esc = String.fromCharCode(27);
+    const bell = String.fromCharCode(7);
+    const csi = String.fromCharCode(0x9b);
+    const del = String.fromCharCode(0x7f);
+    expect(printable(`a${esc}[31mred${bell}${csi}2J${del}\tb\nc`)).toBe('a\\x1b[31mred\\x07\\x9b2J\\x7f\tb\nc');
+    expect(printable('plain text and accents stay: caf' + String.fromCharCode(0xe9))).toBe('plain text and accents stay: caf' + String.fromCharCode(0xe9));
   });
 });

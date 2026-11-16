@@ -3,7 +3,7 @@
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "Manifest digest and prompt card",
   "spec": "SPEC.md section 7",
-  "note": "digest = b64url(SHA-256(canonical JSON)), canonical = keys sorted, no whitespace. The spec does not say how keys are compared (all keys here are ASCII, so any order agrees) or how numbers are written (all numbers here are small integers). The card text is the example printed in section 7. The spec does not show the manifest behind the example; descriptions are taken to end with the period the card shows (the reference renderCard adds none). The spec calls the card \"the same wherever it is produced\", which is read here as normative for this input.",
+  "note": "digest = b64url(SHA-256(canonical JSON)); canonical JSON and the card rendering rules are in SPEC 7. This manifest is the one behind the example card printed in section 7 (its descriptions end with the period the card shows). `canonicalCases` check key order by UTF-16 code units and ECMAScript number formatting.",
   "manifest": {
     "reins": "0.1",
     "app": {
@@ -108,6 +108,41 @@
     "profile": "guarded"
   },
   "canonical": "{\"actions\":[{\"description\":\"Add an item.\",\"name\":\"cart.add\",\"params\":{\"properties\":{\"qty\":{\"maximum\":9,\"minimum\":1,\"type\":\"integer\"},\"sku\":{\"enum\":[\"latte\",\"mocha\",\"tea\"],\"type\":\"string\"}},\"required\":[\"sku\"],\"type\":\"object\"},\"returns\":\"cart totals\",\"risk\":\"safe\"},{\"description\":\"Place the order.\",\"name\":\"order.submit\",\"risk\":\"sensitive\"},{\"description\":\"Refund an order.\",\"name\":\"admin.refund\",\"params\":{\"properties\":{\"order\":{\"type\":\"string\"}},\"required\":[\"order\"],\"type\":\"object\"},\"risk\":\"dangerous\"}],\"app\":{\"description\":\"Self-service coffee ordering.\",\"id\":\"brew-kiosk\",\"name\":\"Brew Kiosk\",\"version\":\"1.0.0\"},\"exposure\":\"auto\",\"profile\":\"guarded\",\"reins\":\"0.1\",\"state\":[{\"description\":\"items and totals\",\"name\":\"cart\"}],\"views\":[{\"description\":\"Bar chart panel.\",\"name\":\"chart\",\"params\":{\"properties\":{\"series\":{\"items\":{\"properties\":{\"label\":{\"type\":\"string\"},\"value\":{\"type\":\"number\"}},\"required\":[\"label\",\"value\"],\"type\":\"object\"},\"type\":\"array\"},\"title\":{\"type\":\"string\"}},\"required\":[\"title\",\"series\"],\"type\":\"object\"}}]}",
+  "canonicalCases": [
+    {
+      "value": {
+        "b": 1,
+        "a": 2,
+        "B": 3,
+        "_": 4,
+        "é": 5,
+        "😀": 6,
+        "ｚ": 7
+      },
+      "canonical": "{\"B\":3,\"_\":4,\"a\":2,\"b\":1,\"é\":5,\"😀\":6,\"ｚ\":7}"
+    },
+    {
+      "value": {
+        "n": [
+          0,
+          1.5,
+          0.1,
+          1e+21,
+          1e-7,
+          123456789012345680000,
+          -2.5e-8,
+          100
+        ]
+      },
+      "canonical": "{\"n\":[0,1.5,0.1,1e+21,1e-7,123456789012345680000,-2.5e-8,100]}"
+    },
+    {
+      "value": {
+        "s": "tab\there \"q\" \\ \u0001 é"
+      },
+      "canonical": "{\"s\":\"tab\\there \\\"q\\\" \\\\ \\u0001 é\"}"
+    }
+  ],
   "digest": "boP0RMPLYrZbQezLoBJ65kg3qerpiSMt8PO5Bd2gI4A",
   "card": {
     "surface": {

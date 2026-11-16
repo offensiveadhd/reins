@@ -11,7 +11,7 @@
     "show",
     "nav"
   ],
-  "note": "scope null means the method needs no grant scope. `takesSurface` follows \"All but the first two and stream.close take s\". `hub` lists the methods the hub answers itself; the spec names HUB_METHODS without listing it, so the list here is the set of table rows with no scope plus stream.open, which section 11 describes as a hub-managed channel.",
+  "note": "scope null means the method needs no grant scope. `takesSurface` follows \"All but the first two and stream.close take s\". `hub` marks HUB_METHODS, which section 6 lists.",
   "methods": [
     {
       "m": "hub.info",
@@ -159,7 +159,7 @@
     }
   ],
   "readOnly": {
-    "note": "SPEC.md section 9 \"Ordering\": observe, read and state.get are answered immediately; section 9 \"Pause\" names READ_ONLY_METHODS without listing it. sub and unsub only change subscriptions (scope observe).",
+    "note": "READ_ONLY_METHODS as listed in SPEC.md section 9, \"Pause\".",
     "methods": [
       "observe",
       "read",

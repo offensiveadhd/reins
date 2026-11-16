@@ -112,7 +112,8 @@ function verifyExisting(file: string, opts: FileAuditOptions): AuditHead | undef
  * One JSON record per line, appended synchronously. A new log is created owner-only
  * (mode 0600; on Windows its ACL is reduced to the current user, and a failure to do so
  * throws). A directory it creates is made owner-only the same way. An existing log is
- * verified in full first, in chunks (as a keyed chain with `opts.key`, and against
+ * restricted to its owner again (Windows) or refused when group or others can use it
+ * (elsewhere), then verified in full, in chunks (as a keyed chain with `opts.key`, and against
  * `opts.head`), and continued only if it verifies: the broker picks up its last `seq`
  * and `hash`. Throws when it does not.
  */
@@ -120,6 +121,13 @@ export function fileAudit(path: string, opts: FileAuditOptions = {}): AuditSink 
   const file = resolve(path);
   ensureOwnerDir(dirname(file));
   const existed = existsSync(file);
+  if (existed) {
+    // A log from an earlier run, or one put there by someone else: only its owner may use it.
+    if (process.platform === 'win32') requireOwnerOnly(file);
+    else if ((statSync(file).mode & 0o077) !== 0) {
+      throw new Error(`audit log ${file} is accessible to other users (mode ${(statSync(file).mode & 0o777).toString(8)}); run chmod 600 on it`);
+    }
+  }
   const last = existed ? verifyExisting(file, opts) : undefined;
   if (!existed) {
     if (opts.head !== undefined && opts.head.seq > 0) {

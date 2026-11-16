@@ -3,7 +3,7 @@
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "JSON merge patch for state events",
   "spec": "SPEC.md section 10 (\"an RFC 7396 merge patch\"); RFC 7396 section 2 and appendix A",
-  "note": "`apply` cases are the examples of RFC 7396 appendix A. `diff` cases list (from, to) pairs; any patch P with apply(from, P) == to is correct, so only that property is checked. The spec does not say what a diff of equal values is; the reference API returns undefined (section 15). Merge patch cannot express a property whose value is null, so no `to` below contains one.",
+  "note": "`apply` cases are the examples of RFC 7396 appendix A. `diff` cases list (from, to) pairs; any patch P with apply(from, P) == to is correct, so only that property is checked. The diff of equal values is undefined (section 15, mergeDiff). Merge patch cannot express a property whose value is null, so no `to` below contains one.",
   "apply": [
     {
       "target": {

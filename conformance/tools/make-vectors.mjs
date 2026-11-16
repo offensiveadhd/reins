@@ -66,7 +66,7 @@ const auth = {
   spec: 'SPEC.md section 5',
   formula: 'proof = b64url(HMAC-SHA256(key, context + "\\n" + role + "\\n" + kid + "\\n" + nonce + "\\n" + cnonce)); context "reins.v1.auth" for hello.auth.proof, "reins.v1.hub" for welcome.proof',
   note:
-    'b64url is RFC 4648 base64url without padding. The key is the UTF-8 bytes of the secret (stated). The HMAC message is taken as UTF-8 bytes; the spec does not say how the message string is encoded, which matters only for a non-ASCII kid (third case; the reference implementation uses UTF-8). Nonces and keys here are fixed stand-ins for the random values.',
+    'b64url is RFC 4648 base64url without padding. The HMAC key is the UTF-8 bytes of the secret and the message the UTF-8 bytes of the string, as SPEC 5 states; the third case has a non-ASCII kid. Nonces and keys here are fixed stand-ins for the random values.',
   cases: [
     authCase('agent, kid default', { key: AGENT_KEY, role: 'agent', kid: 'default', nonce: token('nonce 1'), cnonce: token('cnonce 1') }),
     authCase('surface, kid is the app id', { key: SURFACE_KEY, role: 'surface', kid: 'brew-kiosk', nonce: token('nonce 2'), cnonce: token('cnonce 2') }),
@@ -107,11 +107,7 @@ const welcomeText = JSON.stringify({
   limits: { maxText: 262144, maxBinary: 16384, heartbeatMs: 15000, reqTimeoutMs: 15000, consentTimeoutMs: 60000 },
   proof: sealAuth.hubProof,
 });
-/**
- * The handshake texts the seal keys are bound to, in order, as the spec lists them.
- * To bind more frames (for example the challenge text), add them here and to
- * `transcriptFields` below; th and both keys follow.
- */
+/** The handshake texts the seal keys are bound to, in the order SPEC 5 lists them: challenge, hello, welcome. */
 const transcriptFields = { challengeText, helloText, welcomeText };
 const transcriptTexts = Object.values(transcriptFields);
 const lengthPrefixed = (texts) =>
@@ -143,7 +139,7 @@ const seal = {
     'sealed text = b64url(mac) + "." + text; sealed binary = bytes || mac',
   ],
   note:
-    'Three details are not written in the spec and were taken from the reference implementation (packages/core/src/seal.ts): (1) the SHA-256 input and the HMAC message are UTF-8 bytes; (2) the HMAC output k is used as the raw 32-byte key of the frame MAC (not its base64url text); (3) the payload of a text message is its UTF-8 bytes. The spec writes `b64url(SHA-256(...))` inside the key formula, which fixes th as base64url text. `macOnly` entries use sequence numbers that the public API cannot reach (the counter starts at 0 and is internal); they are here for other implementations.',
+    'Everything here is stated in SPEC 5: the HMAC key and message are UTF-8 bytes, th is base64url text, k is the raw 32-byte HMAC output used as the key of the frame MAC, and the payload of a text message is its UTF-8 bytes. `macOnly` entries use sequence numbers that the public API cannot reach (the counter starts at 0 and is internal); they are here for other implementations. `illFormed` is a text with a lone surrogate (written as a JSON escape), which must never be sealed or opened.',
   key: AGENT_KEY,
   nonce: sealAuth.nonce,
   cnonce: sealAuth.cnonce,
@@ -163,6 +159,7 @@ const seal = {
     { direction: 'peerToHub', ...sealed(kPeer, 2 ** 32 + 7, { text: '{"t":"ping","ts":3}' }) },
     { direction: 'hubToPeer', ...sealed(kHub, 2 ** 40, { hex: pointerHex }) },
   ],
+  illFormed: '{"t":"ping","ts":1,"x":"\ud800"}',
 };
 
 // ───────────────────────────── pointer frames (SPEC 11, layout in protocol.ts) ─────────────────────────────
@@ -195,17 +192,17 @@ function pointerCase(name, f) {
 
 const pointer = {
   title: 'Binary pointer frames',
-  spec: 'SPEC.md section 11 ("layout in protocol.ts") and section 15 (encodePointer clamps)',
+  spec: 'SPEC.md section 11, "Pointer stream" (layout table and encoding of fractions)',
   layout: [
     'offset 0  u8   kind  0x01 (BIN_POINTER)',
     'offset 1  u8   flags 0x01 PTR_FLAG_DROPPABLE, 0x02 PTR_FLAG_END',
     'offset 2  u16  ch',
     'offset 4  u32  seq of the first point',
     'offset 8  u16  n, number of points',
-    'offset 10 n x { u16 x, u16 y, u16 dt }, all little-endian; x and y are viewport fractions scaled to 0..65535',
+    'offset 10 n x { u16 x, u16 y, u16 dt }, all little-endian',
+    'a fraction f is sent as round(f x 65535) after clamping to 0..1 (non-finite as 0), halves up; read back as u / 65535; dt is rounded and clamped to 0..65535',
   ],
-  note:
-    'SPEC.md does not contain the layout; section 11 points to the comment in packages/core/src/protocol.ts, copied above. Coordinates here are exact multiples of 1/65535, so any rounding rule gives the same bytes. The spec does not say how a fraction that is not such a multiple is rounded: `rounding` records what the reference implementation does (round to nearest, half up) and is informative only.',
+  note: 'The layout and the rounding rule are in SPEC 11. `cases` use exact multiples of 1/65535; `rounding` checks fractions between two steps; `clamp` checks out-of-range values; `invalid` frames are not pointer frames.',
   cases: [
     pointerCase('one point, no flags', { ch: 1, seq: 0, flags: 0, points: [{ xu: 0, yu: 65535, dt: 0 }] }),
     pointerCase('three points, droppable', { ch: 7, seq: 1000, flags: 0x01, points: [{ xu: 1, yu: 2, dt: 16 }, { xu: 32767, yu: 32768, dt: 17 }, { xu: 65534, yu: 65535, dt: 65535 }] }),
@@ -217,7 +214,11 @@ const pointer = {
     { name: 'dt above 65535', point: { x: 0, y: 0, dt: 70000 }, expect: { xu: 0, yu: 0, dt: 65535 } },
     { name: 'negative dt', point: { x: 1, y: 0, dt: -5 }, expect: { xu: 65535, yu: 0, dt: 0 } },
   ],
-  rounding: [{ point: { x: 0.5, y: 0.25, dt: 0 }, expect: { xu: 32768, yu: 16384, dt: 0 }, note: 'reference implementation: Math.round(x * 65535); not stated in the spec' }],
+  rounding: [
+    { name: 'halves round up', point: { x: 0.5, y: 0.25, dt: 16.5 }, expect: { xu: 32768, yu: 16384, dt: 17 } },
+    { name: '0.1 and 0.9 land on halves and round up; dt rounds to nearest', point: { x: 0.1, y: 0.9, dt: 16.4 }, expect: { xu: 6554, yu: 58982, dt: 16 } },
+    { name: 'between steps', point: { x: 0.123, y: 0.876, dt: 0 }, expect: { xu: 8061, yu: 57409, dt: 0 } },
+  ],
   invalid: [
     { name: 'shorter than the header', hex: '0100010000000000' },
     { name: 'wrong kind byte', hex: '02000100000000000000' },
@@ -232,7 +233,7 @@ const mergePatch = {
   title: 'JSON merge patch for state events',
   spec: 'SPEC.md section 10 ("an RFC 7396 merge patch"); RFC 7396 section 2 and appendix A',
   note:
-    '`apply` cases are the examples of RFC 7396 appendix A. `diff` cases list (from, to) pairs; any patch P with apply(from, P) == to is correct, so only that property is checked. The spec does not say what a diff of equal values is; the reference API returns undefined (section 15). Merge patch cannot express a property whose value is null, so no `to` below contains one.',
+    '`apply` cases are the examples of RFC 7396 appendix A. `diff` cases list (from, to) pairs; any patch P with apply(from, P) == to is correct, so only that property is checked. The diff of equal values is undefined (section 15, mergeDiff). Merge patch cannot express a property whose value is null, so no `to` below contains one.',
   apply: [
     { target: { a: 'b' }, patch: { a: 'c' }, result: { a: 'c' } },
     { target: { a: 'b' }, patch: { b: 'c' }, result: { a: 'b', b: 'c' } },
@@ -268,9 +269,9 @@ const N = (h, role, extra = {}) => ({ h, role, ...extra });
 const uiDelta = {
   title: 'UI-tree delta operations',
   spec: 'SPEC.md section 10, "Applying a delta" and "Text rendering"',
-  rule: 'Ops apply in order. A set whose handle is in the tree replaces that node in place. A set with a new handle is inserted right after the node of the preceding op when that op was a set, and at the front of the list otherwise.',
+  rule: 'Ops apply in order. A set whose handle is in the tree replaces that node in place. A set with a new handle is inserted right after the node of the preceding op when that op was a set, and at the front of the list otherwise. A del removes the node with its handle and does nothing when there is none.',
   note:
-    '`apply` cases follow the rule literally. `diff` cases give (prev, next) pairs: the spec says diffNodes "implements this rule" but does not define which ops it emits, so only applyOps(prev, diffNodes(prev, next)) == next is checked. The spec does not say what `del` of an absent handle does; no case uses one.',
+    '`apply` cases follow the rule literally, including a del of an absent handle. `diff` cases give (prev, next) pairs: any op list made of set and del, with every del before the first set, that turns prev into next is accepted, since the choice of moved nodes (a longest run of survivors in their old order) can tie. `render` is the node-line example of section 10; `renderDelta` gives delta texts rendered against the tree they apply to.',
   apply: [
     { name: 'replace in place keeps the position', nodes: [N('e1', 'heading'), N('e2', 'button', { name: 'A' }), N('e3', 'link')], ops: [{ op: 'set', n: N('e2', 'button', { name: 'B' }) }], expect: [N('e1', 'heading'), N('e2', 'button', { name: 'B' }), N('e3', 'link')] },
     { name: 'new handle as the first op goes to the front', nodes: [N('e1', 'heading')], ops: [{ op: 'set', n: N('e9', 'button') }], expect: [N('e9', 'button'), N('e1', 'heading')] },
@@ -279,6 +280,7 @@ const uiDelta = {
     { name: 'a chain of new handles keeps its order', nodes: [N('e1', 'heading'), N('e2', 'button')], ops: [{ op: 'set', n: N('e1', 'heading') }, { op: 'set', n: N('ea', 'link') }, { op: 'set', n: N('eb', 'link') }], expect: [N('e1', 'heading'), N('ea', 'link'), N('eb', 'link'), N('e2', 'button')] },
     { name: 'move: del then re-set after an anchor', nodes: [N('e1', 'a'), N('e2', 'b'), N('e3', 'c')], ops: [{ op: 'del', h: 'e1' }, { op: 'set', n: N('e3', 'c') }, { op: 'set', n: N('e1', 'a') }], expect: [N('e2', 'b'), N('e3', 'c'), N('e1', 'a')] },
     { name: 'an anchor that changed nothing leaves the list as it was', nodes: [N('e1', 'a'), N('e2', 'b')], ops: [{ op: 'set', n: N('e2', 'b') }], expect: [N('e1', 'a'), N('e2', 'b')] },
+    { name: 'del of an absent handle changes nothing, and a new handle after it goes to the front', nodes: [N('e1', 'a'), N('e2', 'b')], ops: [{ op: 'set', n: N('e1', 'a') }, { op: 'del', h: 'e9' }, { op: 'set', n: N('e5', 'c') }], expect: [N('e5', 'c'), N('e1', 'a'), N('e2', 'b')] },
   ],
   diff: [
     { name: 'insert in the middle', prev: [N('e1', 'a'), N('e2', 'b')], next: [N('e1', 'a'), N('e3', 'c'), N('e2', 'b')] },
@@ -298,7 +300,25 @@ const uiDelta = {
       N('e4', 'checkbox', { name: 'Extra shot', st: ['checked'], p: 'e3' }),
     ],
     text: 'e1 heading "Brew Kiosk"\ne2 button "Latte 4.50" #menu.latte\ne3 textbox "Name" = "Dana" [focused]\n e4 checkbox "Extra shot" [checked]',
+    lines: [
+      { name: 'every field, quoting where a token is not bare', node: N('e5', 'button', { id: 'menu x', name: 'Say "hi"', val: '1', st: ['checked', 'focused'], box: [1, 2, 3, 4] }), text: 'e5 button "Say \\"hi\\"" #"menu x" = "1" [checked focused] @1,2,3,4' },
+      { name: 'an empty name prints nothing', node: N('e6', 'link', { name: '' }), text: 'e6 link' },
+    ],
   },
+  renderDelta: [
+    {
+      name: 'removed, replaced and new',
+      prev: [N('e1', 'button', { name: 'A' }), N('e2', 'button', { name: 'B' }), N('e3', 'link', { name: 'C' })],
+      ops: [{ op: 'del', h: 'e2' }, { op: 'set', n: N('e1', 'button', { name: 'A2' }) }, { op: 'set', n: N('e4', 'link', { name: 'D' }) }],
+      text: '- e2\n~ e1 button "A2"\n+ e4 link "D"',
+    },
+    {
+      name: 'a move shows one ~ line; an unchanged anchor shows none',
+      prev: [N('e1', 'a'), N('e2', 'b')],
+      ops: [{ op: 'del', h: 'e1' }, { op: 'set', n: N('e2', 'b') }, { op: 'set', n: N('e1', 'a') }],
+      text: '~ e1 a',
+    },
+  ],
 };
 
 // ───────────────────────────── methods and scopes (SPEC 8, 9) ─────────────────────────────
@@ -307,7 +327,7 @@ const methods = {
   title: 'Agent methods, their scopes, and which take a surface id',
   spec: 'SPEC.md section 9 table; section 6 (hub methods); section 8 (scope order)',
   scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'],
-  note: 'scope null means the method needs no grant scope. `takesSurface` follows "All but the first two and stream.close take s". `hub` lists the methods the hub answers itself; the spec names HUB_METHODS without listing it, so the list here is the set of table rows with no scope plus stream.open, which section 11 describes as a hub-managed channel.',
+  note: 'scope null means the method needs no grant scope. `takesSurface` follows "All but the first two and stream.close take s". `hub` marks HUB_METHODS, which section 6 lists.',
   methods: [
     { m: 'hub.info', scope: null, takesSurface: false, hub: true },
     { m: 'surfaces.list', scope: null, takesSurface: false, hub: true },
@@ -334,7 +354,7 @@ const methods = {
     { m: 'stream.open', scope: 'cursor', takesSurface: true, hub: true },
     { m: 'stream.close', scope: null, takesSurface: false, hub: true },
   ],
-  readOnly: { note: 'SPEC.md section 9 "Ordering": observe, read and state.get are answered immediately; section 9 "Pause" names READ_ONLY_METHODS without listing it. sub and unsub only change subscriptions (scope observe).', methods: ['observe', 'read', 'state.get', 'sub', 'unsub'] },
+  readOnly: { note: 'READ_ONLY_METHODS as listed in SPEC.md section 9, "Pause".', methods: ['observe', 'read', 'state.get', 'sub', 'unsub'] },
   capScopes: [
     { requested: ['nav', 'observe', 'act'], caps: [], expect: ['observe', 'act', 'nav'] },
     { requested: ['observe', 'act', 'ui'], caps: [['act', 'observe']], expect: ['observe', 'act'] },
@@ -348,11 +368,16 @@ const methods = {
 const policy = {
   title: 'Policy profiles and action decisions',
   spec: 'SPEC.md section 12 table and "Action decisions"; strictness allow < confirm < deny (section 12 "Two enforcement points": the stricter decision)',
-  note: '"navigation: same origin" is checked as a non-empty nav prefix list that admits a same-origin path; "off" as an empty list. "user controls" maps to human.pause and human.stop. The kiosk attach entry "allow, with a provisioned agent" is checked as attach == allow.',
+  note: '"navigation: same origin" is checked as a non-empty nav prefix list that admits a same-origin path; "off" as an empty list. "user controls" maps to human.pause and human.stop. The kiosk attach entry "allow, with a provisioned agent" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.',
   profiles: {
     open: { attach: 'allow', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'confirm' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], exposure: 'auto', coordinates: true, navigation: 'same origin', controls: { pause: true, stop: true } },
     guarded: { attach: 'confirm', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'deny' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], exposure: 'auto', coordinates: true, navigation: 'same origin', controls: { pause: true, stop: true } },
     kiosk: { attach: 'allow', risk: { safe: 'allow', sensitive: 'deny', dangerous: 'deny' }, scopes: ['observe', 'act', 'cursor', 'show'], exposure: 'annotated', coordinates: false, navigation: 'off', controls: { pause: true, stop: false } },
+  },
+  defaults: {
+    open: { remember: 'session', consentTimeoutMs: 60000, yieldMs: 600, ttlMs: 8 * 3600000, idleMs: 30 * 60000, rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2 }, pointerRate: 4000 },
+    guarded: { remember: 'never', consentTimeoutMs: 60000, yieldMs: 800, ttlMs: 2 * 3600000, idleMs: 15 * 60000, rates: { observe: 20, act: 20, ui: 40, cursor: 60, show: 20, nav: 1 }, pointerRate: 2000 },
+    kiosk: { remember: 'never', consentTimeoutMs: 30000, yieldMs: 400, ttlMs: 8 * 3600000, idleMs: 5 * 60000, rates: { observe: 20, act: 10, ui: 0, cursor: 60, show: 10, nav: 0 }, pointerRate: 2000 },
   },
   overrides: [
     { name: 'exact name beats prefix', profile: 'open', actions: { 'cart.*': 'deny', 'cart.add': 'allow' }, action: { name: 'cart.add', risk: 'dangerous' }, expect: 'allow' },
@@ -374,26 +399,28 @@ const policy = {
 
 const errors = {
   title: 'Error codes',
-  spec: 'SPEC.md sections 4 to 13 and 16',
-  note: 'Every code the spec text names, with where. E_ORIGIN and E_NO_SURFACE appear only in packages/core/src/protocol.ts; the spec names no code for an origin refusal or an unknown surface id.',
+  spec: 'SPEC.md section 6 (the table of codes) and sections 4 to 16',
+  note: '`codes` is the complete list of SPEC 6, in the order of the table, with where the spec uses each.',
   codes: [
     { code: 'E_BAD_FRAME', where: '4: invalid JSON, unknown t, missing field' },
+    { code: 'E_VERSION', where: '16 no common version' },
+    { code: 'E_AUTH', where: '5 failed hello, surface key required, key confirmation failed, transcript not well-formed' },
+    { code: 'E_ORIGIN', where: '5 origin not allowed for an agent credential or on the surface allowlist; surface url of another origin' },
     { code: 'E_TOO_LARGE', where: '4 oversize frame; 9 act result over 32 KiB; 12 consent arguments too large' },
-    { code: 'E_AUTH', where: '5 failed hello' },
-    { code: 'E_BUSY', where: '5 more than 16 pending handshakes; 8 second concurrent attach; 12 prompts; 13 capacity' },
+    { code: 'E_UNKNOWN_METHOD', where: '6 and 16 unknown method' },
+    { code: 'E_BAD_ARGS', where: '6 params nested too deeply; 9 unknown action, args fail the schema' },
+    { code: 'E_NO_SURFACE', where: '6 unknown surface id, or one the credential may not attach to' },
+    { code: 'E_NOT_ATTACHED', where: '8 no live grant' },
+    { code: 'E_SCOPE', where: '8 empty scope intersection, grant lacks scope' },
+    { code: 'E_DENIED', where: '5 manifest pin; 8 attach deny; 9 act deny, private target, nav, stream.open without coordinates' },
+    { code: 'E_CONSENT', where: '8 attach refused; 9 act refused; 12 third refusal revokes' },
+    { code: 'E_PAUSED', where: '9 pause; 12 indicator not usable, the person keeps using the page' },
+    { code: 'E_RATE', where: '8 attach burst; 11 pointer rate; 12 cool-off; 13 token buckets and admission' },
+    { code: 'E_NO_TARGET', where: '9 disabled, unknown, detached, unexposed or read-only target' },
     { code: 'E_TIMEOUT', where: '6 request timeout' },
     { code: 'E_GONE', where: '6 surface disconnected with requests pending' },
-    { code: 'E_SCOPE', where: '8 empty scope intersection, grant lacks scope' },
-    { code: 'E_DENIED', where: '8 attach deny; 9 act deny, private target, nav, stream.open without coordinates' },
-    { code: 'E_CONSENT', where: '8 attach refused; 9 act refused' },
-    { code: 'E_NOT_ATTACHED', where: '8 no live grant' },
-    { code: 'E_RATE', where: '8 attach burst; 11 pointer rate; 13 token bucket' },
-    { code: 'E_BAD_ARGS', where: '9 unknown action, args fail the schema' },
-    { code: 'E_INTERNAL', where: '9 handler threw; 13 audit unavailable' },
-    { code: 'E_NO_TARGET', where: '9 disabled, unknown, detached or unexposed target' },
-    { code: 'E_PAUSED', where: '9 pause; 12 indicator not usable' },
-    { code: 'E_UNKNOWN_METHOD', where: '16 unknown method' },
-    { code: 'E_VERSION', where: '16 no common version' },
+    { code: 'E_BUSY', where: '5 more than 16 pending handshakes; 8 attach in flight; 9 prompt up; 12 prompts; 13 capacity, a peer that does not read' },
+    { code: 'E_INTERNAL', where: '9 handler threw, result not JSON; 13 audit unavailable' },
   ],
   byeOk: 'OK',
 };
@@ -402,8 +429,21 @@ const KiB = 1024;
 const limits = {
   title: 'Default limits and fixed numbers',
   spec: 'SPEC.md sections 3 to 13',
-  note: 'Only numbers the spec states. The spec names heartbeatMs, reqTimeoutMs, consentTimeoutMs and PTR_INITIAL_CREDIT without giving their values.',
-  defaultLimits: { maxText: 256 * KiB, maxBinary: 16 * KiB },
+  note: 'Only numbers the spec states. Lengths in characters are UTF-16 code units unless the key says code points.',
+  defaultLimits: { maxText: 256 * KiB, maxBinary: 16 * KiB, heartbeatMs: 15000, reqTimeoutMs: 15000, consentTimeoutMs: 60000 },
+  pointerInitialCredit: 512,
+  pointerMaxPoints: 2729,
+  linkQueue: { maxMessages: 4096, maxBytes: 16 * KiB * KiB },
+  preAuthQueue: { maxMessages: 16, maxBytes: 64 * KiB },
+  hubMethodBucket: { rate: 10, burst: 20 },
+  peerSendBufferBytes: 'max(8 MiB, 4 x maxText)',
+  admission: { surfaceRate: 2, surfaceBurst: '2 x maxSurfaces', allOriginsFactor: { rate: 5, burst: 2 }, agentRate: 2, agentBurst: 20 },
+  canonicalMaxDepth: 100,
+  agentNameMaxCodePoints: 64,
+  coolOff: { firstMs: 2000, maxMs: 60000, revokeAfterRefusals: 3 },
+  withdrawnNoticeMs: 1500,
+  humanGiveUpMs: 5000,
+  stickyPrivacy: { remembered: 32, sameParentMs: 1000 },
   defaultPort: 7346,
   subprotocol: 'reins.v1',
   versions: ['0.1'],
@@ -415,7 +455,6 @@ const limits = {
   sealMacTextChars: 43,
   sealMacBytes: 32,
   sealKind: { text: 0x74, binary: 0x62 },
-  agentNameMaxChars: 64,
   defaultSessionsPerCredential: 4,
   attach: { burst: 3, refillEveryMs: 2000 },
   capacity: { surfaces: 64, agents: 32, sessionsPerCredential: 4, streamsPerAgent: 8 },
@@ -423,7 +462,7 @@ const limits = {
   cursorLabelMaxChars: 40,
   uiEventMinIntervalMs: 100,
   heartbeatDropFactor: 2.5,
-  consent: { maxEntries: 40, maxDepth: 4, maxChars: 6000, perAgent: 1, total: 4, armMs: 500 },
+  consent: { maxEntries: 40, maxDepth: 4, maxCodePoints: 2000, perAgent: 1, total: 4, armMs: 500 },
   pointer: { dropBufferBytes: 256 * KiB, stallBufferBytes: 1024 * KiB, creditBatchFraction: 0.25 },
   playback: [
     { queuedMs: 0, rate: 1 },
@@ -473,9 +512,15 @@ const canonical = canonicalJson(cardManifest);
 const manifest = {
   title: 'Manifest digest and prompt card',
   spec: 'SPEC.md section 7',
-  note: 'digest = b64url(SHA-256(canonical JSON)), canonical = keys sorted, no whitespace. The spec does not say how keys are compared (all keys here are ASCII, so any order agrees) or how numbers are written (all numbers here are small integers). The card text is the example printed in section 7. The spec does not show the manifest behind the example; descriptions are taken to end with the period the card shows (the reference renderCard adds none). The spec calls the card "the same wherever it is produced", which is read here as normative for this input.',
+  note: 'digest = b64url(SHA-256(canonical JSON)); canonical JSON and the card rendering rules are in SPEC 7. This manifest is the one behind the example card printed in section 7 (its descriptions end with the period the card shows). `canonicalCases` check key order by UTF-16 code units and ECMAScript number formatting.',
   manifest: cardManifest,
   canonical,
+  canonicalCases: [
+    // U+FF5A sorts after U+1F600 by UTF-16 code units (0xFF5A > 0xD83D), before it by code points.
+    { value: { b: 1, a: 2, B: 3, _: 4, 'é': 5, '😀': 6, 'ｚ': 7 }, canonical: '{"B":3,"_":4,"a":2,"b":1,"é":5,"😀":6,"ｚ":7}' },
+    { value: { n: [0, 1.5, 0.1, 1e21, 1e-7, 123456789012345680000, -2.5e-8, 100] }, canonical: '{"n":[0,1.5,0.1,1e+21,1e-7,123456789012345680000,-2.5e-8,100]}' },
+    { value: { s: 'tab\there "q" \\ \u0001 é' }, canonical: '{"s":"tab\\there \\"q\\" \\\\ \\u0001 é"}' },
+  ],
   digest: b64url(sha256(utf8(canonical))),
   card: {
     surface: { s: 's1', origin: 'http://localhost:5173', url: 'http://localhost:5173/', title: 'Brew Kiosk', app: cardManifest.app, profile: 'guarded', digest: '', attached: true },
@@ -514,19 +559,25 @@ function chain(records, key) {
     return { ...rec, hash };
   });
 }
-const auditBase = [
+/** The params of the audited request below, without `s`, as canonical JSON. */
+const auditArgs = canonicalJson({ a: 'cart.add', args: { sku: 'latte' } });
+const auditBase = (args) => [
   { seq: 1, ts: 1700000000000, kind: 'connect', outcome: 'ok', role: 'agent', agent: 'a1', kid: 'default' },
-  { seq: 2, ts: 1700000000100, kind: 'request', outcome: 'accepted', agent: 'a1', surface: 's1', method: 'act', action: 'cart.add', args: b64url(sha256(utf8(canonicalJson({ a: 'cart.add', args: { sku: 'latte' } })))) },
-  { seq: 3, ts: 1700000000150, kind: 'request', outcome: 'ok', agent: 'a1', surface: 's1', method: 'act', action: 'cart.add', args: b64url(sha256(utf8(canonicalJson({ a: 'cart.add', args: { sku: 'latte' } })))), ms: 50, ref: 2 },
+  { seq: 2, ts: 1700000000100, kind: 'request', outcome: 'accepted', agent: 'a1', surface: 's1', method: 'act', action: 'cart.add', args },
+  { seq: 3, ts: 1700000000150, kind: 'request', outcome: 'ok', agent: 'a1', surface: 's1', method: 'act', action: 'cart.add', args, ms: 50, ref: 2 },
 ];
 const audit = {
   title: 'Audit hash chain',
   spec: 'SPEC.md section 13, "Audit"',
-  formula: 'hash = sha256(prev + "\\n" + canonicalJson(record without hash)), or HMAC-SHA256(auditKey, same input) when the hub has an audit key; prev of the first record is ""',
-  note: 'The spec does not say how the hash is encoded or that prev is empty for the first record; the reference implementation (packages/hub/src/audit.ts) uses base64url and "". `args` is the SHA-256 (base64url) of the canonical JSON of the request params without s.',
+  formula: [
+    'hash = b64url(SHA-256(prev + "\\n" + canonicalJson(record without hash))), or b64url(HMAC-SHA256(auditKey, same input)) when the hub has an audit key; prev of the first record is ""',
+    'args = b64url(SHA-256(canonical JSON of the params without s)), or b64url(HMAC-SHA256(auditKey, same input)) when the hub has an audit key',
+  ],
+  note: 'All of this is stated in SPEC 13. `argsCanonical` is the canonical JSON both chains digest into `args`.',
   key: AUDIT_KEY,
-  unkeyed: chain(auditBase),
-  keyed: chain(auditBase, AUDIT_KEY),
+  argsCanonical: auditArgs,
+  unkeyed: chain(auditBase(b64url(sha256(utf8(auditArgs))))),
+  keyed: chain(auditBase(b64url(hmac(utf8(AUDIT_KEY), utf8(auditArgs)))), AUDIT_KEY),
 };
 
 // ───────────────────────────── write ─────────────────────────────

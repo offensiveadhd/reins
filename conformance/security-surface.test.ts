@@ -87,6 +87,51 @@ describe('SPEC 14: security requirements (surface)', () => {
     expect((document.querySelector('[data-reins-id="otp"]') as HTMLInputElement).value).toBe('0000');
   });
 
+  it('S14.9 commands that would change a private control they do not target are refused: clear on an editable holding one, a radio of its group, a form reset', async () => {
+    document.body.innerHTML =
+      '<div contenteditable="true" data-reins-id="ed" aria-label="notes">x <input type="password" value="hunter2"></div>' +
+      '<form><input type="radio" name="r" value="a" data-reins-id="r1" aria-label="A"><span data-reins="private"><input type="radio" name="r" value="b" checked></span></form>' +
+      '<form><input type="password" value="hunter2"><button type="reset" data-reins-id="rs">Reset</button></form>';
+    h = await connectSurface();
+    await h.attach();
+    expect(await h.code('ui.type', { h: '#ed', text: 'y', clear: true })).toBe('E_DENIED');
+    expect(await h.code('ui.click', { h: '#r1' })).toBe('E_DENIED');
+    expect(await h.code('ui.click', { h: '#rs' })).toBe('E_DENIED');
+    expect((document.querySelector('input[value="b"]') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('S14.9 a text field swapped in for a private one stays private', async () => {
+    document.body.innerHTML = '<form><input type="password" id="pw" name="pw" aria-label="Password" data-reins-id="pw" value="hunter2"></form>';
+    h = await connectSurface();
+    await h.attach();
+    await h.ok('observe');
+    const shown = document.createElement('input');
+    shown.type = 'text';
+    shown.id = 'pw';
+    shown.name = 'pw';
+    shown.setAttribute('aria-label', 'Password');
+    shown.setAttribute('data-reins-id', 'pw');
+    shown.value = 'hunter2';
+    document.querySelector('#pw')!.replaceWith(shown);
+    const o = await h.ok('observe');
+    const n = (o.nodes as any[]).find((x) => x.id === 'pw');
+    expect(n.st).toContain('private');
+    expect(n.val).toBeUndefined();
+    expect(JSON.stringify(o)).not.toContain('hunter2');
+    expect(await h.code('ui.type', { h: '#pw', text: 'x' })).toBe('E_DENIED');
+  });
+
+  it('S14.9 private text never names another node, and a node in a private subtree is named only by data-reins-label', async () => {
+    document.body.innerHTML =
+      '<span id="secret" data-reins="private">hunter2</span><button aria-labelledby="secret" data-reins-id="b1">Go</button>' +
+      '<div data-reins="private"><button data-reins-id="b2">hunter2</button><button data-reins-id="b3" data-reins-label="Reveal">hunter2</button></div>';
+    h = await connectSurface();
+    await h.attach();
+    const o = await h.ok('observe');
+    expect(JSON.stringify(o)).not.toContain('hunter2');
+    expect((o.nodes as any[]).find((x) => x.id === 'b3').name).toBe('Reveal');
+  });
+
   it('S14.10 the consent card sits in a closed shadow root and ignores untrusted clicks', async () => {
     h = await connectSurface({ policy: 'guarded' });
     const attach = h.code('attach', { agent: { id: 'a1', name: 'Claude' }, scopes: ['observe'] });

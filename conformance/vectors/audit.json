@@ -3,9 +3,13 @@
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "Audit hash chain",
   "spec": "SPEC.md section 13, \"Audit\"",
-  "formula": "hash = sha256(prev + \"\\n\" + canonicalJson(record without hash)), or HMAC-SHA256(auditKey, same input) when the hub has an audit key; prev of the first record is \"\"",
-  "note": "The spec does not say how the hash is encoded or that prev is empty for the first record; the reference implementation (packages/hub/src/audit.ts) uses base64url and \"\". `args` is the SHA-256 (base64url) of the canonical JSON of the request params without s.",
+  "formula": [
+    "hash = b64url(SHA-256(prev + \"\\n\" + canonicalJson(record without hash))), or b64url(HMAC-SHA256(auditKey, same input)) when the hub has an audit key; prev of the first record is \"\"",
+    "args = b64url(SHA-256(canonical JSON of the params without s)), or b64url(HMAC-SHA256(auditKey, same input)) when the hub has an audit key"
+  ],
+  "note": "All of this is stated in SPEC 13. `argsCanonical` is the canonical JSON both chains digest into `args`.",
   "key": "-iH_QbYEGjOOgX9OdllDT0Jw245dyudNBRahIpz2O5A",
+  "argsCanonical": "{\"a\":\"cart.add\",\"args\":{\"sku\":\"latte\"}}",
   "unkeyed": [
     {
       "seq": 1,
@@ -68,9 +72,9 @@
       "surface": "s1",
       "method": "act",
       "action": "cart.add",
-      "args": "Dqe_mC_mK_ASMJOf26YkpIZwxlJg5BJkdC351lJ4D3w",
+      "args": "eVJ1v_Up1aCkC6eSkIoxoklmAopnxpXJ2-3YkOw9vmY",
       "prev": "J-ocw5eH8LBqrAnJ7pBQvaApGswMsHYjJXLBeR-qR5c",
-      "hash": "xRAS0zW5izy3LJy87n70AhLbEHoPga9FuflqDoXOCrY"
+      "hash": "9h5ZGKezqQANXzSOtt9NH5UpiDg57qs9QAsj9akr02M"
     },
     {
       "seq": 3,
@@ -81,11 +85,11 @@
       "surface": "s1",
       "method": "act",
       "action": "cart.add",
-      "args": "Dqe_mC_mK_ASMJOf26YkpIZwxlJg5BJkdC351lJ4D3w",
+      "args": "eVJ1v_Up1aCkC6eSkIoxoklmAopnxpXJ2-3YkOw9vmY",
       "ms": 50,
       "ref": 2,
-      "prev": "xRAS0zW5izy3LJy87n70AhLbEHoPga9FuflqDoXOCrY",
-      "hash": "W6saurRpti1t7rNNhVKhHcvoCqPkQPwRUbLbvtjd4Zg"
+      "prev": "9h5ZGKezqQANXzSOtt9NH5UpiDg57qs9QAsj9akr02M",
+      "hash": "12NVVw2hdTKIhg_G7vb9Ku5dS02WF8AetnwxPgCi6KU"
     }
   ]
 }

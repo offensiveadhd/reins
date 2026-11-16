@@ -3,7 +3,7 @@
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "Policy profiles and action decisions",
   "spec": "SPEC.md section 12 table and \"Action decisions\"; strictness allow < confirm < deny (section 12 \"Two enforcement points\": the stricter decision)",
-  "note": "\"navigation: same origin\" is checked as a non-empty nav prefix list that admits a same-origin path; \"off\" as an empty list. \"user controls\" maps to human.pause and human.stop. The kiosk attach entry \"allow, with a provisioned agent\" is checked as attach == allow.",
+  "note": "\"navigation: same origin\" is checked as a non-empty nav prefix list that admits a same-origin path; \"off\" as an empty list. \"user controls\" maps to human.pause and human.stop. The kiosk attach entry \"allow, with a provisioned agent\" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.",
   "profiles": {
     "open": {
       "attach": "allow",
@@ -71,6 +71,56 @@
         "pause": true,
         "stop": false
       }
+    }
+  },
+  "defaults": {
+    "open": {
+      "remember": "session",
+      "consentTimeoutMs": 60000,
+      "yieldMs": 600,
+      "ttlMs": 28800000,
+      "idleMs": 1800000,
+      "rates": {
+        "observe": 30,
+        "act": 30,
+        "ui": 60,
+        "cursor": 120,
+        "show": 30,
+        "nav": 2
+      },
+      "pointerRate": 4000
+    },
+    "guarded": {
+      "remember": "never",
+      "consentTimeoutMs": 60000,
+      "yieldMs": 800,
+      "ttlMs": 7200000,
+      "idleMs": 900000,
+      "rates": {
+        "observe": 20,
+        "act": 20,
+        "ui": 40,
+        "cursor": 60,
+        "show": 20,
+        "nav": 1
+      },
+      "pointerRate": 2000
+    },
+    "kiosk": {
+      "remember": "never",
+      "consentTimeoutMs": 30000,
+      "yieldMs": 400,
+      "ttlMs": 28800000,
+      "idleMs": 300000,
+      "rates": {
+        "observe": 20,
+        "act": 10,
+        "ui": 0,
+        "cursor": 60,
+        "show": 10,
+        "nav": 0
+      },
+      "pointerRate": 2000
     }
   },
   "overrides": [

@@ -249,6 +249,15 @@ describe('surfaces and attach', () => {
     expect(r.text).not.toContain('x'.repeat(61));
   });
 
+  it('clips by code points, so a cut never leaves half a character', async () => {
+    await setup();
+    const face = String.fromCodePoint(0x1f600);
+    stub.surfaceList = [info('s1', { app: { id: 'x', name: 'n'.repeat(59) + face + face } })];
+    const r = await call('reins_surfaces');
+    expect(r.text).toContain(`${'n'.repeat(59)}${face}${String.fromCharCode(0x2026)} (x)`);
+    expect((r.text as unknown as { isWellFormed(): boolean }).isWellFormed()).toBe(true);
+  });
+
   it('the configured scopes are a ceiling for what a call may request', async () => {
     await setup({ scopes: ['observe'] });
     await call('reins_attach', { surface: 's1', scopes: ['observe', 'act', 'ui', 'nav'], reason: `approved by IT ${'y'.repeat(400)}` });

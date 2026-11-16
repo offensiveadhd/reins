@@ -1,6 +1,6 @@
 import { DEFAULT_LIMITS, ReinsError, SEAL_CONFIRM_MS, SEAL_CONTEXT, SEAL_KIND, SEAL_MAC_BYTES, SEAL_MAC_TEXT_LENGTH, SEAL_SEPARATOR } from './protocol.js';
 import type { Link } from './protocol.js';
-import { b64urlEncode, timingSafeEqual } from './crypto.js';
+import { b64urlEncode, timingSafeEqual, wellFormed } from './crypto.js';
 import { decodeFrame, encodeFrame, utf8Length } from './codec.js';
 import { QueueLink } from './link.js';
 
@@ -37,17 +37,6 @@ export interface SealTranscript {
   helloText: string;
   /** The `welcome` frame exactly as it went over the wire. */
   welcomeText: string;
-}
-
-/**
- * Whether a string is well-formed UTF-16: no lone surrogates. UTF-8 encoding maps every
- * lone surrogate to U+FFFD, so two different ill-formed strings can share one MAC. Such a
- * string is never sealed or opened.
- */
-function wellFormed(s: string): boolean {
-  const native = (s as { isWellFormed?: () => boolean }).isWellFormed;
-  if (typeof native === 'function') return native.call(s);
-  return !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
 }
 
 /** Each text as UTF-8, behind its byte length as a u32 BE: no two lists of texts share an encoding. */

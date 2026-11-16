@@ -1,6 +1,7 @@
 // The reference implementation (@reins/core) against the language-neutral vectors in
 // conformance/vectors/. The vectors were computed from SPEC.md by tools/make-vectors.mjs
 // without using @reins/*; these tests check that the implementation reproduces them.
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -15,6 +16,8 @@ import {
   MAX_VALUE_CHARS,
   MAX_VIEWS,
   METHOD_SCOPE,
+  PTR_INITIAL_CREDIT,
+  PTR_MAX_POINTS,
   READ_ONLY_METHODS,
   ReinsError,
   SCOPES,
@@ -152,6 +155,54 @@ describe('vectors: sealed sessions (SPEC 5)', () => {
     await vi.waitFor(() => expect(got.length).toBe(1));
     expect(got[0]).not.toBe(v.peerToHub[0].wire);
   });
+
+  it('VEC-SEAL keys depend on every byte of the challenge and on where each transcript text ends', async () => {
+    const firstWire = async (t: typeof transcript) => {
+      const [mine, far] = linkPair();
+      const got = sink(far);
+      sealLink(mine, await deriveSealKeys(v.key, t, 'peer')).send(v.peerToHub[0].text);
+      await vi.waitFor(() => expect(got.length).toBe(1));
+      return got[0];
+    };
+    expect(await firstWire(transcript)).toBe(v.peerToHub[0].wire);
+    expect(await firstWire({ ...transcript, challengeText: v.challengeText.replace('"0.1"', '"0.2"') })).not.toBe(v.peerToHub[0].wire);
+    // The same bytes split differently between hello and welcome: the length prefixes tell them apart.
+    const moved = { ...transcript, helloText: `${v.helloText}${v.welcomeText.slice(0, 1)}`, welcomeText: v.welcomeText.slice(1) };
+    expect(await firstWire(moved)).not.toBe(v.peerToHub[0].wire);
+  });
+
+  it('VEC-SEAL text that is not well-formed Unicode is never sealed or opened, and such a transcript fails with E_AUTH', async () => {
+    const bad = v.illFormed as string;
+    // Not well-formed: it does not survive a round trip through UTF-8.
+    expect(Buffer.from(bad, 'utf8').toString('utf8')).not.toBe(bad);
+    let code = 'none';
+    try {
+      await deriveSealKeys(v.key, { ...transcript, helloText: bad }, 'peer');
+    } catch (e) {
+      code = e instanceof ReinsError ? e.code : 'other';
+    }
+    expect(code).toBe('E_AUTH');
+    // A sender refuses to seal it.
+    const [mine, far] = linkPair();
+    const got = sink(far);
+    const sealed = sealLink(mine, await deriveSealKeys(v.key, transcript, 'peer'));
+    expect(() => sealed.send(bad)).toThrow();
+    sealed.send(v.peerToHub[0].text);
+    await vi.waitFor(() => expect(got.length).toBe(1));
+    expect(got[0]).toBe(v.peerToHub[0].wire);
+    // A receiver does not open it, even under a MAC computed over its UTF-8 encoding.
+    const [mine2, far2] = linkPair();
+    const opened = sealLink(mine2, await deriveSealKeys(v.key, transcript, 'hub'));
+    let closed = false;
+    opened.onclose = () => (closed = true);
+    const delivered = sink(opened);
+    const forged = createHmac('sha256', Buffer.from(v.kPeerHex, 'hex'))
+      .update(Buffer.concat([Buffer.alloc(8), Buffer.from([0x74]), Buffer.from(bad, 'utf8')]))
+      .digest('base64url');
+    far2.send(`${forged}.${bad}`);
+    await vi.waitFor(() => expect(closed).toBe(true));
+    expect(delivered).toHaveLength(0);
+  });
 });
 
 describe('vectors: pointer frames (SPEC 11)', () => {
@@ -171,6 +222,13 @@ describe('vectors: pointer frames (SPEC 11)', () => {
 
   it('VEC-PTR encodePointer clamps x, y to 0..1 and dt to 0..65535', () => {
     for (const c of v.clamp) {
+      const b = Buffer.from(encodePointer({ ch: 0, seq: 0, flags: 0, points: [c.point] }));
+      expect({ xu: b.readUInt16LE(10), yu: b.readUInt16LE(12), dt: b.readUInt16LE(14) }, c.name).toEqual(c.expect);
+    }
+  });
+
+  it('VEC-PTR a fraction is sent as round(f x 65535), halves up, and dt is rounded', () => {
+    for (const c of v.rounding) {
       const b = Buffer.from(encodePointer({ ch: 0, seq: 0, flags: 0, points: [c.point] }));
       expect({ xu: b.readUInt16LE(10), yu: b.readUInt16LE(12), dt: b.readUInt16LE(14) }, c.name).toEqual(c.expect);
     }
@@ -244,6 +302,19 @@ describe('vectors: UI-tree deltas (SPEC 10)', () => {
     expect(lines.find((l) => l.includes('e1'))).toMatch(/^~ /);
     expect(lines.find((l) => l.includes('e3'))).toMatch(/^\+ /);
   });
+
+  it('VEC-DELTA node lines and delta lines have the exact section 10 text form', () => {
+    for (const c of v.render.lines) expect(renderTree([c.node]), c.name).toBe(c.text);
+    for (const c of v.renderDelta) expect(renderOps(c.ops, c.prev), c.name).toBe(c.text);
+  });
+
+  it('VEC-DELTA diffNodes emits every del before the first set', () => {
+    for (const c of v.diff) {
+      const ops = diffNodes(c.prev, c.next);
+      const firstSet = ops.findIndex((o) => o.op === 'set');
+      if (firstSet >= 0) expect(ops.slice(firstSet).some((o) => o.op === 'del'), c.name).toBe(false);
+    }
+  });
 });
 
 describe('vectors: methods and scopes (SPEC 8, 9)', () => {
@@ -309,6 +380,16 @@ describe('vectors: policy profiles (SPEC 12)', () => {
   it('VEC-POLICY stricter orders allow < confirm < deny', () => {
     for (const [a, b, want] of v.stricter) expect(stricter(a, b)).toBe(want);
   });
+
+  it('VEC-POLICY each profile has the remembered approvals, timeouts, rates and pointer rate of the section 12 table', () => {
+    for (const [name, want] of Object.entries<any>(v.defaults)) {
+      const p: Policy = resolvePolicy(name as Policy['profile']);
+      expect(
+        { remember: p.consent.remember, consentTimeoutMs: p.consent.timeoutMs, yieldMs: p.human.yieldMs, ttlMs: p.ttlMs, idleMs: p.idleMs, rates: p.rates, pointerRate: p.pointerRate },
+        name,
+      ).toEqual(want);
+    }
+  });
 });
 
 describe('vectors: error codes and limits', () => {
@@ -316,6 +397,18 @@ describe('vectors: error codes and limits', () => {
     const v = vector('errors.json');
     for (const c of v.codes) expect(ERROR_CODES as readonly string[], c.code).toContain(c.code);
     expect(decodeFrame('{"t":"bye","code":"OK"}')).toEqual({ t: 'bye', code: 'OK' });
+  });
+
+  it('VEC-ERR the error codes are exactly those of the section 6 table', () => {
+    const v = vector('errors.json');
+    expect([...ERROR_CODES].sort()).toEqual(v.codes.map((c: any) => c.code).sort());
+  });
+
+  it('VEC-LIMITS heartbeatMs, reqTimeoutMs, consentTimeoutMs and the initial pointer credit have the stated defaults', () => {
+    const v = vector('limits.json');
+    expect(DEFAULT_LIMITS).toEqual(v.defaultLimits);
+    expect(PTR_INITIAL_CREDIT).toBe(v.pointerInitialCredit);
+    expect(PTR_MAX_POINTS).toBe(v.pointerMaxPoints);
   });
 
   it('VEC-LIMITS the default limits and fixed sizes match the spec', () => {
@@ -357,6 +450,13 @@ describe('vectors: manifest digest and prompt card (SPEC 7)', () => {
 
   it('VEC-CARD canonicalJson sorts keys and drops whitespace', () => {
     expect(canonicalJson(v.manifest)).toBe(v.canonical);
+  });
+
+  it('VEC-CARD canonicalJson sorts keys by UTF-16 code units and writes strings and numbers as ECMAScript does', () => {
+    for (const c of v.canonicalCases) expect(canonicalJson(c.value)).toBe(c.canonical);
+    let deep: unknown = 1;
+    for (let i = 0; i < 102; i++) deep = [deep];
+    expect(() => canonicalJson(deep)).toThrow();
   });
 
   it('VEC-CARD manifestDigest is the base64url SHA-256 of the canonical JSON', async () => {

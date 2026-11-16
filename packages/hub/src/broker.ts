@@ -1186,10 +1186,9 @@ export class Broker {
       this.#audit(rec, canonical);
     };
     try {
-      if (canonical === undefined) {
-        if (!HUB_METHOD_NAMES.has(m) && methodScope(m) === undefined) fail('E_UNKNOWN_METHOD', `unknown method ${m.slice(0, 64)}`);
-        fail('E_BAD_ARGS', 'params are nested too deeply');
-      }
+      // First of all, so the answer depends neither on the params nor on the state of the audit log.
+      if (!HUB_METHOD_NAMES.has(m) && methodScope(m) === undefined) fail('E_UNKNOWN_METHOD', `unknown method ${m.slice(0, 64)}`);
+      if (canonical === undefined) fail('E_BAD_ARGS', 'params are nested too deeply');
       if ((audited(m) || m === 'surface.attach') && this.#auditUnavailable()) fail('E_INTERNAL', 'audit unavailable');
       const r = await this.#dispatch(a, m, p, ctx);
       if (ctx.accepted !== undefined || kind !== 'request' || audited(m)) record('ok');

@@ -218,6 +218,18 @@ function hex(s: string): string {
 }
 
 describe('crypto', () => {
+  it('R2-A3 a proof field with a lone surrogate is refused', async () => {
+    // Encoded as UTF-8 it would be U+FFFD, the same bytes as a different field.
+    const lone = String.fromCharCode(0xd800);
+    const key = 'k'.repeat(43);
+    const f = { role: 'agent' as const, kid: 'default', nonce: 'n', cnonce: 'c' };
+    for (const bad of [{ ...f, kid: `k${lone}` }, { ...f, nonce: `${lone}n` }, { ...f, cnonce: `c${lone}` }]) {
+      await expect(peerProof(key, bad)).rejects.toMatchObject({ code: 'E_AUTH' });
+      await expect(hubProof(key, bad)).rejects.toMatchObject({ code: 'E_AUTH' });
+    }
+    expect(await peerProof(key, { ...f, kid: `k${String.fromCodePoint(0x1f600)}` })).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
   it('HMAC-SHA256 matches RFC 4231 test case 2', async () => {
     expect(hex(await hmacSha256('Jefe', 'what do ya want for nothing?'))).toBe('5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
   });

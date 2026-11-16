@@ -3,10 +3,51 @@
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "Default limits and fixed numbers",
   "spec": "SPEC.md sections 3 to 13",
-  "note": "Only numbers the spec states. The spec names heartbeatMs, reqTimeoutMs, consentTimeoutMs and PTR_INITIAL_CREDIT without giving their values.",
+  "note": "Only numbers the spec states. Lengths in characters are UTF-16 code units unless the key says code points.",
   "defaultLimits": {
     "maxText": 262144,
-    "maxBinary": 16384
+    "maxBinary": 16384,
+    "heartbeatMs": 15000,
+    "reqTimeoutMs": 15000,
+    "consentTimeoutMs": 60000
+  },
+  "pointerInitialCredit": 512,
+  "pointerMaxPoints": 2729,
+  "linkQueue": {
+    "maxMessages": 4096,
+    "maxBytes": 16777216
+  },
+  "preAuthQueue": {
+    "maxMessages": 16,
+    "maxBytes": 65536
+  },
+  "hubMethodBucket": {
+    "rate": 10,
+    "burst": 20
+  },
+  "peerSendBufferBytes": "max(8 MiB, 4 x maxText)",
+  "admission": {
+    "surfaceRate": 2,
+    "surfaceBurst": "2 x maxSurfaces",
+    "allOriginsFactor": {
+      "rate": 5,
+      "burst": 2
+    },
+    "agentRate": 2,
+    "agentBurst": 20
+  },
+  "canonicalMaxDepth": 100,
+  "agentNameMaxCodePoints": 64,
+  "coolOff": {
+    "firstMs": 2000,
+    "maxMs": 60000,
+    "revokeAfterRefusals": 3
+  },
+  "withdrawnNoticeMs": 1500,
+  "humanGiveUpMs": 5000,
+  "stickyPrivacy": {
+    "remembered": 32,
+    "sameParentMs": 1000
   },
   "defaultPort": 7346,
   "subprotocol": "reins.v1",
@@ -38,7 +79,6 @@
     "text": 116,
     "binary": 98
   },
-  "agentNameMaxChars": 64,
   "defaultSessionsPerCredential": 4,
   "attach": {
     "burst": 3,
@@ -60,7 +100,7 @@
   "consent": {
     "maxEntries": 40,
     "maxDepth": 4,
-    "maxChars": 6000,
+    "maxCodePoints": 2000,
     "perAgent": 1,
     "total": 4,
     "armMs": 500
