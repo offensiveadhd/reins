@@ -320,7 +320,7 @@ describe('human control', () => {
 
 describe('built-in consent prompt', () => {
   it('ignores untrusted clicks and keys, and denies on timeout', async () => {
-    h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 1000 } } });
+    h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 3000 } } });
     const p = code(h.attach(['observe', 'act']));
     await sleep(20);
     const { root } = overlay();
@@ -331,7 +331,8 @@ describe('built-in consent prompt', () => {
     expect(card.textContent).toContain('help with the order');
     const allow = Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'Allow')!;
     // Past the 500 ms arming delay, so only the trusted-event check can be what ignores them.
-    await sleep(560);
+    // Wait for the armed state itself: a busy machine fires the arming timer late.
+    for (let i = 0; i < 100 && allow.classList.contains('wait'); i++) await sleep(20);
     expect(allow.classList.contains('wait')).toBe(false);
     allow.click();
     allow.dispatchEvent(new MouseEvent('click', { bubbles: true }));

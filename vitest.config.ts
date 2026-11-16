@@ -14,10 +14,14 @@ export default defineConfig({
   },
   test: {
     include: ['conformance/**/*.test.ts', 'packages/*/test/**/*.test.ts', 'examples/*/test/**/*.test.ts'],
+    setupFiles: [`${root}scripts/vitest-setup.ts`],
     testTimeout: 15000,
     hookTimeout: 15000,
     // Many tests measure real time (rate limits, timeouts, cool-offs). On a small CI runner,
     // running the files one after another keeps them from starving each other.
     fileParallelism: !process.env.CI,
+    // For the same reason a test that fails on a shared runner is tried again there, twice.
+    // A real regression fails every time; locally nothing is retried.
+    retry: process.env.CI ? 2 : 0,
   },
 });

@@ -30,6 +30,33 @@ export function ownerOnlyArgs(path: string, dir = false): string[] {
   return [path, '/inheritance:r', '/grant:r', `${windowsUser()}:${dir ? '(OI)(CI)F' : 'F'}`];
 }
 
+/**
+ * The access entries icacls lists for `path`, each as `principal:(rights)`, in order.
+ * icacls prints the path, then one entry per line, then a blank line and a summary.
+ */
+export function windowsAces(path: string): string[] {
+  const out = execFileSync(icaclsPath(), [path], { encoding: 'utf8', windowsHide: true, timeout: 15_000, shell: false });
+  const aces: string[] = [];
+  for (const [i, raw] of out.split(/\r?\n/).entries()) {
+    if (i > 0 && raw.trim() === '') break;
+    const line = (i === 0 ? raw.slice(path.length) : raw).trim();
+    if (line !== '') aces.push(line);
+  }
+  return aces;
+}
+
+/** The principals with an entry on `path` other than the current user, each once. */
+function otherPrincipals(path: string): string[] {
+  const me = windowsUser().toLowerCase();
+  const others = new Set<string>();
+  for (const ace of windowsAces(path)) {
+    const cut = ace.indexOf(':(');
+    const who = cut > 0 ? ace.slice(0, cut) : ace;
+    if (who.toLowerCase() !== me) others.add(who);
+  }
+  return [...others];
+}
+
 /** The command line a person can paste to do the same by hand. */
 export function ownerOnlyCommand(path: string, dir = false): string {
   return [icaclsPath(), ...ownerOnlyArgs(path, dir)].map((a) => (/[\s"()]/.test(a) ? `"${a}"` : a)).join(' ');
@@ -46,6 +73,14 @@ export function restrictToOwner(path: string, opts: { dir?: boolean; warn?: (msg
   const dir = opts.dir === true;
   try {
     execFileSync(icaclsPath(), ownerOnlyArgs(path, dir), { stdio: 'ignore', windowsHide: true, timeout: 15_000, shell: false });
+    // `/inheritance:r` drops what the directory handed down, not entries set on the file
+    // itself: one left by whoever created it, or the ones Windows adds for SYSTEM and
+    // Administrators when the directory hands nothing down. Remove every entry that is
+    // not the current user's, then look again.
+    for (const who of otherPrincipals(path)) {
+      execFileSync(icaclsPath(), [path, '/remove', who], { stdio: 'ignore', windowsHide: true, timeout: 15_000, shell: false });
+    }
+    if (otherPrincipals(path).length > 0 || windowsAces(path).length === 0) throw new Error('other entries remain');
     return true;
   } catch {
     const warn = opts.warn ?? ((m: string) => void process.stderr.write(m));

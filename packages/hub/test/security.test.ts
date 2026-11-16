@@ -1033,6 +1033,25 @@ describe('R2-H11 secret files are owner-only before they hold a secret, and chec
     expect(aces(file)).toHaveLength(1);
   });
 
+  it.runIf(WIN)('R2-H11 entries set on the file itself, not handed down by its directory, are removed too', () => {
+    const dir = tempDir();
+    const file = join(dir, 'token');
+    writeFileSync(file, `${randomToken(32)}\n`);
+    // Everyone (S-1-1-0) and Users (S-1-5-32-545), granted on the file: dropping inheritance alone leaves them.
+    execFileSync(icaclsPath(), [file, '/grant', '*S-1-1-0:(R)', '*S-1-5-32-545:(R)'], { stdio: 'ignore' });
+    execFileSync(icaclsPath(), [file, '/inheritance:r'], { stdio: 'ignore' });
+    expect(aces(file).length).toBeGreaterThan(1);
+    requireOwnerOnly(file);
+    expect(aces(file)).toHaveLength(1);
+    expect(aces(file)[0]!.toLowerCase()).toBe(`${windowsUser()}:(F)`.toLowerCase());
+    // The same for a directory.
+    const sub = join(dir, 'keys');
+    mkdirSync(sub);
+    execFileSync(icaclsPath(), [sub, '/grant', '*S-1-1-0:(OI)(CI)(RX)'], { stdio: 'ignore' });
+    requireOwnerOnly(sub, { dir: true });
+    expect(aces(sub)).toHaveLength(1);
+  });
+
   it.runIf(!WIN)('R2-H11 refuses an existing secret file that group or others can read or write', () => {
     const dir = tempDir();
     const file = join(dir, 'token');
