@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
-import { DEFAULT_LIMITS, DEFAULT_PORT, WS_SUBPROTOCOL, originAllowed, wsLink } from '@reins/core';
+import { DEFAULT_LIMITS, DEFAULT_PORT, SEAL_MAC_BYTES, SEAL_MAC_TEXT_LENGTH, WS_SUBPROTOCOL, originAllowed, wsLink } from '@reins/core';
 import type { WebSocketLike } from '@reins/core';
 import { Broker } from './broker.js';
 import type { BrokerConfig } from './broker.js';
@@ -65,7 +65,8 @@ export async function startHub(opts: HubOptions): Promise<Hub> {
   const wss = new WebSocketServer({
     noServer: true,
     perMessageDeflate: false,
-    maxPayload: Math.max(limits.maxText, limits.maxBinary),
+    // Sealed frames carry a MAC on top of the frame limits: 43 characters and a `.` on text, 32 bytes on binary.
+    maxPayload: Math.max(limits.maxText + SEAL_MAC_TEXT_LENGTH + 1, limits.maxBinary + SEAL_MAC_BYTES),
     handleProtocols: (protocols) => (protocols.has(WS_SUBPROTOCOL) ? WS_SUBPROTOCOL : false),
   });
 

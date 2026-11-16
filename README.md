@@ -22,7 +22,8 @@ a kiosk can lock it down to a fixed allowlist.
   Bulk data goes to the screen without passing through the model.
 - **Guarded.** Actions carry a risk tier. Policy answers allow, confirm or deny.
   Sensitive actions need the person's approval on screen, private fields are never
-  read, and nothing in the protocol evaluates agent-supplied code.
+  read, and nothing in the protocol evaluates agent-supplied code. Authenticated
+  sessions are sealed frame by frame.
 - **Kiosk ready.** A profile for unattended stations: allowlisted actions, annotated
   elements only, no synthetic input, no navigation, hash-chained audit log.
 
@@ -41,7 +42,7 @@ npm run build
 In three terminals:
 
 ```bash
-npm run hub -- --profile open
+npm run demo:hub
 ```
 
 ```bash
@@ -59,7 +60,8 @@ stream, and stops at the consent prompt before placing the order. Open
 <http://127.0.0.1:5173/?profile=kiosk> to see the same script under the kiosk policy,
 where synthetic clicks and placing the order are refused outright.
 
-`npm test` runs every package's tests.
+`npm run demo:hub` starts the hub with the open profile, a surface key for the demo
+app, and a keyed audit log under `.reins/`. `npm test` runs every package's tests.
 
 ## Make an app drivable
 
@@ -91,6 +93,11 @@ driver
 
 await driver.connect();
 ```
+
+Pass `key` when the hub has a surface key for the app. With a key the page and the hub
+prove themselves to each other and the session is sealed. Without one the driver
+treats the hub as unverified: it always asks the person before an agent attaches, and
+the kiosk profile refuses to start.
 
 Mark the elements an agent should see by name with `data-reins-id="cart.checkout"`.
 Use `data-reins="ignore"` to hide a subtree and `data-reins="private"` for anything an

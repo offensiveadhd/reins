@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PTR_FLAG_DROPPABLE, PTR_FLAG_END, clientHandshake, decodePointer, encodePointer, linkPair } from '@reins/core';
+import { PTR_FLAG_DROPPABLE, PTR_FLAG_END, clientConnect, decodePointer, encodePointer, linkPair } from '@reins/core';
 import type { PointerPoint } from '@reins/core';
 import type { Broker } from '../src/broker.js';
 import { KEY, PressureLink, connectAgent, connectSurface, flush, makeBroker, rejectsWith, until } from './helpers.js';
@@ -175,16 +175,20 @@ describe('heartbeat', () => {
     // A silent agent: handshake done, nobody reads or answers.
     const [hubSide, mine] = linkPair();
     broker.accept(hubSide);
-    await clientHandshake(mine, { role: 'agent', name: 'silent', key: KEY });
+    await clientConnect(mine, { role: 'agent', name: 'silent', key: KEY });
     expect(broker.info().agents).toBe(2);
 
     t += 1_001;
     vi.advanceTimersByTime(250);
     await flush(); // the live agent answers the ping
+    // Sealed frames take a WebCrypto round trip each, so a fixed number of turns is not enough
+    // to be sure the pong has reached the hub. A request sent after it is answered only after it.
+    await live.peer.request('hub.info');
     t += 1_600;
     vi.advanceTimersByTime(250);
     await until(() => broker!.info().agents === 1, 'silent agent dropped');
     expect(live.closed).toBeUndefined();
-    expect(mine.open).toBe(false);
+    // The hub seals its bye before it closes the socket, so the close lands a moment later.
+    await until(() => !mine.open, 'silent agent link closed');
   });
 });

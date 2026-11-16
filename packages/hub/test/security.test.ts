@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PTR_FLAG_END, clientHandshake, decodeFrame, encodeFrame, encodePointer, linkPair, peerProof, randomToken } from '@reins/core';
+import { PTR_FLAG_END, clientConnect, decodeFrame, encodeFrame, encodePointer, linkPair, peerProof, randomToken } from '@reins/core';
 import type { AttachResult, Frame, Link, PointerPoint, SurfaceInfo } from '@reins/core';
 import { Broker, auditHash, fileAudit, memoryAudit, restrictToOwner, startHub, verifyAuditChain } from '../src/index.js';
 import type { AuditRecord, AuditSink } from '../src/index.js';
@@ -344,7 +344,7 @@ describe('4. the audit chain reveals truncation and rewrites (H6)', () => {
       const hub = await startHub(opts);
       const [hubSide, mine] = linkPair();
       hub.broker.accept(hubSide);
-      await clientHandshake(mine, { role: 'agent', name: 'x', key: KEY });
+      await clientConnect(mine, { role: 'agent', name: 'x', key: KEY });
       await hub.close(); // flushes the audit
       const records = readFileSync(path, 'utf8')
         .split('\n')
@@ -469,7 +469,7 @@ describe('8. failed proofs are slowed, not a global lockout (H7)', () => {
       broker.accept(hubSide, {});
       links.push(mine);
     }
-    const results = await Promise.all(links.map((l, i) => codeOf(clientHandshake(l, { role: 'agent', name: 'x', kid: 'default', key: `guess${i}` }))));
+    const results = await Promise.all(links.map((l, i) => codeOf(clientConnect(l, { role: 'agent', name: 'x', kid: 'default', key: `guess${i}` }))));
     expect(results.filter((r) => r === 'E_AUTH')).toHaveLength(16);
     expect(results.filter((r) => r === 'E_BUSY')).toHaveLength(34);
     // Once they are answered, the right key goes straight through.

@@ -10,6 +10,6 @@ export { randomToken, b64urlEncode, b64urlDecode, sha256, hmacSha256, timingSafe
 export { linkPair, wsLink, portLink } from './link.js';
 export type { WebSocketLike, MessagePortLike } from './link.js';
 export { Peer, clientHandshake, clientConnect } from './rpc.js';
-export { deriveSealKeys, sealLink } from './seal.js';
-export type { SealKeys } from './seal.js';
+export { deriveSealKeys, sealLink, hubSeal } from './seal.js';
+export type { SealKeys, SealTranscript, HubSealInput } from './seal.js';
 export type { PeerHandlers } from './rpc.js';

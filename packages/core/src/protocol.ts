@@ -609,10 +609,17 @@ export const AUTH_CONTEXT = { peer: 'reins.v1.auth', hub: 'reins.v1.hub' } as co
 
 /**
  * Directional session keys, derived when the peer authenticated with a key:
- * k_dir = HMAC-SHA256(key, `${SEAL_CONTEXT[dir]}\n${nonce}\n${cnonce}`), raw 32 bytes.
+ * th = base64url(SHA-256(helloText + "\n" + welcomeText)), the exact frame strings on the wire;
+ * k_dir = HMAC-SHA256(key, `${SEAL_CONTEXT[dir]}\n${nonce}\n${cnonce}\n${th}`), raw 32 bytes.
  * `peer` seals what the peer sends, `hub` what the hub sends.
  */
 export const SEAL_CONTEXT = { peer: 'reins.v1.seal.peer', hub: 'reins.v1.seal.hub' } as const;
+
+/**
+ * Key confirmation: the peer's first sealed frame is `ping {ts}`, the hub's first is the
+ * matching `pong {ts}`. Either side gives up after this long and closes.
+ */
+export const SEAL_CONFIRM_MS = 5_000;
 
 /** The kind byte in a seal MAC input: `t` for text, `b` for binary. */
 export const SEAL_KIND = { text: 0x74, binary: 0x62 } as const;

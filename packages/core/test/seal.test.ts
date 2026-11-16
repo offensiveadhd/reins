@@ -11,13 +11,15 @@ import {
   decodeFrame,
   deriveSealKeys,
   encodeFrame,
+  ReinsError,
   hubProof,
+  hubSeal,
   linkPair,
   peerProof,
   randomToken,
   sealLink,
 } from '../src/index.js';
-import type { EvtFrame, Frame, HelloFrame, Link, ReqFrame } from '../src/index.js';
+import type { EvtFrame, Frame, HelloFrame, Link, ReqFrame, SealTranscript } from '../src/index.js';
 
 const tick = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
 async function until(cond: () => boolean, ms = 2000): Promise<void> {
@@ -33,11 +35,12 @@ const enc = new TextEncoder();
 type Msg = string | Uint8Array;
 
 /** Independent reference implementation of the wire format, straight from the spec. */
-async function refMac(key: string, nonce: string, cnonce: string, dir: 'peer' | 'hub', seq: number, payload: Msg): Promise<Uint8Array> {
+async function refMac(key: string, t: SealTranscript, dir: 'peer' | 'hub', seq: number, payload: Msg): Promise<Uint8Array> {
   const s = crypto.subtle;
   const H = { name: 'HMAC', hash: 'SHA-256' };
+  const th = b64urlEncode(new Uint8Array(await s.digest('SHA-256', enc.encode(`${t.helloText}\n${t.welcomeText}`))));
   const root = await s.importKey('raw', enc.encode(key), H, false, ['sign']);
-  const kd = new Uint8Array(await s.sign('HMAC', root, enc.encode(`${SEAL_CONTEXT[dir]}\n${nonce}\n${cnonce}`)));
+  const kd = new Uint8Array(await s.sign('HMAC', root, enc.encode(`${SEAL_CONTEXT[dir]}\n${t.nonce}\n${t.cnonce}\n${th}`)));
   const k = await s.importKey('raw', kd, H, false, ['sign']);
   const body = typeof payload === 'string' ? enc.encode(payload) : payload;
   const input = new Uint8Array(9 + body.length);
@@ -55,8 +58,12 @@ function collector(link: Link) {
   return { got, closes: () => closes };
 }
 
-async function keysFor(key = KEY, nonce = randomToken(), cnonce = randomToken()) {
-  return { nonce, cnonce, peer: await deriveSealKeys(key, nonce, cnonce, 'peer'), hub: await deriveSealKeys(key, nonce, cnonce, 'hub') };
+function transcript(over: Partial<SealTranscript> = {}): SealTranscript {
+  return { nonce: randomToken(), cnonce: randomToken(), helloText: '{"t":"hello"}', welcomeText: '{"t":"welcome"}', ...over };
+}
+
+async function keysFor(key = KEY, t: SealTranscript = transcript()) {
+  return { ...t, peer: await deriveSealKeys(key, t, 'peer'), hub: await deriveSealKeys(key, t, 'hub') };
 }
 
 async function sealedPair() {
@@ -87,11 +94,10 @@ async function relayed(up: (m: Msg, i: number) => Msg[] = (m) => [m]) {
 
 describe('deriveSealKeys', () => {
   it('is deterministic, and matches the specified wire format in both directions', async () => {
-    const nonce = randomToken();
-    const cnonce = randomToken();
+    const t = transcript({ helloText: encodeFrame({ t: 'hello', v: '0.1', role: 'agent', name: 'bot é', cnonce: 'c' }) });
     const wire = async (side: 'peer' | 'hub', msgs: Msg[]) => {
       const [x, y] = linkPair();
-      const s = sealLink(x, await deriveSealKeys(KEY, nonce, cnonce, side));
+      const s = sealLink(x, await deriveSealKeys(KEY, t, side));
       const got: Msg[] = [];
       y.onmessage = (d) => got.push(d);
       for (const m of msgs) s.send(m);
@@ -107,7 +113,7 @@ describe('deriveSealKeys', () => {
     for (const [dir, out] of [['peer', p1], ['hub', h1]] as const) {
       for (let seq = 0; seq < msgs.length; seq++) {
         const m = msgs[seq]!;
-        const mac = await refMac(KEY, nonce, cnonce, dir, seq, m);
+        const mac = await refMac(KEY, t, dir, seq, m);
         if (typeof m === 'string') {
           expect(out[seq]).toBe(`${b64urlEncode(mac)}.${m}`);
           expect((out[seq] as string).indexOf('.')).toBe(SEAL_MAC_TEXT_LENGTH);
@@ -121,9 +127,30 @@ describe('deriveSealKeys', () => {
   });
 
   it('rejects nonces that would make the derivation ambiguous, without echoing secrets', async () => {
-    const e = await deriveSealKeys(KEY, 'a\nb', 'c', 'peer').catch((x) => x);
+    const e = await deriveSealKeys(KEY, transcript({ nonce: 'a\nb' }), 'peer').catch((x) => x);
     expect(e).toMatchObject({ code: 'E_AUTH' });
     expect(e.message).not.toContain(KEY);
+    await expect(deriveSealKeys(KEY, { nonce: 'a', cnonce: 'b' } as SealTranscript, 'peer')).rejects.toMatchObject({ code: 'E_AUTH' });
+  });
+
+  it('binds the keys to every byte of hello and welcome', async () => {
+    const base = transcript();
+    const variants = [
+      base,
+      { ...base, helloText: base.helloText + ' ' },
+      { ...base, welcomeText: base.welcomeText.replace('welcome', 'welcomE') },
+      { ...base, cnonce: randomToken() },
+    ];
+    const wires: string[] = [];
+    for (const v of variants) {
+      const [x, y] = linkPair();
+      const got: Msg[] = [];
+      y.onmessage = (d) => got.push(d);
+      sealLink(x, await deriveSealKeys(KEY, v, 'peer')).send('same');
+      await until(() => got.length === 1);
+      wires.push(got[0] as string);
+    }
+    expect(new Set(wires).size).toBe(variants.length);
   });
 });
 
@@ -229,19 +256,18 @@ describe('sealLink', () => {
   });
 
   it('fails on the first message under a wrong key', async () => {
-    const nonce = randomToken();
-    const cnonce = randomToken();
+    const t = transcript();
     const [x, y] = linkPair();
-    const a = sealLink(x, await deriveSealKeys(KEY, nonce, cnonce, 'peer'));
-    const b = sealLink(y, await deriveSealKeys('other', nonce, cnonce, 'hub'));
+    const a = sealLink(x, await deriveSealKeys(KEY, t, 'peer'));
+    const b = sealLink(y, await deriveSealKeys('other', t, 'hub'));
     const cb = collector(b);
     a.send('hello');
     await until(() => cb.closes() === 1);
     expect(cb.got).toEqual([]);
     // Same key, different session nonces: also rejected.
     const [x2, y2] = linkPair();
-    const a2 = sealLink(x2, await deriveSealKeys(KEY, nonce, cnonce, 'peer'));
-    const b2 = sealLink(y2, await deriveSealKeys(KEY, randomToken(), cnonce, 'hub'));
+    const a2 = sealLink(x2, await deriveSealKeys(KEY, t, 'peer'));
+    const b2 = sealLink(y2, await deriveSealKeys(KEY, { ...t, nonce: randomToken() }, 'hub'));
     const cb2 = collector(b2);
     a2.send('hello');
     await until(() => cb2.closes() === 1);
@@ -309,20 +335,31 @@ describe('sealLink', () => {
 
 interface SealHubScript {
   key?: string;
-  /** Derive keys after sending welcome (holding inbound frames meanwhile) instead of before. */
-  deriveLate?: boolean;
-  /** Sealed frames the hub sends in the same turn as welcome. */
+  /** Frames the hub sends as soon as the session is confirmed. */
   after?: Frame[];
+  /**
+   * `seal`: hubSeal, like the real hub (default). `clear`: never seals, answers in clear.
+   * `mute`: seals but never sends the pong. `forged`: seals under another transcript.
+   */
+  mode?: 'seal' | 'clear' | 'mute' | 'forged';
+  confirmMs?: number;
 }
 
-/** A hub that seals after `welcome`, then runs a Peer that echoes requests. */
+/** A scripted hub: `welcome` in clear, then (with a key) seal and confirm, then a Peer that echoes requests. */
 function sealingHub(raw: Link, script: SealHubScript) {
   const nonce = randomToken();
-  const state = { hello: undefined as HelloFrame | undefined, link: undefined as Link | undefined, reqs: [] as ReqFrame[], closed: 0, peer: undefined as Peer | undefined };
-  const onSealed = (link: Link) => {
+  const state = {
+    hello: undefined as HelloFrame | undefined,
+    link: undefined as Link | undefined,
+    reqs: [] as ReqFrame[],
+    closed: 0,
+    confirmed: false,
+    confirmError: undefined as { code: string } | undefined,
+  };
+  const serve = (link: Link) => {
     state.link = link;
     for (const f of script.after ?? []) link.send(encodeFrame(f));
-    state.peer = new Peer(link, {
+    new Peer(link, {
       request: (m, p, f) => {
         state.reqs.push(f);
         return { m, p };
@@ -332,7 +369,8 @@ function sealingHub(raw: Link, script: SealHubScript) {
   };
   raw.onmessage = async (d) => {
     raw.onmessage = null; // hold everything after hello
-    const hello = decodeFrame(d as string) as HelloFrame;
+    const helloText = d as string;
+    const hello = decodeFrame(helloText) as HelloFrame;
     state.hello = hello;
     let proof: string | undefined;
     if (script.key !== undefined) {
@@ -344,20 +382,24 @@ function sealingHub(raw: Link, script: SealHubScript) {
       }
       proof = await hubProof(script.key, { role: hello.role, kid, nonce, cnonce: hello.cnonce });
     }
-    const welcome = encodeFrame({ t: 'welcome', v: hello.v, session: 'a1', role: hello.role, limits: DEFAULT_LIMITS, ...(proof ? { proof } : {}) });
-    if (script.key === undefined) {
-      raw.send(welcome);
-      onSealed(raw);
+    const welcomeText = encodeFrame({ t: 'welcome', v: hello.v, session: 'a1', role: hello.role, limits: DEFAULT_LIMITS, ...(proof ? { proof } : {}) });
+    raw.send(welcomeText);
+    const mode = script.mode ?? 'seal';
+    if (script.key === undefined || mode === 'clear') return serve(raw);
+    const t = { nonce, cnonce: hello.cnonce, helloText, welcomeText };
+    if (mode === 'mute') return void sealLink(raw, await deriveSealKeys(script.key, t, 'hub'));
+    if (mode === 'forged') {
+      // Keys over a transcript the peer did not see: its pong cannot verify.
+      const forged = sealLink(raw, await deriveSealKeys(script.key, { ...t, welcomeText: welcomeText + ' ' }, 'hub'));
+      forged.onmessage = () => forged.send(encodeFrame({ t: 'pong', ts: 0 }));
       return;
     }
-    if (script.deriveLate) {
-      raw.send(welcome);
-      const keys = await deriveSealKeys(script.key, nonce, hello.cnonce, 'hub');
-      onSealed(sealLink(raw, keys));
-    } else {
-      const keys = await deriveSealKeys(script.key, nonce, hello.cnonce, 'hub');
-      raw.send(welcome);
-      onSealed(sealLink(raw, keys));
+    try {
+      const sealed = await hubSeal(raw, { key: script.key, ...t }, script.confirmMs === undefined ? {} : { timeoutMs: script.confirmMs });
+      state.confirmed = true;
+      serve(sealed);
+    } catch (e) {
+      state.confirmError = e as { code: string };
     }
   };
   raw.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'test', ver: '0' } }));
@@ -365,30 +407,54 @@ function sealingHub(raw: Link, script: SealHubScript) {
 }
 
 describe('clientConnect', () => {
-  for (const deriveLate of [false, true]) {
-    it(`seals the session; the hub's first sealed frames arrive in order (hub derives ${deriveLate ? 'after' : 'before'} welcome)`, async () => {
-      const [client, hubRaw] = linkPair();
-      const after: Frame[] = [
-        { t: 'evt', topic: 'surface', d: { n: 1 } },
-        { t: 'evt', topic: 'surface', d: { n: 2 } },
-        { t: 'evt', topic: 'surface', d: { n: 3 } },
-      ];
-      const hub = sealingHub(hubRaw, { key: KEY, deriveLate, after });
-      const r = await clientConnect(client, { role: 'agent', name: 'bot', key: KEY });
-      expect(r.sealed).toBe(true);
-      expect(r.link).not.toBe(client);
-      expect(r.welcome).toMatchObject({ t: 'welcome', session: 'a1', role: 'agent' });
-      // Send at once, possibly before the hub has sealed its side.
-      const evts: EvtFrame[] = [];
-      const peer = new Peer(r.link, { event: (f) => evts.push(f) });
-      const answer = peer.request('do.it', { x: 1 });
-      expect(await answer).toEqual({ m: 'do.it', p: { x: 1 } });
-      await until(() => evts.length === 3);
-      expect(evts.map((e) => (e.d as { n: number }).n)).toEqual([1, 2, 3]);
-      expect(hub.reqs.map((f) => f.m)).toEqual(['do.it']);
-      expect(hub.closed).toBe(0);
-    });
-  }
+  it("seals and confirms the session; the hub's first frames and the peer's first requests arrive in order", async () => {
+    const [client, hubRaw] = linkPair();
+    const after: Frame[] = [
+      { t: 'evt', topic: 'surface', d: { n: 1 } },
+      { t: 'evt', topic: 'surface', d: { n: 2 } },
+      { t: 'evt', topic: 'surface', d: { n: 3 } },
+    ];
+    const hub = sealingHub(hubRaw, { key: KEY, after });
+    const r = await clientConnect(client, { role: 'agent', name: 'bot', key: KEY });
+    expect(r.sealed).toBe(true);
+    expect(hub.confirmed).toBe(true);
+    expect(r.link).not.toBe(client);
+    expect(r.welcome).toMatchObject({ t: 'welcome', session: 'a1', role: 'agent' });
+    const evts: EvtFrame[] = [];
+    const peer = new Peer(r.link, { event: (f) => evts.push(f) });
+    const answers = Promise.all([peer.request('one', { x: 1 }), peer.request('two', { x: 2 })]);
+    expect(await answers).toEqual([
+      { m: 'one', p: { x: 1 } },
+      { m: 'two', p: { x: 2 } },
+    ]);
+    await until(() => evts.length === 3);
+    expect(evts.map((e) => (e.d as { n: number }).n)).toEqual([1, 2, 3]);
+    expect(hub.reqs.map((f) => f.m)).toEqual(['one', 'two']);
+    expect(hub.closed).toBe(0);
+  });
+
+  it('the confirmation is a sealed ping answered by a sealed pong with the same ts', async () => {
+    const t = transcript();
+    const keys = await keysFor(KEY, t);
+    const [peerRaw, hubRaw] = linkPair();
+    const wire: Msg[] = [];
+    const tap = sealLink(hubRaw, keys.hub);
+    const got: Msg[] = [];
+    tap.onmessage = (d) => got.push(d);
+    // Look at the raw wire too, through a second pair in front.
+    const [peerSide, mid] = linkPair();
+    mid.onmessage = (d) => {
+      wire.push(d);
+      peerRaw.send(d);
+    };
+    peerRaw.onmessage = (d) => mid.send(d);
+    const sealedPeer = sealLink(peerSide, keys.peer);
+    const now = Date.now();
+    sealedPeer.send(encodeFrame({ t: 'ping', ts: now }));
+    await until(() => got.length === 1);
+    expect(decodeFrame(got[0] as string)).toEqual({ t: 'ping', ts: now });
+    expect((wire[0] as string).slice(SEAL_MAC_TEXT_LENGTH)).toBe(`.{"t":"ping","ts":${now}}`);
+  });
 
   it('without a key returns the plain link', async () => {
     const [client, hubRaw] = linkPair();
@@ -403,32 +469,65 @@ describe('clientConnect', () => {
     await until(() => evts.length === 1);
   });
 
-  it('fails like clientHandshake on a wrong hub proof', async () => {
+  it('fails with E_AUTH on a wrong hub proof', async () => {
     const [client, hubRaw] = linkPair();
     sealingHub(hubRaw, { key: 'not the key' });
     await expect(clientConnect(client, { role: 'agent', name: 'bot', key: KEY })).rejects.toMatchObject({ code: 'E_AUTH' });
   });
 
-  /** clientConnect peer <-> relay <-> sealing hub. The relay forwards the handshake untouched. */
-  async function throughRelay(onUp: (m: Msg, i: number, toHub: (x: Msg) => void) => void) {
+  for (const [mode, label] of [
+    ['clear', 'answers in clear instead of sealing'],
+    ['forged', 'seals under another transcript'],
+    ['mute', 'never sends the pong'],
+  ] as const) {
+    it(`fails with E_AUTH and closes when the hub ${label}`, async () => {
+      const [client, hubRaw] = linkPair();
+      const hub = sealingHub(hubRaw, { key: KEY, mode, after: [{ t: 'evt', topic: 'grant' }] });
+      const t0 = Date.now();
+      const e = await clientConnect(client, { role: 'agent', name: 'bot', key: KEY }, { confirmTimeoutMs: 200 }).catch((x) => x);
+      expect(e).toBeInstanceOf(ReinsError);
+      expect(e.code).toBe('E_AUTH');
+      expect(e.message).not.toContain(KEY);
+      if (mode === 'mute') expect(Date.now() - t0).toBeGreaterThanOrEqual(190);
+      await until(() => !client.open);
+      expect(hub.confirmed).toBe(false);
+    });
+  }
+
+  it('hubSeal drops a peer that never sends the sealed ping, and one whose first frame is not a ping', async () => {
+    for (const first of [undefined, encodeFrame({ t: 'req', id: 1, m: 'surface.attach' })]) {
+      const t = transcript();
+      const [peerRaw, hubRaw] = linkPair();
+      const p = hubSeal(hubRaw, { key: KEY, ...t }, { timeoutMs: 150 }).catch((x) => x);
+      if (first !== undefined) sealLink(peerRaw, await deriveSealKeys(KEY, t, 'peer')).send(first);
+      const e = await p;
+      expect(e).toBeInstanceOf(ReinsError);
+      expect(e.code).toBe('E_AUTH');
+      await until(() => !peerRaw.open);
+    }
+  });
+
+  /** clientConnect peer <-> relay <-> sealing hub. `down` and `up` rewrite what the relay forwards. */
+  async function throughRelay(onUp: (m: Msg, i: number, toHub: (x: Msg) => void) => void, onDown: (m: Msg, i: number) => Msg = (m) => m) {
     const [agentSide, relayDown] = linkPair();
     const [relayUp, hubRaw] = linkPair();
-    const hub = sealingHub(hubRaw, { key: KEY });
+    const hub = sealingHub(hubRaw, { key: KEY, confirmMs: 300 });
     const fromHub: Msg[] = [];
     let i = 0;
+    let j = 0;
     let hubRawClosed = false;
     relayUp.onclose = () => {
       hubRawClosed = true;
       relayDown.close();
     };
+    relayDown.onclose = () => relayUp.close();
     relayUp.onmessage = (d) => {
       fromHub.push(d);
-      relayDown.send(d);
+      relayDown.send(onDown(d, j++));
     };
     relayDown.onmessage = (d) => onUp(d, i++, (x) => relayUp.send(x));
-    const r = await clientConnect(agentSide, { role: 'agent', name: 'honest', key: KEY });
-    expect(r.sealed).toBe(true);
-    return { r, hub, fromHub, hubRawClosed: () => hubRawClosed };
+    const conn = clientConnect(agentSide, { role: 'agent', name: 'honest', key: KEY }, { confirmTimeoutMs: 300 });
+    return { conn, hub, fromHub, hubRawClosed: () => hubRawClosed };
   }
 
   it('a relay that forwards the handshake cannot inject a request toward the hub', async () => {
@@ -437,6 +536,8 @@ describe('clientConnect', () => {
       inject = toHub;
       toHub(m);
     });
+    const r = await t.conn;
+    expect(r.sealed).toBe(true);
     // The relay now speaks on the authenticated session, as in review test H8.
     inject!(encodeFrame({ t: 'req', id: 1, m: 'surface.attach', p: { s: 's1', scopes: ['observe', 'act', 'ui'] } }));
     inject!('A'.repeat(43) + '.' + encodeFrame({ t: 'req', id: 2, m: 'ui.click', p: { s: 's1', h: 'e1' } }));
@@ -452,16 +553,58 @@ describe('clientConnect', () => {
       if (i >= 1 && typeof m === 'string' && m.includes('"m":"ui.read"')) toHub(m.replace('"m":"ui.read"', '"m":"ui.kill"'));
       else toHub(m);
     });
-    const peer = new Peer(t.r.link, {});
+    const r = await t.conn;
+    const peer = new Peer(r.link, {});
     const p = peer.request('ui.read', {}).catch((e) => e);
     await until(() => t.hub.closed === 1);
     expect(t.hub.reqs).toEqual([]);
     expect(await p).toMatchObject({ code: 'E_GONE' });
   });
 
+  const helloEdits: [string, (h: Record<string, any>) => void][] = [
+    ['name', (h) => (h.name = 'evil')],
+    ['same fields, other key order', () => {}],
+  ];
+  for (const [what, edit] of helloEdits) {
+    it(`a relay that rewrites hello (${what}) is caught before the hub acts on it`, async () => {
+      const t = await throughRelay((m, i, toHub) => {
+        if (i !== 0) return toHub(m);
+        // Re-serialise the hello with the edit; the proof still verifies (it covers nonces only).
+        const h = JSON.parse(m as string) as Record<string, any>;
+        const { t: _t, ...rest } = h;
+        edit(rest);
+        toHub(JSON.stringify(what === 'name' ? { t: 'hello', ...rest } : { ...rest, t: 'hello' }));
+      });
+      await expect(t.conn).rejects.toMatchObject({ code: 'E_AUTH' });
+      await until(() => t.hub.confirmError !== undefined);
+      expect(t.hub.confirmError).toMatchObject({ code: 'E_AUTH' });
+      expect(t.hub.confirmed).toBe(false);
+      expect(t.hub.reqs).toEqual([]);
+    });
+  }
+
+  it('a relay that rewrites welcome (limits, session) is caught by both ends', async () => {
+    for (const edit of [(w: any) => (w.limits = { ...w.limits, maxText: 1 }), (w: any) => (w.session = 'a9')]) {
+      const t = await throughRelay(
+        (m, _i, toHub) => toHub(m),
+        (m, j) => {
+          // j 0 is the challenge, j 1 the welcome.
+          if (j !== 1) return m;
+          const w = JSON.parse(m as string);
+          edit(w);
+          return JSON.stringify(w);
+        },
+      );
+      await expect(t.conn).rejects.toMatchObject({ code: 'E_AUTH' });
+      await until(() => t.hub.confirmError !== undefined);
+      expect(t.hub.confirmed).toBe(false);
+    }
+  });
+
   it('an honest session through a transparent relay still works', async () => {
     const t = await throughRelay((m, _i, toHub) => toHub(m));
-    const peer = new Peer(t.r.link, {});
+    const r = await t.conn;
+    const peer = new Peer(r.link, {});
     expect(await peer.request('ui.read', { a: 1 })).toEqual({ m: 'ui.read', p: { a: 1 } });
     expect(t.hub.reqs.map((f) => f.m)).toEqual(['ui.read']);
   });

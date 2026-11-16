@@ -1,4 +1,4 @@
-import { DEFAULT_LIMITS, Peer, ReinsError, decodeFrame, encodeFrame, hubProof, linkPair, peerProof, randomToken } from '@reins/core';
+import { DEFAULT_LIMITS, Peer, ReinsError, decodeFrame, encodeFrame, hubProof, hubSeal, linkPair, peerProof, randomToken } from '@reins/core';
 import type { Frame, HelloFrame, Limits, Link, Manifest, PeerHandlers, SurfaceInfo, Topic } from '@reins/core';
 
 export const KEY = 'test-secret-key-0123456789';
@@ -78,10 +78,13 @@ export class FakeHub {
     const key = this.#o.key ?? KEY;
     const hub = this.#hub;
     const nonce = randomToken(32);
-    const hello = await new Promise<HelloFrame>((resolve) => {
+    const [hello, helloText] = await new Promise<[HelloFrame, string]>((resolve) => {
       hub.onmessage = (d) => {
         const f = decodeFrame(d as string);
-        if (f.t === 'hello') resolve(f);
+        if (f.t === 'hello') {
+          hub.onmessage = null;
+          resolve([f, d as string]);
+        }
       };
       hub.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } }));
     });
@@ -94,9 +97,15 @@ export class FakeHub {
       hub.close();
       return;
     }
-    hub.onmessage = null;
     const proof = await hubProof(this.#o.hubKey ?? key, ctx);
-    hub.send(encodeFrame({ t: 'welcome', v: hello.v, session: 'a1', role: 'agent', limits: this.limits, proof }));
+    const welcomeText = encodeFrame({ t: 'welcome', v: hello.v, session: 'a1', role: 'agent', limits: this.limits, proof });
+    hub.send(welcomeText);
+    // Like the real hub: seal, and wait for the agent to confirm the session.
+    try {
+      this.#hub = await hubSeal(hub, { key, nonce, cnonce: hello.cnonce, helloText, welcomeText });
+    } catch {
+      return;
+    }
     const handlers: PeerHandlers = {
       request: async (m, p) => {
         this.received.push({ m, p });
@@ -106,7 +115,7 @@ export class FakeHub {
         this.binary.push(b);
       },
     };
-    this.peer = new Peer(hub, handlers, { limits: this.limits });
+    this.peer = new Peer(this.#hub, handlers, { limits: this.limits });
   }
 
   event(topic: Topic, d: unknown, s?: string): void {

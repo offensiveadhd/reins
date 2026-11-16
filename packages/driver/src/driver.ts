@@ -21,7 +21,7 @@ import {
   WS_SUBPROTOCOL,
   binaryKind,
   capScopes,
-  clientHandshake,
+  clientConnect,
   decideAction,
   decodePointer,
   diffNodes,
@@ -512,21 +512,24 @@ class ReinsDriver implements Driver {
     }
     this.#link = link;
     const manifest = this.#manifest!;
-    const hello: Parameters<typeof clientHandshake>[1] = {
+    const hello: Parameters<typeof clientConnect>[1] = {
       role: 'surface',
       name: this.#o.app.name,
       kid: this.#o.app.id,
       surface: { manifest, url: this.#win.location.href, title: this.#doc.title },
     };
     if (this.#o.key !== undefined) hello.key = this.#o.key;
-    const welcome = await clientHandshake(link, hello);
+    const conn = await clientConnect(link, hello);
+    const welcome = conn.welcome;
+    link = conn.link;
+    this.#link = link;
     if (epoch !== this.#epoch || !this.#want) {
       link.close();
       throw new ReinsError('E_GONE', 'connection superseded');
     }
-    // clientHandshake rejects a hub that fails to prove the key, so getting here with a key
-    // means the hub proved it. An app-built link needs no proof.
-    this.#hubVerified = this.#o.link !== undefined || this.#hasKey;
+    // With a key, clientConnect resolves only once the hub proved the key and confirmed the
+    // sealed session. An app-built link needs no proof.
+    this.#hubVerified = this.#o.link !== undefined || conn.sealed;
     this.#limits = { ...DEFAULT_LIMITS, ...welcome.limits };
     this.#navUrl = this.#win.location.href;
     this.#navTitle = this.#doc.title;

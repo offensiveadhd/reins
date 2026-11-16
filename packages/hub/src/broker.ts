@@ -20,6 +20,7 @@ import {
   decodePointer,
   encodeFrame,
   hubProof,
+  hubSeal,
   manifestDigest,
   methodScope,
   navAllowed,
@@ -277,13 +278,15 @@ interface Handshake {
   timer: Timer | undefined;
   delay: Timer | undefined;
   finish(): void;
+  /** Set while the session is being confirmed: drop it without a clear-text bye. */
+  abort?: () => void;
 }
 
 type GrantEnd = 'agent' | 'surface' | 'expired' | 'idle' | 'revoked' | 'replaced' | 'hub';
 
 type Admitted =
   | { ok: true; role: 'agent'; cred: AgentCredential; proof: string }
-  | { ok: true; role: 'surface'; manifest: Manifest; digest: string; url: string; title: string; origin: string; proof?: string }
+  | { ok: true; role: 'surface'; manifest: Manifest; digest: string; url: string; title: string; origin: string; proof?: string; key?: string }
   | { ok: false; code: ErrorCode; msg: string; badProof?: true };
 
 interface AuditInput {
@@ -437,6 +440,11 @@ export class Broker {
     if (this.#heartbeat !== undefined) clearInterval(this.#heartbeat);
     this.#heartbeat = undefined;
     for (const h of [...this.#handshakes]) {
+      if (h.abort) {
+        // Being confirmed: the peer only accepts sealed frames now, so just drop it.
+        h.abort();
+        continue;
+      }
       h.finish();
       this.#refuse(h.link, 'OK', 'hub shutting down');
     }
@@ -465,15 +473,19 @@ export class Broker {
     }
     const nonce = randomToken(32);
     let done = false;
+    /** Give up the handshake slot and its timers, leaving the link's handlers alone. */
+    const release = () => {
+      done = true;
+      clearTimeout(entry.timer);
+      clearTimeout(entry.delay);
+      this.#handshakes.delete(entry);
+    };
     const entry: Handshake = {
       link,
       timer: undefined,
       delay: undefined,
       finish: () => {
-        done = true;
-        clearTimeout(entry.timer);
-        clearTimeout(entry.delay);
-        this.#handshakes.delete(entry);
+        release();
         link.onmessage = null;
         link.onclose = null;
       },
@@ -518,15 +530,51 @@ export class Broker {
             entry.delay = unref(setTimeout(() => refuse(r.code, r.msg, hello.role, kid), this.#failureDelay()));
             return;
           }
-          if (r.role === 'agent' && this.#agents.size >= this.#maxAgents) return refuse('E_BUSY', 'too many agents', 'agent', kid);
-          if (r.role === 'agent' && this.#sessionsOf(r.cred) >= (r.cred.maxSessions ?? DEFAULT_MAX_SESSIONS)) {
-            return refuse('E_BUSY', 'too many sessions for this credential', 'agent', kid);
+          const full = this.#capacityRefusal(r);
+          if (full) return refuse('E_BUSY', full, r.role, kid);
+          const key = r.role === 'agent' ? r.cred.key : r.key;
+          if (key === undefined) {
+            // A surface without a key: unsealed, admitted at once.
+            entry.finish();
+            if (!link.open) return;
+            const id = `s${++this.#surfaceSeq}`;
+            this.#welcome(link, hello.v, id, 'surface', undefined);
+            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id);
+            return;
           }
-          if (r.role === 'surface' && this.#surfaces.size >= this.#maxSurfaces) return refuse('E_BUSY', 'too many surfaces', 'surface');
-          entry.finish();
-          if (!link.open) return;
-          if (r.role === 'agent') this.#addAgent(link, hello, r.cred, r.proof, origin);
-          else this.#addSurface(link, hello, r);
+          // Keyed: `welcome` in clear, then seal and confirm. Nothing from `hello` is acted on
+          // until the peer has shown it saw the same `hello` and `welcome`; the slot stays held.
+          if (!link.open) return entry.finish();
+          clearTimeout(entry.timer);
+          clearTimeout(entry.delay);
+          link.onclose = null;
+          const id = r.role === 'agent' ? `a${++this.#agentSeq}` : `s${++this.#surfaceSeq}`;
+          const welcomeText = this.#welcome(link, hello.v, id, r.role, r.proof);
+          entry.abort = () => {
+            release();
+            link.close();
+          };
+          hubSeal(link, { key, nonce, cnonce: hello.cnonce, helloText: data, welcomeText }).then(
+            (sealed) => {
+              if (done) return sealed.close();
+              release();
+              if (this.#closed) return this.#refuse(sealed, 'OK', 'hub shutting down');
+              // Capacity may have filled while this session was being confirmed.
+              const late = this.#capacityRefusal(r);
+              if (late) {
+                this.#refuse(sealed, 'E_BUSY', late);
+                this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', role: r.role, origin, kid });
+                return;
+              }
+              if (r.role === 'agent') this.#addAgent(sealed, hello, r.cred, id, origin);
+              else this.#addSurface(sealed, r, id);
+            },
+            () => {
+              if (done) return;
+              release();
+              this.#auditConnFailure({ kind: 'connect', outcome: 'E_AUTH', role: r.role, origin, kid });
+            },
+          );
         },
         () => refuse('E_INTERNAL', 'handshake failed', hello.role, kid),
       );
@@ -536,6 +584,16 @@ export class Broker {
     } catch {
       refuse('E_GONE', 'connection closed');
     }
+  }
+
+  /** Why admitting `r` now would exceed a capacity, or undefined. */
+  #capacityRefusal(r: Extract<Admitted, { ok: true }>): string | undefined {
+    if (r.role === 'agent') {
+      if (this.#agents.size >= this.#maxAgents) return 'too many agents';
+      if (this.#sessionsOf(r.cred) >= (r.cred.maxSessions ?? DEFAULT_MAX_SESSIONS)) return 'too many sessions for this credential';
+      return undefined;
+    }
+    return this.#surfaces.size >= this.#maxSurfaces ? 'too many surfaces' : undefined;
   }
 
   #refuse(link: Link, code: ErrorCode | 'OK', msg: string): void {
@@ -606,6 +664,7 @@ export class Broker {
       return { ok: false, code: 'E_BAD_ARGS', msg: 'invalid manifest' };
     }
     let proof: string | undefined;
+    let surfaceKey: string | undefined;
     if (this.#surfaceCfg.requireKey || f.auth) {
       if (!f.auth) return { ok: false, code: 'E_AUTH', msg: 'surface key required' };
       const kid = f.auth.kid;
@@ -615,6 +674,7 @@ export class Broker {
       const match = expected !== null && timingSafeEqual(f.auth.proof, expected);
       if (key === undefined || !match) return { ok: false, code: 'E_AUTH', msg: 'authentication failed', badProof: true };
       proof = await hubProof(key, { role: 'surface', kid, nonce, cnonce: f.cnonce });
+      surfaceKey = key;
     }
     const digest = await manifestDigest(manifest);
     const pins = this.#surfaceCfg.pins;
@@ -622,14 +682,20 @@ export class Broker {
       return { ok: false, code: 'E_DENIED', msg: 'manifest does not match the pinned digest' };
     }
     const r: Admitted = { ok: true, role: 'surface', manifest, digest, url: url.href, title: sh.title.slice(0, MAX_TITLE_CHARS), origin };
-    if (proof !== undefined) r.proof = proof;
+    if (proof !== undefined) {
+      r.proof = proof;
+      r.key = surfaceKey;
+    }
     return r;
   }
 
-  #welcome(link: Link, v: string, session: string, role: Role, proof: string | undefined): void {
+  /** Send `welcome` and return its text exactly as sent. */
+  #welcome(link: Link, v: string, session: string, role: Role, proof: string | undefined): string {
     const w: WelcomeFrame = { t: 'welcome', v, session, role, limits: { ...this.#limits } };
     if (proof !== undefined) w.proof = proof;
-    link.send(encodeFrame(w));
+    const text = encodeFrame(w);
+    link.send(text);
+    return text;
   }
 
   /** The name shown to the user: the credential's, else the declared one, cleaned. */
@@ -639,8 +705,8 @@ export class Broker {
     return name !== '' ? name : cleanName(cred.kid, MAX_AGENT_NAME);
   }
 
-  #addAgent(link: Link, hello: HelloFrame, cred: AgentCredential, proof: string, origin: string | undefined): void {
-    const id = `a${++this.#agentSeq}`;
+  /** Register a confirmed agent session; `welcome` (with session `id`) has been sent. */
+  #addAgent(link: Link, hello: HelloFrame, cred: AgentCredential, id: string, origin: string | undefined): void {
     const a: AgentConn = {
       id,
       role: 'agent',
@@ -654,7 +720,6 @@ export class Broker {
       peer: undefined as unknown as Peer,
     };
     this.#agents.set(id, a);
-    this.#welcome(link, hello.v, id, 'agent', proof);
     a.peer = new Peer(
       link,
       {
@@ -667,8 +732,8 @@ export class Broker {
     this.#audit({ kind: 'connect', outcome: 'ok', role: 'agent', agent: id, origin, kid: cred.kid.slice(0, 64) });
   }
 
-  #addSurface(link: Link, hello: HelloFrame, r: Extract<Admitted, { role: 'surface' }>): void {
-    const id = `s${++this.#surfaceSeq}`;
+  /** Register a surface session (confirmed when keyed); `welcome` (with session `id`) has been sent. */
+  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string): void {
     const s: SurfaceConn = {
       id,
       role: 'surface',
@@ -683,7 +748,6 @@ export class Broker {
       peer: undefined as unknown as Peer,
     };
     this.#surfaces.set(id, s);
-    this.#welcome(link, hello.v, id, 'surface', r.proof);
     s.peer = new Peer(
       link,
       {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { request } from 'node:http';
 import { WebSocket } from 'ws';
-import { Peer, clientHandshake, randomToken, wsLink } from '@reins/core';
+import { Peer, clientConnect, clientHandshake, randomToken, wsLink } from '@reins/core';
 import type { AttachResult, EvtFrame, Link, SurfaceInfo, WebSocketLike } from '@reins/core';
 import { startHub } from '../src/index.js';
 import type { Hub } from '../src/server.js';
@@ -83,10 +83,11 @@ describe('startHub', () => {
     });
 
     const aLink = await dial(h.url);
-    const aw = await clientHandshake(aLink, { role: 'agent', name: 'bot', key: KEY });
+    const { welcome: aw, link: aSealed, sealed } = await clientConnect(aLink, { role: 'agent', name: 'bot', key: KEY });
     expect(aw.session).toBe('a1');
+    expect(sealed).toBe(true);
     const events: EvtFrame[] = [];
-    const agent = new Peer(aLink, { event: (e) => events.push(e) });
+    const agent = new Peer(aSealed, { event: (e) => events.push(e) });
     const list = await agent.request<{ surfaces: SurfaceInfo[] }>('surfaces.list');
     expect(list.surfaces.map((x) => x.s)).toEqual(['s1']);
     const att = await agent.request<AttachResult>('surface.attach', { s: 's1', scopes: ['observe', 'act'] });
@@ -100,8 +101,8 @@ describe('startHub', () => {
 
     let closedWith: string | undefined;
     const agent2Link = await dial(h.url);
-    await clientHandshake(agent2Link, { role: 'agent', name: 'bot2', key: KEY });
-    new Peer(agent2Link, { close: (c) => (closedWith = c) });
+    const second = await clientConnect(agent2Link, { role: 'agent', name: 'bot2', key: KEY });
+    new Peer(second.link, { close: (c) => (closedWith = c) });
     await h.close();
     await until(() => closedWith !== undefined);
     expect(closedWith).toBe('OK');
@@ -112,7 +113,7 @@ describe('startHub', () => {
   it('refuses a wrong agent key over a real socket', async () => {
     const h = await start();
     const link = await dial(h.url);
-    await rejectsWith(clientHandshake(link, { role: 'agent', name: 'bot', key: randomToken(32) }), 'E_AUTH');
+    await rejectsWith(clientConnect(link, { role: 'agent', name: 'bot', key: randomToken(32) }), 'E_AUTH');
   });
 
   it('refuses an upgrade without the reins.v1 subprotocol', async () => {

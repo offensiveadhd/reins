@@ -1,7 +1,7 @@
-import { ReinsError, SEAL_CONTEXT, SEAL_KIND, SEAL_MAC_BYTES, SEAL_MAC_TEXT_LENGTH, SEAL_SEPARATOR } from './protocol.js';
+import { DEFAULT_LIMITS, ReinsError, SEAL_CONFIRM_MS, SEAL_CONTEXT, SEAL_KIND, SEAL_MAC_BYTES, SEAL_MAC_TEXT_LENGTH, SEAL_SEPARATOR } from './protocol.js';
 import type { Link } from './protocol.js';
 import { b64urlEncode, timingSafeEqual } from './crypto.js';
-import { utf8Length } from './codec.js';
+import { decodeFrame, encodeFrame, utf8Length } from './codec.js';
 import { QueueLink } from './link.js';
 
 type Msg = string | Uint8Array;
@@ -27,22 +27,45 @@ function subtle(): SubtleCrypto {
   return c.subtle;
 }
 
+/** What the seal keys are bound to: the handshake nonces and the exact `hello` and `welcome` texts. */
+export interface SealTranscript {
+  nonce: string;
+  cnonce: string;
+  /** The `hello` frame exactly as it went over the wire. */
+  helloText: string;
+  /** The `welcome` frame exactly as it went over the wire. */
+  welcomeText: string;
+}
+
 /**
- * Derive the directional seal keys from the shared secret and the handshake nonces:
- * k_peer = HMAC-SHA256(key, "reins.v1.seal.peer\n" + nonce + "\n" + cnonce),
- * k_hub  = HMAC-SHA256(key, "reins.v1.seal.hub\n"  + nonce + "\n" + cnonce).
+ * Derive the directional seal keys from the shared secret and the handshake transcript:
+ * th     = base64url(SHA-256(helloText + "\n" + welcomeText)),
+ * k_peer = HMAC-SHA256(key, "reins.v1.seal.peer\n" + nonce + "\n" + cnonce + "\n" + th),
+ * k_hub  = HMAC-SHA256(key, "reins.v1.seal.hub\n"  + nonce + "\n" + cnonce + "\n" + th).
  * `side` is the end calling: a peer sends with k_peer and receives with k_hub, the hub
- * the other way round. Throws `E_AUTH` if a nonce is not a string or contains a newline.
+ * the other way round. A relay that changed any byte of `hello` or `welcome` leaves the two
+ * ends with different keys. Throws `E_AUTH` if a field is not a string or a nonce
+ * contains a newline.
  */
-export async function deriveSealKeys(key: string, nonce: string, cnonce: string, side: 'peer' | 'hub'): Promise<SealKeys> {
-  if (typeof key !== 'string' || [nonce, cnonce].some((p) => typeof p !== 'string' || p.includes('\n'))) {
+export async function deriveSealKeys(key: string, t: SealTranscript, side: 'peer' | 'hub'): Promise<SealKeys> {
+  const { nonce, cnonce, helloText, welcomeText } = (t ?? {}) as Partial<SealTranscript>;
+  if (
+    typeof key !== 'string' ||
+    typeof nonce !== 'string' ||
+    typeof cnonce !== 'string' ||
+    nonce.includes('\n') ||
+    cnonce.includes('\n') ||
+    typeof helloText !== 'string' ||
+    typeof welcomeText !== 'string'
+  ) {
     throw new ReinsError('E_AUTH', 'invalid seal fields');
   }
   if (side !== 'peer' && side !== 'hub') throw new ReinsError('E_BAD_ARGS', 'invalid seal side');
   const s = subtle();
+  const th = b64urlEncode(new Uint8Array(await s.digest('SHA-256', enc.encode(`${helloText}\n${welcomeText}`))));
   const root = await s.importKey('raw', enc.encode(key), HMAC, false, ['sign']);
   const derive = async (context: string): Promise<CryptoKey> => {
-    const raw = new Uint8Array(await s.sign('HMAC', root, enc.encode(`${context}\n${nonce}\n${cnonce}`)));
+    const raw = new Uint8Array(await s.sign('HMAC', root, enc.encode(`${context}\n${nonce}\n${cnonce}\n${th}`)));
     try {
       return await s.importKey('raw', raw, HMAC, false, ['sign']);
     } finally {
@@ -198,4 +221,100 @@ class SealedLink extends QueueLink {
  */
 export function sealLink(link: Link, keys: SealKeys): Link {
   return new SealedLink(link, keys);
+}
+
+// ───────────────────────────── key confirmation ─────────────────────────────
+
+/**
+ * The first message on `link`, after which `onmessage` and `onclose` are null again, so
+ * everything later stays queued. Rejects if the link closes first or after `ms`.
+ */
+function firstMessage(link: Link, ms: number): Promise<Msg> {
+  return new Promise<Msg>((resolve, reject) => {
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      link.onmessage = null;
+      link.onclose = null;
+      fn();
+    };
+    const timer = setTimeout(() => done(() => reject(new ReinsError('E_TIMEOUT', 'timed out'))), ms);
+    link.onclose = () => done(() => reject(new ReinsError('E_GONE', 'connection closed')));
+    link.onmessage = (d) => done(() => resolve(d));
+  });
+}
+
+/** The `ping` or `pong` timestamp in a confirmation frame, or undefined. */
+function confirmTs(m: Msg, t: 'ping' | 'pong'): number | undefined {
+  if (typeof m !== 'string') return undefined;
+  try {
+    const f = decodeFrame(m, DEFAULT_LIMITS.maxText);
+    return f.t === t ? f.ts : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Peer side of key confirmation; used by `clientConnect`. Closes the link and throws `E_AUTH` on failure. */
+export async function peerConfirm(link: Link, keys: SealKeys, timeoutMs: number = SEAL_CONFIRM_MS): Promise<Link> {
+  const sealed = sealLink(link, keys);
+  const ts = Date.now();
+  sealed.send(encodeFrame({ t: 'ping', ts }));
+  let first: Msg;
+  try {
+    first = await firstMessage(sealed, timeoutMs);
+  } catch {
+    sealed.close();
+    throw new ReinsError('E_AUTH', 'hub did not confirm the session');
+  }
+  if (confirmTs(first, 'pong') !== ts) {
+    sealed.close();
+    throw new ReinsError('E_AUTH', 'hub did not confirm the session');
+  }
+  return sealed;
+}
+
+export interface HubSealInput extends SealTranscript {
+  /** The key the peer authenticated with. */
+  key: string;
+}
+
+/**
+ * Hub side of a sealed session. Call it right after sending `welcome` in clear, with the
+ * link's `onmessage` still null (it is set to null here too): derives the keys (side
+ * `hub`), seals the link, waits for the peer's sealed `ping {ts}`, answers with a sealed
+ * `pong {ts}` and returns the sealed link. Only then has the peer shown that it saw the
+ * same `hello` and `welcome`: act on nothing from `hello` before this resolves. On a
+ * wrong first frame, a close, a verification failure or after `timeoutMs` (default
+ * SEAL_CONFIRM_MS) it closes the link and throws `E_AUTH`. Frames the peer sends after
+ * its ping stay queued on the returned link, and the pong is queued before anything the
+ * caller sends, so nothing is lost or reordered in either direction.
+ */
+export async function hubSeal(link: Link, s: HubSealInput, opts: { timeoutMs?: number } = {}): Promise<Link> {
+  link.onmessage = null;
+  const timeoutMs = opts.timeoutMs ?? SEAL_CONFIRM_MS;
+  let keys: SealKeys;
+  try {
+    keys = await deriveSealKeys(s.key, s, 'hub');
+  } catch {
+    link.close();
+    throw new ReinsError('E_AUTH', 'session confirmation failed');
+  }
+  const sealed = sealLink(link, keys);
+  let first: Msg;
+  try {
+    first = await firstMessage(sealed, timeoutMs);
+  } catch {
+    sealed.close();
+    throw new ReinsError('E_AUTH', 'session confirmation failed');
+  }
+  const ts = confirmTs(first, 'ping');
+  if (ts === undefined) {
+    sealed.close();
+    throw new ReinsError('E_AUTH', 'session confirmation failed');
+  }
+  sealed.send(encodeFrame({ t: 'pong', ts }));
+  return sealed;
 }

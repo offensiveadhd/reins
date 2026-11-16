@@ -1,4 +1,4 @@
-import { DEFAULT_LIMITS, DEFAULT_PORT, Peer, ReinsError, WS_SUBPROTOCOL, applyOps, capScopes, clientHandshake, renderCard, renderObservation, wsLink } from '@reins/core';
+import { DEFAULT_LIMITS, DEFAULT_PORT, Peer, ReinsError, WS_SUBPROTOCOL, applyOps, capScopes, clientConnect, renderCard, renderObservation, wsLink } from '@reins/core';
 import type {
   AttachResult,
   ErrorCode,
@@ -126,9 +126,9 @@ async function resolveKey(options: ConnectOptions): Promise<string> {
 export async function connect(options: ConnectOptions = {}): Promise<ReinsClient> {
   const key = await resolveKey(options);
   const link = await openLink(options);
-  let welcome;
+  let conn;
   try {
-    welcome = await clientHandshake(
+    conn = await clientConnect(
       link,
       { role: 'agent', name: options.name ?? 'reins-agent', kid: options.kid ?? 'default', key },
       options.handshakeTimeoutMs === undefined ? {} : { timeoutMs: options.handshakeTimeoutMs },
@@ -137,7 +137,8 @@ export async function connect(options: ConnectOptions = {}): Promise<ReinsClient
     link.close();
     throw e;
   }
-  return new Client(link, welcome.session, welcome.limits);
+  // Every request and event after this travels on the sealed link.
+  return new Client(conn.link, conn.welcome.session, conn.welcome.limits);
 }
 
 class Client implements ReinsClient {

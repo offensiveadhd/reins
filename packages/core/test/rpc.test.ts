@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LIMITS, Peer, ReinsError, clientHandshake, decodeFrame, encodeFrame, hubProof, linkPair, peerProof, randomToken } from '../src/index.js';
+import { DEFAULT_LIMITS, Peer, ReinsError, clientConnect, clientHandshake, decodeFrame, encodeFrame, hubProof, hubSeal, linkPair, peerProof, randomToken } from '../src/index.js';
 import type { ErrorCode, EvtFrame, FlowFrame, Frame, HelloFrame, Link, PeerHandlers } from '../src/index.js';
 
 const tick = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
@@ -159,6 +159,10 @@ interface HubScript {
   after?: Frame[];
 }
 
+/**
+ * A scripted hub. With a key and a genuine proof it seals after `welcome` like the real hub
+ * (`hubSeal`): `after` frames then go out sealed, after the confirmation pong.
+ */
 function fakeHub(hub: Link, script: HubScript) {
   const received: Frame[] = [];
   const nonce = randomToken();
@@ -182,8 +186,20 @@ function fakeHub(hub: Link, script: HubScript) {
     if (script.proof === null) proof = undefined;
     else if (script.proof !== undefined) proof = script.proof;
     else if (script.key !== undefined) proof = await hubProof(script.key, { role: hello.role, kid: hello.auth!.kid, nonce, cnonce: hello.cnonce });
-    hub.send(encodeFrame({ t: 'welcome', v: hello.v, session: 'a1', role: hello.role, limits: DEFAULT_LIMITS, ...(proof ? { proof } : {}) }));
-    for (const f2 of script.after ?? []) hub.send(encodeFrame(f2));
+    const welcomeText = encodeFrame({ t: 'welcome', v: hello.v, session: 'a1', role: hello.role, limits: DEFAULT_LIMITS, ...(proof ? { proof } : {}) });
+    hub.send(welcomeText);
+    let out = hub;
+    if (script.key !== undefined && script.proof === undefined) {
+      hub.onclose = null;
+      try {
+        out = await hubSeal(hub, { key: script.key, nonce, cnonce: hello.cnonce, helloText: d as string, welcomeText });
+      } catch {
+        closed = true;
+        return;
+      }
+      out.onclose = () => (closed = true);
+    }
+    for (const f2 of script.after ?? []) out.send(encodeFrame(f2));
   };
   if (!script.silent) hub.send(encodeFrame({ t: 'challenge', v: script.versions ?? ['0.1'], nonce, hub: { name: 'test', ver: '0' } }));
   return { received, isClosed: () => closed };
@@ -192,20 +208,50 @@ function fakeHub(hub: Link, script: HubScript) {
 describe('clientHandshake', () => {
   const KEY = 'k'.repeat(43);
 
-  it('succeeds, leaves onmessage null and keeps later frames for the Peer', async () => {
+  it('succeeds without a key, leaves onmessage null and keeps later frames for the Peer', async () => {
     const [client, hubLink] = linkPair();
-    const hub = fakeHub(hubLink, { key: KEY, versions: ['9.9', '0.1'], after: [{ t: 'evt', topic: 'surface', d: { n: 1 } }] });
-    const welcome = await clientHandshake(client, { role: 'agent', name: 'bot', key: KEY });
+    const hub = fakeHub(hubLink, { versions: ['9.9', '0.1'], after: [{ t: 'evt', topic: 'surface', d: { n: 1 } }] });
+    const welcome = await clientHandshake(client, { role: 'agent', name: 'bot' });
     expect(welcome).toMatchObject({ t: 'welcome', v: '0.1', session: 'a1', role: 'agent' });
     expect(client.onmessage).toBeNull();
     expect(client.onclose).toBeNull();
     const hello = hub.received[0] as HelloFrame;
-    expect(hello).toMatchObject({ t: 'hello', v: '0.1', role: 'agent', name: 'bot', auth: { kid: 'default' } });
+    expect(hello).toMatchObject({ t: 'hello', v: '0.1', role: 'agent', name: 'bot' });
+    expect(hello.auth).toBeUndefined();
     expect(hello.cnonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
     await tick();
     const evts: EvtFrame[] = [];
     new Peer(client, { event: (f) => evts.push(f) });
     await tick();
+    expect(evts).toEqual([{ t: 'evt', topic: 'surface', d: { n: 1 } }]);
+  });
+
+  it('refuses a key with E_BAD_ARGS and points at clientConnect, without touching the link', async () => {
+    const [client, hubLink] = linkPair();
+    const hub = fakeHub(hubLink, { key: KEY });
+    const e = await clientHandshake(client, { role: 'agent', name: 'bot', key: KEY }).catch((x) => x);
+    expect(e).toBeInstanceOf(ReinsError);
+    expect(e.code).toBe('E_BAD_ARGS');
+    expect(e.message).toContain('clientConnect');
+    expect(e.message).not.toContain(KEY);
+    expect(client.open).toBe(true);
+    await tick();
+    expect(hub.received).toEqual([]);
+  });
+
+  it('with clientConnect: proves the key, seals, and keeps later frames for the Peer', async () => {
+    const [client, hubLink] = linkPair();
+    const hub = fakeHub(hubLink, { key: KEY, versions: ['9.9', '0.1'], after: [{ t: 'evt', topic: 'surface', d: { n: 1 } }] });
+    const { welcome, link, sealed } = await clientConnect(client, { role: 'agent', name: 'bot', key: KEY });
+    expect(sealed).toBe(true);
+    expect(welcome).toMatchObject({ t: 'welcome', v: '0.1', session: 'a1', role: 'agent' });
+    expect(link.onmessage).toBeNull();
+    expect(link.onclose).toBeNull();
+    expect(hub.received[0]).toMatchObject({ t: 'hello', v: '0.1', role: 'agent', name: 'bot', auth: { kid: 'default' } });
+    await tick();
+    const evts: EvtFrame[] = [];
+    new Peer(link, { event: (f) => evts.push(f) });
+    await tick(5);
     expect(evts).toEqual([{ t: 'evt', topic: 'surface', d: { n: 1 } }]);
   });
 
@@ -218,14 +264,14 @@ describe('clientHandshake', () => {
     const [c2, h2] = linkPair();
     const hub2 = fakeHub(h2, { key: KEY });
     const surface = { manifest: { reins: '0.1' } as never, url: 'http://localhost:5173/', title: 'T' };
-    await clientHandshake(c2, { role: 'surface', name: 'app', kid: 'brew-kiosk', key: KEY, surface });
+    await clientConnect(c2, { role: 'surface', name: 'app', kid: 'brew-kiosk', key: KEY, surface });
     expect(hub2.received[0]).toMatchObject({ role: 'surface', auth: { kid: 'brew-kiosk' }, surface });
   });
 
   it('fails with E_AUTH when the hub rejects the peer key', async () => {
     const [client, hubLink] = linkPair();
     fakeHub(hubLink, { key: KEY });
-    const e = await clientHandshake(client, { role: 'agent', name: 'bot', key: 'wrong' }).catch((x) => x);
+    const e = await clientConnect(client, { role: 'agent', name: 'bot', key: 'wrong' }).catch((x) => x);
     expect(e).toBeInstanceOf(ReinsError);
     expect(e.code).toBe('E_AUTH');
     expect(e.message).not.toContain('wrong');
@@ -239,7 +285,7 @@ describe('clientHandshake', () => {
     it(`fails with E_AUTH on a ${label} hub proof and tells the hub`, async () => {
       const [client, hubLink] = linkPair();
       const hub = fakeHub(hubLink, { key: KEY, proof });
-      const e = await clientHandshake(client, { role: 'agent', name: 'bot', key: KEY }).catch((x) => x);
+      const e = await clientConnect(client, { role: 'agent', name: 'bot', key: KEY }).catch((x) => x);
       expect(e).toMatchObject({ code: 'E_AUTH' });
       expect(e.message).not.toContain(KEY);
       await tick();

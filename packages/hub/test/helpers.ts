@@ -1,4 +1,4 @@
-import { Peer, ReinsError, clientHandshake, linkPair, randomToken } from '@reins/core';
+import { Peer, ReinsError, clientConnect, linkPair, randomToken } from '@reins/core';
 import type { EvtFrame, FlowFrame, Link, Manifest, ReqFrame, WelcomeFrame } from '@reins/core';
 import { Broker, memoryAudit } from '../src/broker.js';
 import type { BrokerConfig, LinkMeta } from '../src/broker.js';
@@ -69,17 +69,17 @@ export async function connectAgent(
 ): Promise<FakeAgent> {
   const [hubSide, mine] = linkPair();
   broker.accept(hubSide, opts.meta ?? {});
-  const hello: Parameters<typeof clientHandshake>[1] = { role: 'agent', name: opts.name ?? 'bot', kid: opts.kid ?? 'default' };
+  const hello: Parameters<typeof clientConnect>[1] = { role: 'agent', name: opts.name ?? 'bot', kid: opts.kid ?? 'default' };
   if (opts.key !== null) hello.key = opts.key ?? KEY;
-  const welcome = await clientHandshake(mine, hello);
+  const { welcome, link } = await clientConnect(mine, hello);
   const events: EvtFrame[] = [];
   const flows: FlowFrame[] = [];
   let closed: string | undefined;
-  const peer = new Peer(mine, { event: (f) => events.push(f), flow: (f) => flows.push(f), close: (c) => (closed = c) });
+  const peer = new Peer(link, { event: (f) => events.push(f), flow: (f) => flows.push(f), close: (c) => (closed = c) });
   return {
     welcome,
     peer,
-    link: mine,
+    link,
     events,
     flows,
     session: welcome.session,
@@ -102,6 +102,8 @@ export interface FakeSurface {
   welcome: WelcomeFrame;
   peer: Peer;
   link: Link;
+  /** The session was sealed and confirmed (the surface presented a key). */
+  sealed: boolean;
   reqs: { m: string; p: Record<string, unknown>; frame: ReqFrame }[];
   bins: Uint8Array[];
   handler: Handler;
@@ -117,7 +119,7 @@ export async function connectSurface(
   const origin = opts.origin === null ? undefined : (opts.origin ?? ORIGIN);
   broker.accept(opts.wrap ? opts.wrap(hubSide) : hubSide, origin !== undefined ? { origin } : {});
   const m = (opts.manifest ?? manifest()) as Manifest;
-  const hello: Parameters<typeof clientHandshake>[1] = {
+  const hello: Parameters<typeof clientConnect>[1] = {
     role: 'surface',
     name: 'surface',
     surface: { manifest: m, url: opts.url ?? `${ORIGIN}/`, title: 'Brew' },
@@ -126,14 +128,15 @@ export async function connectSurface(
     hello.key = opts.key;
     hello.kid = opts.kid ?? (m.app?.id as string);
   }
-  const welcome = await clientHandshake(mine, hello);
+  const { welcome, link, sealed } = await clientConnect(mine, hello);
   const reqs: FakeSurface['reqs'] = [];
   const bins: Uint8Array[] = [];
   let closed: string | undefined;
   const s: FakeSurface = {
     welcome,
     peer: undefined as unknown as Peer,
-    link: mine,
+    link,
+    sealed,
     reqs,
     bins,
     handler: opts.handler ?? defaultHandler,
@@ -142,7 +145,7 @@ export async function connectSurface(
       return closed;
     },
   };
-  s.peer = new Peer(mine, {
+  s.peer = new Peer(link, {
     request: (method, p, frame) => {
       reqs.push({ m: method, p, frame });
       return s.handler(method, p, frame);

@@ -4,7 +4,7 @@
 // WebSocket (a stand-in whose far end is a linkPair link). Without `key` that is an
 // unverified hub, as anything listening on the port would be. With `key` the fake hub
 // proves the key in `welcome`, like the real one. `connectVerified` is the usual choice.
-import { DEFAULT_LIMITS, Peer, SCOPES, decodeFrame, encodeFrame, hubProof, linkPair, randomToken } from '@reins/core';
+import { DEFAULT_LIMITS, Peer, SCOPES, decodeFrame, encodeFrame, hubProof, hubSeal, linkPair, randomToken } from '@reins/core';
 import type { EvtFrame, FlowFrame, HelloFrame, Link, Scope } from '@reins/core';
 import { createDriver } from '../src/index.js';
 import type { Driver, DriverOptions } from '../src/index.js';
@@ -92,19 +92,27 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
     await sleep(5);
     if (!FakeWS.last) throw new Error('driver did not dial');
     hubLink = (FakeWS.last as FakeWS).hub;
-    const helloP = new Promise<HelloFrame>((resolve) => {
-      hubLink.onmessage = (data) => {
+    const raw = hubLink;
+    const helloP = new Promise<[HelloFrame, string]>((resolve) => {
+      raw.onmessage = (data) => {
         const f = decodeFrame(data as string);
-        if (f.t === 'hello') resolve(f);
+        if (f.t === 'hello') {
+          raw.onmessage = null;
+          resolve([f, data as string]);
+        }
       };
     });
     const nonce = randomToken(32);
-    hubLink.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } }));
-    hello = await helloP;
-    hubLink.onmessage = null;
+    raw.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } }));
+    let helloText: string;
+    [hello, helloText] = await helloP;
     const welcome: Record<string, unknown> = { t: 'welcome', v: '0.1', session: 's1', role: 'surface', limits: DEFAULT_LIMITS };
-    if (hello.auth && opts.key) welcome.proof = await hubProof(opts.key, { role: 'surface', kid: hello.auth.kid, nonce, cnonce: hello.cnonce });
-    hubLink.send(encodeFrame(welcome as any));
+    const keyed = hello.auth !== undefined && opts.key !== undefined;
+    if (keyed) welcome.proof = await hubProof(opts.key!, { role: 'surface', kid: hello.auth!.kid, nonce, cnonce: hello.cnonce });
+    const welcomeText = encodeFrame(welcome as any);
+    raw.send(welcomeText);
+    // Like the real hub: a keyed surface is sealed and must confirm the session.
+    if (keyed) hubLink = await hubSeal(raw, { key: opts.key!, nonce, cnonce: hello.cnonce, helloText, welcomeText });
     await connected;
   } finally {
     (window as any).WebSocket = saved;

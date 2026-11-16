@@ -16,7 +16,7 @@ import type {
 } from './protocol.js';
 import { decodeFrame, encodeFrame, utf8Length } from './codec.js';
 import { hubProof, peerProof, randomToken, timingSafeEqual } from './crypto.js';
-import { deriveSealKeys, sealLink } from './seal.js';
+import { deriveSealKeys, peerConfirm } from './seal.js';
 import type { SealKeys } from './seal.js';
 
 export interface PeerHandlers {
@@ -276,54 +276,72 @@ export class Peer {
 }
 
 /**
- * Peer side of the handshake: wait for `challenge`, pick a version, send `hello` (with
- * an auth proof when `key` is given; `kid` defaults to `default`), wait for `welcome` or
- * `bye`, and verify the hub's proof when holding a key. On failure it sends `bye` where
- * appropriate, closes the link and throws a ReinsError. On success `link.onmessage` and
- * `link.onclose` are left null, so later frames stay queued for the Peer created next.
+ * Peer side of an unauthenticated handshake: wait for `challenge`, pick a version, send
+ * `hello`, wait for `welcome` or `bye`. On failure it sends `bye` where appropriate, closes
+ * the link and throws a ReinsError. On success `link.onmessage` and `link.onclose` are left
+ * null, so later frames stay queued for the Peer created next.
+ *
+ * It does not authenticate: given a `key` it rejects with `E_BAD_ARGS` without touching the
+ * link. A keyed session must be sealed and confirmed: use `clientConnect`.
  */
 export function clientHandshake(
   link: Link,
   hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
   opts: { timeoutMs?: number } = {},
 ): Promise<WelcomeFrame> {
+  if (hello.key !== undefined) {
+    return Promise.reject(new ReinsError('E_BAD_ARGS', 'clientHandshake does not seal an authenticated session: use clientConnect with a key'));
+  }
   return runHandshake(link, hello, opts).then((r) => r.welcome);
 }
 
 /**
- * `clientHandshake`, then seal the session when a key was used: derives the seal keys
- * (side `peer`) from the key and the handshake nonces and returns `sealLink(link, keys)`
- * with `sealed: true`. Without a key it returns the same link with `sealed: false`.
- * Frames the hub sends after `welcome` stay queued until the sealed link takes them,
- * so none is lost or reordered. Build the Peer on the returned `link`.
+ * Connect as a peer. Runs the handshake (with an auth proof when `key` is given; `kid`
+ * defaults to `default`) and verifies the hub's proof. With a key it then seals the
+ * session: derives the seal keys (side `peer`) from the key, the nonces and the exact
+ * `hello` and `welcome` texts, sends a sealed `ping {ts}` and resolves only once the hub's
+ * sealed `pong {ts}` verifies, so both ends saw the same handshake before anything in
+ * `welcome` is trusted. A hub that does not confirm within `confirmTimeoutMs` (default
+ * SEAL_CONFIRM_MS) fails with `E_AUTH` and the link is closed. Without a key it returns
+ * the same link, unsealed. Build the Peer on the returned `link`: frames the hub sends
+ * after its pong stay queued on it.
  */
 export async function clientConnect(
   link: Link,
   hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; confirmTimeoutMs?: number } = {},
 ): Promise<{ welcome: WelcomeFrame; link: Link; sealed: boolean }> {
   const r = await runHandshake(link, hello, opts);
   if (hello.key === undefined) return { welcome: r.welcome, link, sealed: false };
   let keys: SealKeys;
   try {
-    keys = await deriveSealKeys(hello.key, r.nonce, r.cnonce, 'peer');
+    keys = await deriveSealKeys(hello.key, r, 'peer');
   } catch {
     link.close();
-    throw new ReinsError('E_INTERNAL', 'could not derive session keys');
+    throw new ReinsError('E_AUTH', 'could not derive session keys');
   }
-  return { welcome: r.welcome, link: sealLink(link, keys), sealed: true };
+  const sealed = await peerConfirm(link, keys, opts.confirmTimeoutMs);
+  return { welcome: r.welcome, link: sealed, sealed: true };
+}
+
+interface HandshakeResult {
+  welcome: WelcomeFrame;
+  nonce: string;
+  cnonce: string;
+  helloText: string;
+  welcomeText: string;
 }
 
 function runHandshake(
   link: Link,
   hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
   opts: { timeoutMs?: number },
-): Promise<{ welcome: WelcomeFrame; nonce: string; cnonce: string }> {
+): Promise<HandshakeResult> {
   const timeoutMs = opts.timeoutMs ?? 10_000;
-  return new Promise<{ welcome: WelcomeFrame; nonce: string; cnonce: string }>((resolve, reject) => {
+  return new Promise<HandshakeResult>((resolve, reject) => {
     let done = false;
     let stage: 'challenge' | 'welcome' = 'challenge';
-    let sent: { v: string; kid: string; nonce: string; cnonce: string } | undefined;
+    let sent: { v: string; kid: string; nonce: string; cnonce: string; helloText: string } | undefined;
 
     const finish = () => {
       done = true;
@@ -369,9 +387,10 @@ function runHandshake(
         if (hello.key !== undefined) frame.auth = { kid, proof: await peerProof(hello.key, { role: hello.role, kid, nonce: f.nonce, cnonce }) };
         if (hello.surface !== undefined) frame.surface = hello.surface;
         if (done) return;
-        sent = { v, kid, nonce: f.nonce, cnonce };
+        const helloText = encodeFrame(frame);
+        sent = { v, kid, nonce: f.nonce, cnonce, helloText };
         stage = 'welcome';
-        link.send(encodeFrame(frame));
+        link.send(helloText);
         return;
       }
       if (f.t !== 'welcome' || !sent) return fail('E_BAD_FRAME', 'expected welcome', true);
@@ -384,7 +403,7 @@ function runHandshake(
       }
       if (done) return;
       finish();
-      resolve({ welcome: f, nonce: sent.nonce, cnonce: sent.cnonce });
+      resolve({ welcome: f, nonce: sent.nonce, cnonce: sent.cnonce, helloText: sent.helloText, welcomeText: data });
     };
 
     const handler = (data: string | Uint8Array) => {
