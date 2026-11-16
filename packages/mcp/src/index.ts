@@ -494,5 +494,5 @@ export function createReinsMcpServer(options: ReinsMcpOptions = {}): McpServer {
 }
 
 function surfaceLine(s: SurfaceInfo): string {
-  return `${clip(s.s, 16)} ${clip(s.app.name, 60)} (${clip(s.app.id, 64)}) ${clip(s.origin, 120)} profile=${clip(s.profile, 12)}${s.attached ? ' attached' : ''}`;
+  return `${clip(s.s, 16)} ${clip(s.app.name, 60)} (${clip(s.app.id, 64)}) ${clip(s.origin, 120)} profile=${clip(s.profile, 12)}${s.verified ? ' verified' : ''}${s.attached ? ' attached' : ''}`;
 }

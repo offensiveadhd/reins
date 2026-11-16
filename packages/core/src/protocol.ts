@@ -304,6 +304,11 @@ export interface SurfaceInfo {
   digest: string;
   /** Whether the asking agent holds a live grant on this surface. */
   attached: boolean;
+  /**
+   * True only when the surface proved a surface key the hub holds for `app.id` (its
+   * session is sealed). False for an unkeyed surface: its app id is only a claim.
+   */
+  verified: boolean;
 }
 
 export interface Grant {
@@ -609,7 +614,8 @@ export const AUTH_CONTEXT = { peer: 'reins.v1.auth', hub: 'reins.v1.hub' } as co
 
 /**
  * Directional session keys, derived when the peer authenticated with a key:
- * th = base64url(SHA-256(helloText + "\n" + welcomeText)), the exact frame strings on the wire;
+ * th = base64url(SHA-256(L(c) || c || L(h) || h || L(w) || w)): c, h, w are the UTF-8 bytes of the
+ * challenge, hello and welcome frames exactly as sent, L(x) the byte length of x as a u32 BE;
  * k_dir = HMAC-SHA256(key, `${SEAL_CONTEXT[dir]}\n${nonce}\n${cnonce}\n${th}`), raw 32 bytes.
  * `peer` seals what the peer sends, `hub` what the hub sends.
  */
@@ -693,4 +699,11 @@ export interface Link {
   /** Bytes queued for sending and not yet on the wire. 0 when the transport cannot tell. */
   readonly bufferedAmount: number;
   readonly open: boolean;
+  /**
+   * Optional. Bound the inbound queue (messages held while `onmessage` is null) to
+   * `maxMessages` messages and `maxBytes` bytes; past either the link closes. Called with
+   * no arguments, restores the link's defaults. The hub uses a small bound until a
+   * connection has authenticated.
+   */
+  limitInbound?(maxMessages?: number, maxBytes?: number): void;
 }

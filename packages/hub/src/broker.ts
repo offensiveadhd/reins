@@ -10,6 +10,7 @@ import {
   PTR_INITIAL_CREDIT,
   Peer,
   ReinsError,
+  SCOPES,
   SUPPORTED_VERSIONS,
   TOPICS,
   TokenBucket,
@@ -19,6 +20,7 @@ import {
   decodeFrame,
   decodePointer,
   encodeFrame,
+  hmacSha256,
   hubProof,
   hubSeal,
   manifestDigest,
@@ -79,9 +81,17 @@ export interface AgentCredential {
   maxSessions?: number;
 }
 
+/**
+ * Validated by the constructor, which throws a TypeError on anything malformed: a
+ * mistyped restriction never means "any".
+ */
 export interface BrokerConfig {
   name?: string;
   agents: AgentCredential[];
+  /**
+   * `keys`: surface key by app id. A surface claiming an app id that has a key must prove
+   * it, with or without `requireKey`; `requireKey` refuses every surface without a key.
+   */
   surfaces: { origins: string[]; requireKey?: boolean; keys?: Record<string, string>; pins?: Record<string, string> };
   policy?: PolicyInput;
   limits?: Partial<Limits>;
@@ -91,6 +101,17 @@ export interface BrokerConfig {
   maxSurfaces?: number;
   maxAgents?: number;
   maxStreams?: number;
+  /**
+   * Surface connections admitted per origin: a token bucket, `rate` per second (default 2)
+   * holding at most `burst` (default 2 x `maxSurfaces`, so 128: a full set of tabs can
+   * reconnect at once after a hub restart, and again). Every attempt from an allowed origin
+   * while the hub has room takes a token; without one the connection is refused with
+   * `E_RATE`. A full hub refuses with `E_BUSY` first. All origins together get 5 x `rate`
+   * and 2 x `burst`.
+   */
+  surfaceAdmission?: { rate?: number; burst?: number };
+  /** Agent sessions admitted per credential, after a good proof: default 2 a second, burst 20. */
+  agentAdmission?: { rate?: number; burst?: number };
   now?: () => number;
 }
 
@@ -117,6 +138,28 @@ const ATTACH_BURST = 3;
 const DROP_BUFFER_BYTES = 256 * 1024;
 /** A pointer stream whose surface send buffer passes this is closed as an overrun. */
 const STALL_BUFFER_BYTES = 1024 * 1024;
+/**
+ * Any peer, agent or surface, whose send buffer passes this (or 4 text frames, if more)
+ * after a send is not reading: it is sent `bye {code:"E_BUSY"}` and closed.
+ */
+const PEER_BUFFER_MAX_BYTES = 8 * 1024 * 1024;
+/** A connection that has not authenticated has at most this much held in its inbound queue. */
+const PREAUTH_MESSAGES = 16;
+const PREAUTH_BYTES = 64 * 1024;
+/** `hub.info` and `surfaces.list` together, per credential: a burst of 20 refilling 10 a second. */
+const HUB_METHOD_RATE = 10;
+const HUB_METHOD_BURST = 20;
+/**
+ * Admission defaults. Per surface origin (`surfaceAdmission`): 2 a second, with a burst of
+ * 2 x `maxSurfaces` (so every tab can reconnect at once after a hub restart). Surfaces from
+ * all origins together: 5 times the rate, twice the burst. Per agent credential
+ * (`agentAdmission`): 2 a second, burst 20.
+ */
+const SURFACE_ADMIT_RATE = 2;
+const AGENT_ADMIT_RATE = 2;
+const AGENT_ADMIT_BURST = 20;
+/** Origins and credentials tracked for the admission rate, at most. */
+const MAX_ADMIT_KEYS = 1024;
 /** More records than this waiting to be written: the audit is unavailable. */
 const AUDIT_BACKLOG_MAX = 1_000;
 /** Beyond this the queue takes no more records; they are counted and summarised as `lost`. */
@@ -153,10 +196,41 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 function noop(): void {}
 
-/** Methods whose every call is audited, besides refusals. */
-function audited(m: string): boolean {
-  return m === 'act' || m === 'show.view' || m.startsWith('ui.') || m.startsWith('nav.');
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === 'string');
 }
+
+function isPositiveInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+}
+
+/** Methods whose every call is audited, besides refusals. `cursor.*`, `show.clear` and pointer frames are not. */
+function audited(m: string): boolean {
+  return (
+    m === 'act' ||
+    m === 'show.view' ||
+    m === 'show.toast' ||
+    m === 'show.highlight' ||
+    m === 'stream.open' ||
+    m.startsWith('ui.') ||
+    m.startsWith('nav.')
+  );
+}
+
+/**
+ * The scope a grant needs for its holder to hear each topic a surface emits:
+ *
+ *   ui       observe   (the tree changed: a page-content signal)
+ *   state    observe   (app state patches)
+ *   nav      observe   (full URL and title)
+ *   user     any live grant  (pause / resume / override: tells the agent to stand back)
+ *   grant    never forwarded: `revoked` from a surface ends grants at the hub
+ *   surface  never accepted from a surface: the hub alone sends it
+ */
+const TOPIC_SCOPE: Readonly<Record<string, Scope | null>> = { ui: 'observe', state: 'observe', nav: 'observe', user: null };
+
+/** Methods the hub answers itself. */
+const HUB_METHOD_NAMES: ReadonlySet<string> = new Set(['hub.info', 'surfaces.list', 'surface.attach', 'surface.detach', 'stream.open', 'stream.close']);
 
 /** At most `max` characters (code points) with control characters removed. */
 function cleanName(name: string, max: number): string {
@@ -235,7 +309,7 @@ interface AgentConn extends Conn {
   readonly grants: Map<string, GrantRec>;
   /** By channel. */
   readonly streams: Map<number, StreamRec>;
-  /** Surface ids with an attach in flight. */
+  /** Surface ids this session's attach request was sent to and has no answer from yet. */
   readonly attaching: Set<string>;
   readonly refusals: RefusalLimiter;
 }
@@ -247,6 +321,8 @@ interface SurfaceConn extends Conn {
   title: string;
   readonly manifest: Manifest;
   readonly digest: string;
+  /** The surface proved the key the hub holds for its app id. */
+  readonly verified: boolean;
   readonly actions: Map<string, ActionDef>;
   /** By agent id. */
   readonly grants: Map<string, GrantRec>;
@@ -267,7 +343,6 @@ interface StreamRec {
   readonly agent: AgentConn;
   readonly surface: SurfaceConn;
   readonly credit: CreditWindow;
-  readonly rate: TokenBucket;
   ready: boolean;
   /** Closed by the hub for exceeding its rate or credit; kept until the agent closes it. */
   overrun: boolean;
@@ -306,13 +381,15 @@ interface AuditInput {
 
 interface QueuedRecord {
   readonly rec: Record<string, unknown>;
-  readonly args?: Record<string, unknown>;
+  /** Canonical JSON of the request params, digested into `args` when the record is hashed. */
+  readonly args?: string;
   hashed: boolean;
   done?: { resolve(): void; reject(e: unknown): void };
 }
 
-/** Per request: the `seq` of its `accepted` audit record, once written. */
+/** Per request: the canonical JSON of its params, and the `seq` of its `accepted` audit record once written. */
 interface ReqCtx {
+  args: string;
   accepted?: number;
 }
 
@@ -337,8 +414,19 @@ export class Broker {
   readonly #surfaces = new Map<string, SurfaceConn>();
   readonly #streams = new Map<number, StreamRec>();
   readonly #handshakes = new Set<Handshake>();
-  /** Rate buckets by `${kid}\n${surface}|${scope}`, shared by every session of a credential. */
+  /**
+   * Rate buckets by `${kid}\n${surface}|${scope}` (scope also `attach` and `pointer`), and
+   * `${kid}\n|hub` for hub methods: shared by every session of a credential.
+   */
   readonly #buckets = new Map<string, TokenBucket>();
+  /** `${kid}\n${surface}` with an attach in flight, held until the surface answers. */
+  readonly #attaching = new Set<string>();
+  /** Admission buckets by `o\n${origin}` (surfaces) and `k\n${kid}` (agents). */
+  readonly #admits = new Map<string, { bucket: TokenBucket; last: number }>();
+  readonly #surfaceAdmits: TokenBucket;
+  readonly #surfaceAdmit: { rate: number; burst: number };
+  readonly #agentAdmit: { rate: number; burst: number };
+  readonly #peerOpts: { limits: Limits; now: () => number; maxBuffered: number };
   #agentSeq = 0;
   #surfaceSeq = 0;
   #grantSeq = 0;
@@ -364,26 +452,44 @@ export class Broker {
     if (!Array.isArray(config.agents)) throw new TypeError('config.agents must be an array');
     for (const c of config.agents) {
       if (!isObject(c) || typeof c.kid !== 'string' || c.kid === '' || c.kid.includes('\n')) throw new TypeError('agent credential needs a kid');
-      if (typeof c.key !== 'string' || c.key.length === 0) throw new TypeError(`agent credential ${c.kid.slice(0, 64)} needs a key`);
-      if (c.key.length < MIN_KEY_CHARS) throw new TypeError(`agent credential ${c.kid.slice(0, 64)}: key must be at least ${MIN_KEY_CHARS} characters`);
-      if (c.maxSessions !== undefined && !(Number.isSafeInteger(c.maxSessions) && c.maxSessions > 0)) {
-        throw new TypeError(`agent credential ${c.kid.slice(0, 64)}: maxSessions must be a positive integer`);
+      const who = `agent credential ${c.kid.slice(0, 64)}`;
+      if (typeof c.key !== 'string' || c.key.length === 0) throw new TypeError(`${who} needs a key`);
+      if (c.key.length < MIN_KEY_CHARS) throw new TypeError(`${who}: key must be at least ${MIN_KEY_CHARS} characters`);
+      if (c.maxSessions !== undefined && !isPositiveInt(c.maxSessions)) throw new TypeError(`${who}: maxSessions must be a positive integer`);
+      if (c.name !== undefined && typeof c.name !== 'string') throw new TypeError(`${who}: name must be a string`);
+      if (c.scopes !== undefined && !(Array.isArray(c.scopes) && c.scopes.every((x) => (SCOPES as readonly unknown[]).includes(x)))) {
+        throw new TypeError(`${who}: scopes must be a list of known scopes (${SCOPES.join(', ')})`);
       }
-      if (c.name !== undefined && typeof c.name !== 'string') throw new TypeError(`agent credential ${c.kid.slice(0, 64)}: name must be a string`);
+      // Present but not a list of strings is an error, never "any".
+      if (c.origins !== undefined && !isStringArray(c.origins)) throw new TypeError(`${who}: origins must be a list of origin strings`);
+      if (c.surfaces !== undefined && !isStringArray(c.surfaces)) throw new TypeError(`${who}: surfaces must be a list of origin patterns`);
       if (this.#creds.has(c.kid)) throw new TypeError(`duplicate agent kid ${c.kid.slice(0, 64)}`);
-      this.#creds.set(c.kid, { ...c });
+      const copy: AgentCredential = { ...c };
+      if (c.scopes !== undefined) copy.scopes = [...c.scopes];
+      if (c.origins !== undefined) copy.origins = [...c.origins];
+      if (c.surfaces !== undefined) copy.surfaces = [...c.surfaces];
+      this.#creds.set(c.kid, copy);
     }
-    if (!isObject(config.surfaces) || !Array.isArray(config.surfaces.origins)) throw new TypeError('config.surfaces.origins must be an array');
-    const keys = { ...(config.surfaces.keys ?? {}) };
+    if (!isObject(config.surfaces) || !isStringArray(config.surfaces.origins)) throw new TypeError('config.surfaces.origins must be a list of origin patterns');
+    const sc = config.surfaces;
+    if (sc.requireKey !== undefined && typeof sc.requireKey !== 'boolean') throw new TypeError('surfaces.requireKey must be true or false');
+    if (sc.keys !== undefined && !isObject(sc.keys)) throw new TypeError('surfaces.keys must be an object of app id to key');
+    if (sc.pins !== undefined && !(isObject(sc.pins) && Object.values(sc.pins).every((x) => typeof x === 'string'))) {
+      throw new TypeError('surfaces.pins must be an object of app id to manifest digest');
+    }
+    const keys = { ...(sc.keys ?? {}) };
     for (const [id, k] of Object.entries(keys)) {
       if (typeof k !== 'string' || k.length < MIN_KEY_CHARS) throw new TypeError(`surface key for ${id.slice(0, 64)} must be a string of at least ${MIN_KEY_CHARS} characters`);
     }
     this.#surfaceCfg = {
-      origins: [...config.surfaces.origins],
-      requireKey: config.surfaces.requireKey === true,
+      origins: [...sc.origins],
+      requireKey: sc.requireKey === true,
       keys,
-      pins: { ...(config.surfaces.pins ?? {}) },
+      pins: { ...(sc.pins ?? {}) },
     };
+    for (const k of ['maxSurfaces', 'maxAgents', 'maxStreams'] as const) {
+      if (config[k] !== undefined && !isPositiveInt(config[k])) throw new TypeError(`${k} must be a positive integer`);
+    }
     if (config.auditKey !== undefined && (typeof config.auditKey !== 'string' || config.auditKey.length < MIN_KEY_CHARS)) {
       throw new TypeError(`auditKey must be a string of at least ${MIN_KEY_CHARS} characters`);
     }
@@ -399,6 +505,17 @@ export class Broker {
     this.#maxAgents = config.maxAgents ?? 32;
     this.#maxStreams = config.maxStreams ?? 8;
     this.#now = config.now ?? Date.now;
+    const admission = (k: 'surfaceAdmission' | 'agentAdmission', rate: number, burst: number): { rate: number; burst: number } => {
+      const v = config[k];
+      if (v === undefined) return { rate, burst };
+      const num = (x: unknown) => x === undefined || (typeof x === 'number' && Number.isFinite(x) && x > 0);
+      if (!isObject(v) || !num(v.rate) || !num(v.burst)) throw new TypeError(`${k} must be { rate?, burst? } with positive numbers`);
+      return { rate: v.rate ?? rate, burst: v.burst ?? burst };
+    };
+    this.#surfaceAdmit = admission('surfaceAdmission', SURFACE_ADMIT_RATE, 2 * this.#maxSurfaces);
+    this.#agentAdmit = admission('agentAdmission', AGENT_ADMIT_RATE, AGENT_ADMIT_BURST);
+    this.#surfaceAdmits = new TokenBucket(5 * this.#surfaceAdmit.rate, 2 * this.#surfaceAdmit.burst, this.#now);
+    this.#peerOpts = { limits: this.#limits, now: this.#now, maxBuffered: Math.max(PEER_BUFFER_MAX_BYTES, 4 * this.#limits.maxText) };
     const last = this.#sink?.last;
     if (last && Number.isSafeInteger(last.seq) && last.seq >= 0 && typeof last.hash === 'string') {
       this.#auditSeq = last.seq;
@@ -410,6 +527,7 @@ export class Broker {
     this.#heartbeat = unref(setInterval(() => this.#tick(), Math.max(10, Math.min(1000, Math.floor(hb / 4)))));
   }
 
+  /** Totals, for the hub's owner. Agents get `#infoFor`. */
   info(): HubInfo {
     return {
       name: this.#name,
@@ -419,6 +537,16 @@ export class Broker {
       surfaces: this.#surfaces.size,
       agents: this.#agents.size,
     };
+  }
+
+  /**
+   * `hub.info` as an agent sees it: `surfaces` counts only surfaces its credential may
+   * attach to, and `agents` only the sessions of its own credential.
+   */
+  #infoFor(a: AgentConn): HubInfo {
+    let surfaces = 0;
+    for (const s of this.#surfaces.values()) if (this.#mayAttachTo(a, s)) surfaces++;
+    return { ...this.info(), surfaces, agents: this.#sessionsOf(a.cred) };
   }
 
   /** Where the written audit chain ends, or undefined before the first record. */
@@ -471,7 +599,11 @@ export class Broker {
       this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', origin });
       return;
     }
+    // Until it has authenticated, a connection gets only a small inbound queue.
+    link.limitInbound?.(PREAUTH_MESSAGES, PREAUTH_BYTES);
     const nonce = randomToken(32);
+    // Kept as sent: the seal keys are bound to these exact bytes.
+    const challengeText = encodeFrame({ t: 'challenge', v: [...SUPPORTED_VERSIONS], nonce, hub: { name: this.#name, ver: HUB_VERSION } });
     let done = false;
     /** Give up the handshake slot and its timers, leaving the link's handlers alone. */
     const release = () => {
@@ -526,7 +658,9 @@ export class Broker {
           if (this.#closed) return refuse('E_BUSY', 'hub is shutting down', hello.role, kid);
           if (!r.ok) {
             if (!r.badProof) return refuse(r.code, r.msg, hello.role, kid);
-            // A failed proof is answered late, and holds its handshake slot until then.
+            // A failed proof is answered late, and holds its handshake slot until then. Nothing
+            // it sends from here on is kept: drop what is queued and whatever comes next.
+            link.onmessage = noop;
             entry.delay = unref(setTimeout(() => refuse(r.code, r.msg, hello.role, kid), this.#failureDelay()));
             return;
           }
@@ -537,6 +671,7 @@ export class Broker {
             // A surface without a key: unsealed, admitted at once.
             entry.finish();
             if (!link.open) return;
+            link.limitInbound?.();
             const id = `s${++this.#surfaceSeq}`;
             this.#welcome(link, hello.v, id, 'surface', undefined);
             this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id);
@@ -554,10 +689,12 @@ export class Broker {
             release();
             link.close();
           };
-          hubSeal(link, { key, nonce, cnonce: hello.cnonce, helloText: data, welcomeText }).then(
+          hubSeal(link, { key, nonce, cnonce: hello.cnonce, challengeText, helloText: data, welcomeText }).then(
             (sealed) => {
               if (done) return sealed.close();
               release();
+              // Confirmed: the raw link feeds the sealed one, which has the normal bound.
+              link.limitInbound?.();
               if (this.#closed) return this.#refuse(sealed, 'OK', 'hub shutting down');
               // Capacity may have filled while this session was being confirmed.
               const late = this.#capacityRefusal(r);
@@ -580,7 +717,7 @@ export class Broker {
       );
     };
     try {
-      link.send(encodeFrame({ t: 'challenge', v: [...SUPPORTED_VERSIONS], nonce, hub: { name: this.#name, ver: HUB_VERSION } }));
+      link.send(challengeText);
     } catch {
       refuse('E_GONE', 'connection closed');
     }
@@ -621,6 +758,25 @@ export class Broker {
     return Math.min(FAIL_DELAY_MAX_MS, FAIL_DELAY_MS * 2 ** Math.min(n - 1, 16));
   }
 
+  /** Take an admission token for `key`: `o\n<origin>` for a surface, `k\n<kid>` for an agent. */
+  #admitAllowed(key: string): boolean {
+    const now = this.#now();
+    let e = this.#admits.get(key);
+    if (e === undefined) {
+      if (this.#admits.size >= MAX_ADMIT_KEYS) {
+        // Forget buckets that have had time to refill: they hold no state worth keeping.
+        const full = Math.max(this.#surfaceAdmit.burst / this.#surfaceAdmit.rate, this.#agentAdmit.burst / this.#agentAdmit.rate) * 1000;
+        for (const [k, v] of this.#admits) if (now - v.last >= full || v.last > now) this.#admits.delete(k);
+        if (this.#admits.size >= MAX_ADMIT_KEYS) return false;
+      }
+      const cfg = key.startsWith('o\n') ? this.#surfaceAdmit : this.#agentAdmit;
+      e = { bucket: new TokenBucket(cfg.rate, cfg.burst, this.#now), last: now };
+      this.#admits.set(key, e);
+    }
+    e.last = now;
+    return e.bucket.take();
+  }
+
   /** Compute the expected peer proof; null when the fields are unusable. */
   async #expectedProof(key: string, role: Role, kid: string, nonce: string, cnonce: string): Promise<string | null> {
     try {
@@ -640,12 +796,17 @@ export class Broker {
       if (origin !== undefined && !(Array.isArray(cred.origins) && originAllowed(origin, cred.origins))) {
         return { ok: false, code: 'E_ORIGIN', msg: 'origin not allowed for this agent' };
       }
+      if (!this.#admitAllowed(`k\n${cred.kid}`)) return { ok: false, code: 'E_RATE', msg: 'too many connections for this credential' };
       const proof = await hubProof(cred.key, { role: 'agent', kid: f.auth.kid, nonce, cnonce: f.cnonce });
       return { ok: true, role: 'agent', cred, proof };
     }
 
     // Surface.
     if (origin === undefined || !originAllowed(origin, this.#surfaceCfg.origins)) return { ok: false, code: 'E_ORIGIN', msg: 'origin not allowed' };
+    // A full hub says so (E_BUSY) without spending an admission token.
+    if (this.#surfaces.size >= this.#maxSurfaces) return { ok: false, code: 'E_BUSY', msg: 'too many surfaces' };
+    // Every other attempt from an allowed origin counts, so connection churn is bounded per origin and overall.
+    if (!this.#admitAllowed(`o\n${origin}`) || !this.#surfaceAdmits.take()) return { ok: false, code: 'E_RATE', msg: 'too many surface connections' };
     const sh = f.surface;
     if (!sh) return { ok: false, code: 'E_BAD_ARGS', msg: 'surface hello missing' };
     let url: URL;
@@ -665,10 +826,11 @@ export class Broker {
     }
     let proof: string | undefined;
     let surfaceKey: string | undefined;
-    if (this.#surfaceCfg.requireKey || f.auth) {
+    const keys = this.#surfaceCfg.keys;
+    // An app id the hub holds a key for must prove it, whether or not every surface must.
+    if (this.#surfaceCfg.requireKey || f.auth || hasOwn(keys, manifest.app.id)) {
       if (!f.auth) return { ok: false, code: 'E_AUTH', msg: 'surface key required' };
       const kid = f.auth.kid;
-      const keys = this.#surfaceCfg.keys;
       const key = kid === manifest.app.id && hasOwn(keys, kid) && typeof keys![kid] === 'string' ? keys![kid]! : undefined;
       const expected = await this.#expectedProof(key ?? this.#dummyKey, 'surface', kid, nonce, f.cnonce);
       const match = expected !== null && timingSafeEqual(f.auth.proof, expected);
@@ -727,7 +889,7 @@ export class Broker {
         binary: (bytes) => this.#agentBinary(a, bytes),
         close: (code) => this.#agentGone(a, code),
       },
-      { limits: this.#limits, now: this.#now },
+      this.#peerOpts,
     );
     this.#audit({ kind: 'connect', outcome: 'ok', role: 'agent', agent: id, origin, kid: cred.kid.slice(0, 64) });
   }
@@ -742,6 +904,7 @@ export class Broker {
       title: r.title,
       manifest: r.manifest,
       digest: r.digest,
+      verified: r.key !== undefined,
       actions: new Map(r.manifest.actions.map((x) => [x.name, x])),
       grants: new Map(),
       lastPing: 0,
@@ -756,7 +919,7 @@ export class Broker {
         flow: (f) => this.#surfaceFlow(s, f),
         close: (code) => this.#surfaceGone(s, code),
       },
-      { limits: this.#limits, now: this.#now },
+      this.#peerOpts,
     );
     this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin });
     this.#broadcastSurface('added', s);
@@ -767,6 +930,12 @@ export class Broker {
   #agentGone(a: AgentConn, code: string): void {
     if (this.#agents.get(a.id) !== a) return;
     this.#agents.delete(a.id);
+    // Withdraw every attach still waiting at a surface (a consent prompt, typically).
+    for (const sid of a.attaching) {
+      const s = this.#surfaces.get(sid);
+      if (s && !this.#closed && !s.peer.closed) s.peer.request('detach', { why: 'agent' }, { ag: a.id }).catch(noop);
+    }
+    a.attaching.clear();
     for (const g of [...a.grants.values()]) this.#endGrant(g, 'agent');
     for (const st of [...a.streams.values()]) this.#dropStream(st, true);
     a.refusals.flush();
@@ -813,6 +982,7 @@ export class Broker {
       profile: s.manifest.profile,
       digest: s.digest,
       attached: g !== undefined,
+      verified: s.verified,
     };
   }
 
@@ -843,14 +1013,17 @@ export class Broker {
       }
       return;
     }
-    if (topic === 'surface' || !(TOPICS as readonly string[]).includes(topic)) return;
+    if (!(TOPICS as readonly string[]).includes(topic) || !hasOwn(TOPIC_SCOPE, topic)) return;
     if (topic === 'nav' && !this.#applyNav(s, f.d)) return;
+    // Only holders of a live grant with the scope this topic needs (TOPIC_SCOPE) hear it.
+    const need = TOPIC_SCOPE[topic];
+    const hears = (g: GrantRec | undefined): g is GrantRec => g !== undefined && this.#live(g) && (need === null || need === undefined || g.scopes.includes(need));
     let targets: AgentConn[];
     if (f.ag !== undefined) {
       const g = s.grants.get(f.ag);
-      targets = g && this.#live(g) ? [g.agent] : [];
+      targets = hears(g) ? [g.agent] : [];
     } else {
-      targets = [...s.grants.values()].filter((g) => this.#live(g)).map((g) => g.agent);
+      targets = [...s.grants.values()].filter(hears).map((g) => g.agent);
     }
     for (const a of targets) {
       try {
@@ -959,12 +1132,27 @@ export class Broker {
     this.#audit({ kind: 'grant.end', outcome: why, agent: a.id, surface: s.id });
   }
 
-  /** The rate bucket of a credential (shared by all its sessions) on a surface, by scope. */
-  #bucket(a: AgentConn, s: SurfaceConn, scope: Scope | 'attach'): TokenBucket {
+  /**
+   * The rate bucket of a credential (shared by all its sessions) on a surface, by scope;
+   * `pointer` is the point budget of all its pointer streams there (`policy.pointerRate`).
+   */
+  #bucket(a: AgentConn, s: SurfaceConn, scope: Scope | 'attach' | 'pointer'): TokenBucket {
     const k = `${a.cred.kid}\n${s.id}|${scope}`;
     let b = this.#buckets.get(k);
     if (!b) {
-      b = scope === 'attach' ? new TokenBucket(ATTACH_RATE, ATTACH_BURST, this.#now) : new TokenBucket(this.#policy.rates[scope], undefined, this.#now);
+      const rate = scope === 'attach' ? ATTACH_RATE : scope === 'pointer' ? this.#policy.pointerRate : this.#policy.rates[scope];
+      b = new TokenBucket(rate, scope === 'attach' ? ATTACH_BURST : undefined, this.#now);
+      this.#buckets.set(k, b);
+    }
+    return b;
+  }
+
+  /** The bucket `hub.info` and `surfaces.list` draw on, per credential. */
+  #hubBucket(a: AgentConn): TokenBucket {
+    const k = `${a.cred.kid}\n|hub`;
+    let b = this.#buckets.get(k);
+    if (!b) {
+      b = new TokenBucket(HUB_METHOD_RATE, HUB_METHOD_BURST, this.#now);
       this.#buckets.set(k, b);
     }
     return b;
@@ -982,15 +1170,26 @@ export class Broker {
   async #agentRequest(a: AgentConn, m: string, p: Record<string, unknown>): Promise<unknown> {
     const started = this.#now();
     const kind: AuditKind = m === 'surface.attach' ? 'attach' : m === 'surface.detach' ? 'detach' : 'request';
-    const ctx: ReqCtx = {};
     const { s: _s, ...args } = p;
+    // Params the audit cannot digest (nested too deeply) are refused, never forwarded.
+    let canonical: string | undefined;
+    try {
+      canonical = canonicalJson(args);
+    } catch {
+      canonical = undefined;
+    }
+    const ctx: ReqCtx = { args: canonical ?? '' };
     const record = (outcome: string): void => {
       const rec = this.#requestRecord(a, kind, m, p, outcome);
       rec.ms = Math.max(0, this.#now() - started);
       if (ctx.accepted !== undefined) rec.ref = ctx.accepted;
-      this.#audit(rec, args);
+      this.#audit(rec, canonical);
     };
     try {
+      if (canonical === undefined) {
+        if (!HUB_METHOD_NAMES.has(m) && methodScope(m) === undefined) fail('E_UNKNOWN_METHOD', `unknown method ${m.slice(0, 64)}`);
+        fail('E_BAD_ARGS', 'params are nested too deeply');
+      }
       if ((audited(m) || m === 'surface.attach') && this.#auditUnavailable()) fail('E_INTERNAL', 'audit unavailable');
       const r = await this.#dispatch(a, m, p, ctx);
       if (ctx.accepted !== undefined || kind !== 'request' || audited(m)) record('ok');
@@ -1011,8 +1210,7 @@ export class Broker {
     if (!this.#sink) return;
     if (this.#auditUnavailable()) fail('E_INTERNAL', 'audit unavailable');
     const kind: AuditKind = m === 'surface.attach' ? 'attach' : 'request';
-    const { s: _s, ...args } = p;
-    const q = this.#audit(this.#requestRecord(a, kind, m, p, 'accepted'), args, true);
+    const q = this.#audit(this.#requestRecord(a, kind, m, p, 'accepted'), ctx.args, true);
     if (q === undefined) fail('E_INTERNAL', 'audit unavailable');
     ctx.accepted = q.seq;
     try {
@@ -1025,15 +1223,17 @@ export class Broker {
   #dispatch(a: AgentConn, m: string, p: Record<string, unknown>, ctx: ReqCtx): unknown {
     switch (m) {
       case 'hub.info':
-        return this.info();
+        if (!this.#hubBucket(a).take()) fail('E_RATE', 'too many hub requests');
+        return this.#infoFor(a);
       case 'surfaces.list':
+        if (!this.#hubBucket(a).take()) fail('E_RATE', 'too many hub requests');
         return { surfaces: [...this.#surfaces.values()].filter((s) => this.#mayAttachTo(a, s)).map((s) => this.#surfaceInfo(s, a)) };
       case 'surface.attach':
         return this.#attach(a, p, ctx);
       case 'surface.detach':
         return this.#detach(a, p);
       case 'stream.open':
-        return this.#streamOpen(a, p);
+        return this.#streamOpen(a, p, ctx);
       case 'stream.close':
         return this.#streamClose(a, p);
       default:
@@ -1041,10 +1241,14 @@ export class Broker {
     }
   }
 
-  #surfaceArg(p: Record<string, unknown>): SurfaceConn {
+  /**
+   * The surface named by `p.s`. One the agent's credential may not attach to is refused
+   * exactly like one that does not exist (same code, same message), on every method.
+   */
+  #surfaceArg(a: AgentConn, p: Record<string, unknown>): SurfaceConn {
     if (typeof p.s !== 'string') fail('E_BAD_ARGS', 's must be a surface id');
     const s = this.#surfaces.get(p.s);
-    if (!s) fail('E_NO_SURFACE', 'no such surface');
+    if (!s || !this.#mayAttachTo(a, s)) fail('E_NO_SURFACE', 'no such surface');
     return s;
   }
 
@@ -1056,19 +1260,22 @@ export class Broker {
   }
 
   async #attach(a: AgentConn, p: Record<string, unknown>, ctx: ReqCtx): Promise<unknown> {
-    const s = this.#surfaceArg(p);
+    // The credential may not attach: E_NO_SURFACE, exactly as for an id that does not exist.
+    const s = this.#surfaceArg(a, p);
     if (!Array.isArray(p.scopes) || !p.scopes.every((x) => typeof x === 'string')) fail('E_BAD_ARGS', 'scopes must be a list of scopes');
     const reason = p.reason;
     if (reason !== undefined && (typeof reason !== 'string' || reason.length > MAX_REASON_CHARS)) fail('E_BAD_ARGS', 'reason must be a short string');
-    if (!this.#mayAttachTo(a, s)) fail('E_DENIED', 'this agent may not attach to this surface');
     const scopes = capScopes(p.scopes as Scope[], a.cred.scopes, this.#policy.scopes);
     if (scopes.length === 0) fail('E_SCOPE', 'none of the requested scopes is permitted');
     const decision = this.#policy.attach;
     if (decision === 'deny') fail('E_DENIED', 'attach denied by hub policy');
-    if (a.attaching.has(s.id)) fail('E_BUSY', 'an attach to this surface is already pending');
+    // One attach in flight per credential and surface, across all its sessions, until the surface answers.
+    const guard = `${a.cred.kid}\n${s.id}`;
+    if (this.#attaching.has(guard)) fail('E_BUSY', 'an attach to this surface is already pending');
     if (!this.#bucket(a, s, 'attach').take()) fail('E_RATE', 'too many attach requests');
 
-    a.attaching.add(s.id);
+    this.#attaching.add(guard);
+    let sent = false;
     let r: unknown;
     try {
       await this.#acceptRecord(a, 'surface.attach', p, ctx);
@@ -1078,16 +1285,18 @@ export class Broker {
       if (typeof reason === 'string') params.reason = reason;
       const opts: { ag: string; timeoutMs: number; c?: 1 } = { ag: a.id, timeoutMs: this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs };
       if (decision === 'confirm') opts.c = 1;
+      // From here until the answer, a disconnect of this session withdraws the attach (#agentGone).
+      a.attaching.add(s.id);
+      sent = true;
       r = await s.peer.request<unknown>('attach', params, opts);
     } finally {
-      a.attaching.delete(s.id);
+      this.#attaching.delete(guard);
+      if (sent) a.attaching.delete(s.id);
     }
 
     if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
-    if (this.#agents.get(a.id) !== a) {
-      s.peer.request('detach', { why: 'agent' }, { ag: a.id }).catch(noop);
-      fail('E_GONE', 'agent gone');
-    }
+    // Gone while waiting: #agentGone has already sent the surface `detach {why:"agent"}`.
+    if (this.#agents.get(a.id) !== a) fail('E_GONE', 'agent gone');
     if (!isObject(r) || !Array.isArray(r.scopes)) {
       s.peer.request('detach', { why: 'hub' }, { ag: a.id }).catch(noop);
       fail('E_INTERNAL', 'bad answer from surface');
@@ -1113,7 +1322,7 @@ export class Broker {
   }
 
   #detach(a: AgentConn, p: Record<string, unknown>): unknown {
-    const s = this.#surfaceArg(p);
+    const s = this.#surfaceArg(a, p);
     const g = this.#liveGrant(a, s);
     if (!g) fail('E_NOT_ATTACHED', 'not attached to this surface');
     this.#endGrant(g, 'agent');
@@ -1121,14 +1330,13 @@ export class Broker {
   }
 
   async #forward(a: AgentConn, m: string, p: Record<string, unknown>, ctx: ReqCtx): Promise<unknown> {
-    const s = this.#surfaceArg(p);
-    const g = this.#requireGrant(a, s);
+    // An unknown method is E_UNKNOWN_METHOD whatever its params (SPEC 16): checked first.
     const scope = methodScope(m);
-    if (scope !== undefined) {
-      if (!g.scopes.includes(scope)) fail('E_SCOPE', `grant lacks scope ${scope}`);
-      if (!this.#bucket(a, s, scope).take()) fail('E_RATE', 'rate limit exceeded');
-    }
     if (scope === undefined) fail('E_UNKNOWN_METHOD', `unknown method ${m.slice(0, 64)}`);
+    const s = this.#surfaceArg(a, p);
+    const g = this.#requireGrant(a, s);
+    if (!g.scopes.includes(scope)) fail('E_SCOPE', `grant lacks scope ${scope}`);
+    if (!this.#bucket(a, s, scope).take()) fail('E_RATE', 'rate limit exceeded');
     let c: 1 | undefined;
     if (m === 'act') {
       if (typeof p.a !== 'string') fail('E_BAD_ARGS', 'a must be an action name');
@@ -1171,14 +1379,19 @@ export class Broker {
     }
   }
 
-  async #streamOpen(a: AgentConn, p: Record<string, unknown>): Promise<unknown> {
-    const s = this.#surfaceArg(p);
+  async #streamOpen(a: AgentConn, p: Record<string, unknown>, ctx: ReqCtx): Promise<unknown> {
+    const s = this.#surfaceArg(a, p);
     // A pointer stream draws the cursor at any point: off wherever raw coordinates are.
     if (!this.#policy.coordinates) fail('E_DENIED', 'pointer streams are off under this hub policy');
     const g = this.#requireGrant(a, s);
     if (!g.scopes.includes('cursor')) fail('E_SCOPE', 'grant lacks scope cursor');
     if (!this.#bucket(a, s, 'cursor').take()) fail('E_RATE', 'rate limit exceeded');
     if (p.kind !== 'pointer') fail('E_BAD_ARGS', 'kind must be pointer');
+    if (a.streams.size >= this.#maxStreams) fail('E_BUSY', 'too many open streams');
+    // Audited: on record before the surface hears of it (the frames themselves are not).
+    await this.#acceptRecord(a, 'stream.open', p, ctx);
+    if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
+    if (this.#currentGrant(a, s) !== g) fail('E_NOT_ATTACHED', 'not attached to this surface');
     if (a.streams.size >= this.#maxStreams) fail('E_BUSY', 'too many open streams');
     const ch = this.#allocChannel();
     if (ch === undefined) fail('E_BUSY', 'too many open streams');
@@ -1187,7 +1400,6 @@ export class Broker {
       agent: a,
       surface: s,
       credit: new CreditWindow(0),
-      rate: new TokenBucket(this.#policy.pointerRate, undefined, this.#now),
       ready: false,
       overrun: false,
     };
@@ -1243,8 +1455,9 @@ export class Broker {
     const end = (f.flags & PTR_FLAG_END) !== 0;
     // A frame with no points carries nothing to draw unless it ends the stroke.
     if (n === 0 && !end) return;
-    // Every forwarded frame costs at least one token, so empty END frames are bounded too.
-    if (!st.rate.take(Math.max(1, n)) || !st.credit.consume(n)) {
+    // Every forwarded frame costs at least one token, so empty END frames are bounded too. The
+    // budget is the credential's on this surface, shared by all its streams and sessions.
+    if (!this.#bucket(a, st.surface, 'pointer').take(Math.max(1, n)) || !st.credit.consume(n)) {
       this.#overrun(st);
       return;
     }
@@ -1307,8 +1520,9 @@ export class Broker {
    * Queue a record. Its `seq` is fixed now, so records keep the order of events. With
    * `wait`, also returns a promise that settles when the sink has taken the record, or
    * rejects when the sink throws on it. Returns undefined when nothing was queued.
+   * `args` is the canonical JSON of the request params.
    */
-  #audit(input: AuditInput, args?: Record<string, unknown>, wait = false): { seq: number; written: Promise<void> } | undefined {
+  #audit(input: AuditInput, args?: string, wait = false): { seq: number; written: Promise<void> } | undefined {
     const sink = this.#sink;
     if (!sink) return undefined;
     if (this.#auditQueue.length >= AUDIT_QUEUE_MAX) {
@@ -1318,7 +1532,7 @@ export class Broker {
     const rec: Record<string, unknown> = { seq: ++this.#auditSeq, ts: this.#now() };
     for (const [k, v] of Object.entries(input)) if (v !== undefined) rec[k] = v;
     const q: QueuedRecord = { rec, hashed: false };
-    if (args !== undefined) (q as { args?: Record<string, unknown> }).args = args;
+    if (args !== undefined) (q as { args?: string }).args = args;
     let written: Promise<void> = Promise.resolve();
     if (wait) {
       written = new Promise<void>((resolve, reject) => {
@@ -1366,11 +1580,8 @@ export class Broker {
       }
       if (!q.hashed) {
         if (q.args !== undefined) {
-          try {
-            q.rec.args = await sha256(canonicalJson(q.args));
-          } catch {
-            q.rec.args = 'invalid';
-          }
+          // Keyed: an HMAC, so a reader of the log cannot test guesses of low-entropy params.
+          q.rec.args = this.#auditKey !== undefined ? await hmacSha256(this.#auditKey, q.args) : await sha256(q.args);
         }
         q.rec.prev = this.#auditPrev;
         q.rec.hash = await auditHash(this.#auditPrev, q.rec as unknown as AuditRecord, this.#auditKey);

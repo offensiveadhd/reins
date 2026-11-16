@@ -27,10 +27,12 @@ function subtle(): SubtleCrypto {
   return c.subtle;
 }
 
-/** What the seal keys are bound to: the handshake nonces and the exact `hello` and `welcome` texts. */
+/** What the seal keys are bound to: the handshake nonces and the exact texts of its three frames. */
 export interface SealTranscript {
   nonce: string;
   cnonce: string;
+  /** The `challenge` frame exactly as it went over the wire. */
+  challengeText: string;
   /** The `hello` frame exactly as it went over the wire. */
   helloText: string;
   /** The `welcome` frame exactly as it went over the wire. */
@@ -38,31 +40,62 @@ export interface SealTranscript {
 }
 
 /**
+ * Whether a string is well-formed UTF-16: no lone surrogates. UTF-8 encoding maps every
+ * lone surrogate to U+FFFD, so two different ill-formed strings can share one MAC. Such a
+ * string is never sealed or opened.
+ */
+function wellFormed(s: string): boolean {
+  const native = (s as { isWellFormed?: () => boolean }).isWellFormed;
+  if (typeof native === 'function') return native.call(s);
+  return !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+}
+
+/** Each text as UTF-8, behind its byte length as a u32 BE: no two lists of texts share an encoding. */
+function lengthPrefixed(texts: string[]): Uint8Array<ArrayBuffer> {
+  const parts = texts.map((t) => enc.encode(t));
+  const out = new Uint8Array(parts.reduce((n, p) => n + 4 + p.length, 0));
+  const dv = new DataView(out.buffer);
+  let at = 0;
+  for (const p of parts) {
+    dv.setUint32(at, p.length);
+    out.set(p, at + 4);
+    at += 4 + p.length;
+  }
+  return out;
+}
+
+/**
  * Derive the directional seal keys from the shared secret and the handshake transcript:
- * th     = base64url(SHA-256(helloText + "\n" + welcomeText)),
+ * th     = base64url(SHA-256(L(c) || c || L(h) || h || L(w) || w)), where c, h and w are the
+ *          UTF-8 bytes of the challenge, hello and welcome texts and L(x) is the length of x
+ *          in bytes as an unsigned 32-bit big-endian integer,
  * k_peer = HMAC-SHA256(key, "reins.v1.seal.peer\n" + nonce + "\n" + cnonce + "\n" + th),
  * k_hub  = HMAC-SHA256(key, "reins.v1.seal.hub\n"  + nonce + "\n" + cnonce + "\n" + th).
  * `side` is the end calling: a peer sends with k_peer and receives with k_hub, the hub
- * the other way round. A relay that changed any byte of `hello` or `welcome` leaves the two
- * ends with different keys. Throws `E_AUTH` if a field is not a string or a nonce
- * contains a newline.
+ * the other way round. A relay that changed any byte of `challenge`, `hello` or `welcome`
+ * leaves the two ends with different keys. Throws `E_AUTH` if a field is not a string, a
+ * nonce contains a newline, or a text is not well-formed Unicode.
  */
 export async function deriveSealKeys(key: string, t: SealTranscript, side: 'peer' | 'hub'): Promise<SealKeys> {
-  const { nonce, cnonce, helloText, welcomeText } = (t ?? {}) as Partial<SealTranscript>;
+  const { nonce, cnonce, challengeText, helloText, welcomeText } = (t ?? {}) as Partial<SealTranscript>;
   if (
     typeof key !== 'string' ||
     typeof nonce !== 'string' ||
     typeof cnonce !== 'string' ||
     nonce.includes('\n') ||
     cnonce.includes('\n') ||
+    typeof challengeText !== 'string' ||
     typeof helloText !== 'string' ||
-    typeof welcomeText !== 'string'
+    typeof welcomeText !== 'string' ||
+    !wellFormed(challengeText) ||
+    !wellFormed(helloText) ||
+    !wellFormed(welcomeText)
   ) {
     throw new ReinsError('E_AUTH', 'invalid seal fields');
   }
   if (side !== 'peer' && side !== 'hub') throw new ReinsError('E_BAD_ARGS', 'invalid seal side');
   const s = subtle();
-  const th = b64urlEncode(new Uint8Array(await s.digest('SHA-256', enc.encode(`${helloText}\n${welcomeText}`))));
+  const th = b64urlEncode(new Uint8Array(await s.digest('SHA-256', lengthPrefixed([challengeText, helloText, welcomeText]))));
   const root = await s.importKey('raw', enc.encode(key), HMAC, false, ['sign']);
   const derive = async (context: string): Promise<CryptoKey> => {
     const raw = new Uint8Array(await s.sign('HMAC', root, enc.encode(`${context}\n${nonce}\n${cnonce}\n${th}`)));
@@ -127,6 +160,8 @@ class SealedLink extends QueueLink {
 
   protected transmit(data: Msg): void {
     if (!this.#inner.open) return;
+    // A lone surrogate has no UTF-8 encoding of its own, so its MAC would cover a different string.
+    if (typeof data === 'string' && !wellFormed(data)) throw new ReinsError('E_BAD_FRAME', 'text is not well-formed Unicode');
     const seq = this.#sendSeq++;
     const text = typeof data === 'string';
     // Copy now: the caller may reuse its buffer before the MAC is ready.
@@ -165,7 +200,7 @@ class SealedLink extends QueueLink {
     const seq = this.#recvSeq++;
     let check: Promise<Msg | null>;
     if (typeof data === 'string') {
-      if (data.length < SEAL_MAC_TEXT_LENGTH + 1 || data.charCodeAt(SEAL_MAC_TEXT_LENGTH) !== SEP) check = Promise.resolve(null);
+      if (data.length < SEAL_MAC_TEXT_LENGTH + 1 || data.charCodeAt(SEAL_MAC_TEXT_LENGTH) !== SEP || !wellFormed(data)) check = Promise.resolve(null);
       else {
         const got = data.slice(0, SEAL_MAC_TEXT_LENGTH);
         const text = data.slice(SEAL_MAC_TEXT_LENGTH + 1);

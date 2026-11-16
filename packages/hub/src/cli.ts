@@ -4,14 +4,11 @@
  *           [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
  *           [--surface-key <appId>=<path>]... [--require-key]
  */
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { randomToken } from '@reins/core';
+import { resolve } from 'node:path';
 import type { PolicyProfile } from '@reins/core';
-import type { AuditHead, AuditRecord, AuditSink } from './audit.js';
 import { MIN_KEY_CHARS } from './broker.js';
-import { fileAudit } from './file-audit.js';
-import { restrictToOwner } from './owner-only.js';
+import { headedFileAudit, loadConfig } from './cli-support.js';
+import { loadOrCreateSecret as loadSecret } from './secret-file.js';
 import { startHub } from './server.js';
 import type { HubOptions } from './server.js';
 
@@ -20,12 +17,24 @@ const USAGE = `usage: reins-hub [--port 7346] [--profile open|guarded|kiosk] [--
                  [--surface-key <appId>=<path>]... [--require-key]`;
 const PROFILES: readonly PolicyProfile[] = ['open', 'guarded', 'kiosk'];
 const OPEN_DEFAULT_ORIGINS = ['http://localhost:*', 'http://127.0.0.1:*'];
-/** Wait this long after a write before recording the head, so a burst costs one head write. */
-const HEAD_DELAY_MS = 100;
 
 function die(msg: string): never {
   process.stderr.write(`reins-hub: ${msg}\n`);
   process.exit(2);
+}
+
+/** Run `fn`; on an Error, print its message and exit 2. */
+function orDie<T>(fn: () => T, prefix = ''): T {
+  try {
+    return fn();
+  } catch (e) {
+    die(`${prefix}${e instanceof Error ? e.message : 'failed'}`);
+  }
+}
+
+/** Reuse or create a secret file (secret-file.ts); any problem with it stops the hub. */
+function loadOrCreateSecret(file: string, what: string): { key: string; created: boolean } {
+  return orDie(() => loadSecret(file, what, MIN_KEY_CHARS));
 }
 
 interface Args {
@@ -107,98 +116,10 @@ function parseArgs(argv: string[]): Args {
   return out;
 }
 
-function loadConfig(path: string): Partial<HubOptions> {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    die(`cannot read config file ${resolve(path)}`);
-  }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) die('config file must hold a JSON object');
-  return raw as Partial<HubOptions>;
-}
-
-/** Create the parent directory of `file` owner-only, if it does not exist yet. */
-function ensureDir(file: string): void {
-  const dir = dirname(file);
-  if (mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined) restrictToOwner(dir, { dir: true });
-}
-
-/**
- * Reuse the secret in `file`, or create one there readable by the owner only (mode 0600,
- * and on Windows an ACL for the current user alone, set before the secret is written).
- * Never prints the secret.
- */
-function loadOrCreateSecret(file: string, what: string): { key: string; created: boolean } {
-  if (existsSync(file)) {
-    const key = readFileSync(file, 'utf8').trim();
-    if (key.length === 0) die(`${what} file ${file} is empty`);
-    if (key.length < MIN_KEY_CHARS) die(`${what} file ${file} holds a key shorter than ${MIN_KEY_CHARS} characters`);
-    if (process.platform !== 'win32' && (statSync(file).mode & 0o077) !== 0) {
-      process.stderr.write(`reins-hub: warning: ${file} is readable by other users; chmod 600 it\n`);
-    }
-    return { key, created: false };
-  }
-  ensureDir(file);
-  writeFileSync(file, '', { mode: 0o600, flag: 'wx' });
-  restrictToOwner(file);
-  const key = randomToken(32);
-  writeFileSync(file, `${key}\n`, { mode: 0o600 });
-  return { key, created: true };
-}
-
-function readHead(file: string): AuditHead | undefined {
-  if (!existsSync(file)) return undefined;
-  try {
-    const h = JSON.parse(readFileSync(file, 'utf8')) as Partial<AuditHead>;
-    if (typeof h.seq === 'number' && Number.isSafeInteger(h.seq) && h.seq >= 0 && typeof h.hash === 'string') return { seq: h.seq, hash: h.hash };
-  } catch {
-    // fall through
-  }
-  die(`audit head file ${file} is unreadable; it records where the log ended. Restore it, or move the log and the head aside`);
-}
-
-/**
- * A file sink that also records where the chain ends in `headFile`: after each burst of
- * writes, and on demand (shutdown). Comparing the head with the log reveals a cut tail.
- */
-function headedFileAudit(auditFile: string, headFile: string, key: string | undefined): { sink: AuditSink; writeHead(): void } {
-  const head = readHead(headFile);
-  const inner = fileAudit(auditFile, { ...(key !== undefined ? { key } : {}), ...(head !== undefined ? { head } : {}) });
-  let last: AuditHead | undefined = inner.last ? { ...inner.last } : undefined;
-  let written = head !== undefined && last !== undefined && head.seq === last.seq ? head.seq : -1;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let warned = false;
-  const writeHead = (): void => {
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
-    if (last === undefined || last.seq === written) return;
-    try {
-      const fresh = !existsSync(headFile);
-      if (fresh) {
-        writeFileSync(headFile, '', { mode: 0o600, flag: 'wx' });
-        restrictToOwner(headFile);
-      }
-      writeFileSync(headFile, `${JSON.stringify(last)}\n`, { mode: 0o600 });
-      written = last.seq;
-    } catch {
-      if (!warned) process.stderr.write(`reins-hub: warning: cannot write the audit head file ${headFile}\n`);
-      warned = true;
-    }
-  };
-  const sink: AuditSink = {
-    write(record: AuditRecord): void {
-      inner.write(record);
-      last = { seq: record.seq, hash: record.hash };
-      timer ??= setTimeout(writeHead, HEAD_DELAY_MS);
-    },
-  };
-  return { sink: inner.last ? { ...sink, last: inner.last } : sink, writeHead };
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
-  const config = args.config !== undefined ? loadConfig(args.config) : {};
+  const configPath = args.config;
+  const config = configPath !== undefined ? orDie(() => loadConfig(configPath)) : {};
 
   const opts: HubOptions = {
     ...config,
@@ -274,6 +195,8 @@ async function main(): Promise<void> {
   try {
     hub = await startHub(opts);
   } catch (e) {
+    // The Broker throws a TypeError for a malformed configuration.
+    if (e instanceof TypeError) die(`invalid configuration${configPath !== undefined ? ` in ${resolve(configPath)}` : ''}: ${e.message}`);
     die(e instanceof Error ? e.message : 'failed to start');
   }
 

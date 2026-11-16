@@ -1,3 +1,4 @@
+import { utf8Length } from './codec.js';
 import { ReinsError } from './protocol.js';
 import type { Link } from './protocol.js';
 
@@ -5,17 +6,28 @@ type Msg = string | Uint8Array;
 
 /** Inbound messages held while nobody listens. Beyond this the link closes rather than grow without bound. */
 const MAX_INBOUND_QUEUE = 4096;
+/** Inbound bytes (UTF-8 bytes of text, length of binary) held while nobody listens, at most. */
+const MAX_INBOUND_BYTES = 16 * 1024 * 1024;
+
+function msgBytes(m: Msg): number {
+  return typeof m === 'string' ? utf8Length(m) : m.length;
+}
 
 /**
  * Shared Link machinery. Inbound messages queue while `onmessage` is null and are
- * delivered in order, asynchronously, once a handler is assigned. `onclose` fires exactly
- * once, after queued messages have been handed to a handler; if no `onclose` handler is
- * set when the link closes, it fires when one is assigned.
+ * delivered in order, asynchronously, once a handler is assigned. The queue is bounded by
+ * count and by bytes (`limitInbound` tightens or restores the bound); past either the link
+ * closes and the queue is dropped. `onclose` fires exactly once, after queued messages
+ * have been handed to a handler; if no `onclose` handler is set when the link closes, it
+ * fires when one is assigned.
  */
 export abstract class QueueLink implements Link {
   #handler: ((data: Msg) => void) | null = null;
   #onclose: (() => void) | null = null;
   #queue: Msg[] = [];
+  #queuedBytes = 0;
+  #maxMessages = MAX_INBOUND_QUEUE;
+  #maxBytes = MAX_INBOUND_BYTES;
   #flushScheduled = false;
   #draining = false;
   #closed = false;
@@ -40,6 +52,18 @@ export abstract class QueueLink implements Link {
   }
   abstract readonly bufferedAmount: number;
 
+  /**
+   * Bound the inbound queue to `maxMessages` messages and `maxBytes` bytes (each at most
+   * the link's default); without arguments, restore the defaults. A queue already past a
+   * new bound closes the link.
+   */
+  limitInbound(maxMessages?: number, maxBytes?: number): void {
+    const pick = (v: number | undefined, max: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), max) : max);
+    this.#maxMessages = pick(maxMessages, MAX_INBOUND_QUEUE);
+    this.#maxBytes = pick(maxBytes, MAX_INBOUND_BYTES);
+    if (this.#queue.length > this.#maxMessages || this.#queuedBytes > this.#maxBytes) this.#overflow();
+  }
+
   send(data: Msg): void {
     if (this.#closed) return;
     this.transmit(data);
@@ -63,12 +87,21 @@ export abstract class QueueLink implements Link {
       this.#invoke(data);
       return;
     }
-    if (this.#queue.length >= MAX_INBOUND_QUEUE) {
-      this.close();
+    const n = msgBytes(data);
+    if (this.#queue.length >= this.#maxMessages || this.#queuedBytes + n > this.#maxBytes) {
+      this.#overflow();
       return;
     }
     this.#queue.push(data);
+    this.#queuedBytes += n;
     if (this.#handler) this.#scheduleFlush();
+  }
+
+  /** The queue went past its bound: drop what it holds and close. */
+  #overflow(): void {
+    this.#queue = [];
+    this.#queuedBytes = 0;
+    this.close();
   }
 
   /** The link is closed (locally or by the transport). Idempotent. */
@@ -99,7 +132,11 @@ export abstract class QueueLink implements Link {
     if (this.#draining) return;
     this.#draining = true;
     try {
-      while (this.#queue.length && this.#handler) this.#invoke(this.#queue.shift()!);
+      while (this.#queue.length && this.#handler) {
+        const m = this.#queue.shift()!;
+        this.#queuedBytes = Math.max(0, this.#queuedBytes - msgBytes(m));
+        this.#invoke(m);
+      }
     } finally {
       this.#draining = false;
     }

@@ -18,9 +18,9 @@ describe('forwarding checks', () => {
     const s = await connectSurface(broker);
     await rejectsWith(a.peer.request('observe', {}), 'E_BAD_ARGS');
     await rejectsWith(a.peer.request('observe', { s: 's9' }), 'E_NO_SURFACE');
-    // Before attaching, even an unknown method is E_NOT_ATTACHED.
     await rejectsWith(a.peer.request('observe', { s: 's1' }), 'E_NOT_ATTACHED');
-    await rejectsWith(a.peer.request('bogus.method', { s: 's1' }), 'E_NOT_ATTACHED');
+    // An unknown method is E_UNKNOWN_METHOD before anything else, attached or not (SPEC 16, R2-H17).
+    await rejectsWith(a.peer.request('bogus.method', { s: 's1' }), 'E_UNKNOWN_METHOD');
     await a.peer.request('surface.attach', { s: 's1', scopes: ['observe'] });
     // Missing scope comes before the rate check: act's rate is 0.
     await rejectsWith(a.peer.request('act', { s: 's1', a: 'cart.add' }), 'E_SCOPE');

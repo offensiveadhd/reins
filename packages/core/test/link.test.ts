@@ -90,6 +90,71 @@ describe('linkPair', () => {
     expect(events).toEqual(['msg x', 'closed']);
   });
 
+  it('R2-H2 bounds the inbound queue by count and by bytes; limitInbound tightens and restores the bound', async () => {
+    // Default: 4096 messages.
+    {
+      const [a, b] = linkPair();
+      for (let i = 0; i < 4096; i++) a.send('x');
+      await tick();
+      expect(b.open).toBe(true);
+      a.send('one too many');
+      await tick();
+      expect(b.open).toBe(false);
+    }
+    // Default: 16 MiB, whatever the count.
+    {
+      const [a, b] = linkPair();
+      const big = 'y'.repeat(4 * 1024 * 1024);
+      for (let i = 0; i < 4; i++) a.send(big);
+      await tick();
+      expect(b.open).toBe(true);
+      a.send('z');
+      await tick();
+      expect(b.open).toBe(false);
+    }
+    // Tightened (as the hub does before authentication): 4 messages, 100 bytes.
+    {
+      const [a, b] = linkPair();
+      b.limitInbound!(4, 100);
+      for (let i = 0; i < 4; i++) a.send('m');
+      await tick();
+      expect(b.open).toBe(true);
+      a.send('m');
+      await tick();
+      expect(b.open).toBe(false);
+    }
+    {
+      const [a, b] = linkPair();
+      b.limitInbound!(4, 100);
+      a.send('é'.repeat(50)); // 100 UTF-8 bytes: fits exactly
+      await tick();
+      expect(b.open).toBe(true);
+      a.send(Uint8Array.from([1]));
+      await tick();
+      expect(b.open).toBe(false);
+    }
+    // Restored: the default bound again, and the queue is still delivered in order.
+    {
+      const [a, b] = linkPair();
+      b.limitInbound!(2, 10);
+      b.limitInbound!();
+      for (let i = 0; i < 100; i++) a.send(String(i));
+      await tick();
+      expect(b.open).toBe(true);
+      const got = collect(b);
+      await tick();
+      expect(got).toHaveLength(100);
+    }
+    // Tightening below what is already queued closes at once.
+    {
+      const [a, b] = linkPair();
+      for (let i = 0; i < 10; i++) a.send('q');
+      await tick();
+      b.limitInbound!(5, 1000);
+      expect(b.open).toBe(false);
+    }
+  });
+
   it('a throwing handler does not stop delivery', async () => {
     const [a, b] = linkPair();
     const got: string[] = [];

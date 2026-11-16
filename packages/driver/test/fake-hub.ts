@@ -103,7 +103,8 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
       };
     });
     const nonce = randomToken(32);
-    raw.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } }));
+    const challengeText = encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } });
+    raw.send(challengeText);
     let helloText: string;
     [hello, helloText] = await helloP;
     const welcome: Record<string, unknown> = { t: 'welcome', v: '0.1', session: 's1', role: 'surface', limits: DEFAULT_LIMITS };
@@ -112,7 +113,7 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
     const welcomeText = encodeFrame(welcome as any);
     raw.send(welcomeText);
     // Like the real hub: a keyed surface is sealed and must confirm the session.
-    if (keyed) hubLink = await hubSeal(raw, { key: opts.key!, nonce, cnonce: hello.cnonce, helloText, welcomeText });
+    if (keyed) hubLink = await hubSeal(raw, { key: opts.key!, nonce, cnonce: hello.cnonce, challengeText, helloText, welcomeText });
     await connected;
   } finally {
     (window as any).WebSocket = saved;

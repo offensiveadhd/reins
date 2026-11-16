@@ -78,6 +78,7 @@ export class FakeHub {
     const key = this.#o.key ?? KEY;
     const hub = this.#hub;
     const nonce = randomToken(32);
+    const challengeText = encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } });
     const [hello, helloText] = await new Promise<[HelloFrame, string]>((resolve) => {
       hub.onmessage = (d) => {
         const f = decodeFrame(d as string);
@@ -86,7 +87,7 @@ export class FakeHub {
           resolve([f, d as string]);
         }
       };
-      hub.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } }));
+      hub.send(challengeText);
     });
     this.helloSeen = hello;
     const kid = hello.auth?.kid ?? 'default';
@@ -102,7 +103,7 @@ export class FakeHub {
     hub.send(welcomeText);
     // Like the real hub: seal, and wait for the agent to confirm the session.
     try {
-      this.#hub = await hubSeal(hub, { key, nonce, cnonce: hello.cnonce, helloText, welcomeText });
+      this.#hub = await hubSeal(hub, { key, nonce, cnonce: hello.cnonce, challengeText, helloText, welcomeText });
     } catch {
       return;
     }

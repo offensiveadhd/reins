@@ -10,6 +10,56 @@ function pair(ha: PeerHandlers = {}, hb: PeerHandlers = {}, opts = {}) {
 }
 
 describe('Peer', () => {
+  it('R2-H6 with maxBuffered, closes with bye E_BUSY once the send buffer passes the bound; without it, never', async () => {
+    let buffered = 0;
+    const pressure = (la: Link): Link => ({
+      send: (d) => la.send(d),
+      close: () => la.close(),
+      get onmessage() {
+        return la.onmessage;
+      },
+      set onmessage(fn) {
+        la.onmessage = fn;
+      },
+      get onclose() {
+        return la.onclose;
+      },
+      set onclose(fn) {
+        la.onclose = fn;
+      },
+      get bufferedAmount() {
+        return buffered;
+      },
+      get open() {
+        return la.open;
+      },
+    });
+    const [la, lb] = linkPair();
+    let closedWith: string | undefined;
+    const hub = new Peer(pressure(la), { request: () => ({ ok: true }), close: (c) => (closedWith = c) }, { maxBuffered: 1000 });
+    let farClosed: string | undefined;
+    const far = new Peer(lb, { close: (c) => (farClosed = c) });
+    expect(await far.request('x')).toEqual({ ok: true });
+    buffered = 1000; // at the bound: still fine
+    hub.event('ui', { rev: 1 });
+    expect(hub.closed).toBe(false);
+    buffered = 1001;
+    // The answer that crossed the bound is still sent; then the far end gets bye E_BUSY.
+    expect(await far.request('x')).toEqual({ ok: true });
+    await tick();
+    expect(hub.closed).toBe(true);
+    expect(closedWith).toBe('E_BUSY');
+    await expect(far.request('x')).rejects.toMatchObject({ code: 'E_GONE' });
+    expect(farClosed).toBe('E_BUSY');
+    // No bound: the buffer is not looked at.
+    const [x, y] = linkPair();
+    new Peer(pressure(x), { request: () => 1 });
+    const q = new Peer(y, {});
+    buffered = 2 ** 30;
+    expect(await q.request('y')).toBe(1);
+    expect(q.closed).toBe(false);
+  });
+
   it('request / response', async () => {
     const seen: unknown[] = [];
     const { a } = pair({}, {
@@ -192,7 +242,7 @@ function fakeHub(hub: Link, script: HubScript) {
     if (script.key !== undefined && script.proof === undefined) {
       hub.onclose = null;
       try {
-        out = await hubSeal(hub, { key: script.key, nonce, cnonce: hello.cnonce, helloText: d as string, welcomeText });
+        out = await hubSeal(hub, { key: script.key, nonce, cnonce: hello.cnonce, challengeText, helloText: d as string, welcomeText });
       } catch {
         closed = true;
         return;
@@ -201,7 +251,8 @@ function fakeHub(hub: Link, script: HubScript) {
     }
     for (const f2 of script.after ?? []) out.send(encodeFrame(f2));
   };
-  if (!script.silent) hub.send(encodeFrame({ t: 'challenge', v: script.versions ?? ['0.1'], nonce, hub: { name: 'test', ver: '0' } }));
+  const challengeText = encodeFrame({ t: 'challenge', v: script.versions ?? ['0.1'], nonce, hub: { name: 'test', ver: '0' } });
+  if (!script.silent) hub.send(challengeText);
   return { received, isClosed: () => closed };
 }
 

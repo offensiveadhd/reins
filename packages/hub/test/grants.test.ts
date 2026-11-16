@@ -88,7 +88,9 @@ describe('attach', () => {
     ({ broker } = makeBroker({ agents: [{ kid: 'default', key: KEY, surfaces: ['https://shop.example:*'] }] }));
     const a = await connectAgent(broker);
     await connectSurface(broker);
-    await rejectsWith(a.peer.request('surface.attach', { s: 's1', scopes: ['observe'] }), 'E_DENIED');
+    // Indistinguishable from a surface that does not exist (R2-H7).
+    const e = await rejectsWith(a.peer.request('surface.attach', { s: 's1', scopes: ['observe'] }), 'E_NO_SURFACE');
+    expect(e.message).toBe('no such surface');
   });
 
   it('validates attach params', async () => {

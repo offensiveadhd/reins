@@ -34,11 +34,21 @@ const KEY = 'k'.repeat(43);
 const enc = new TextEncoder();
 type Msg = string | Uint8Array;
 
+/** L(x) || x for each text: the byte length as a u32 BE, then the UTF-8 bytes. */
+function lengthPrefixed(texts: string[]): Uint8Array {
+  const out: number[] = [];
+  for (const t of texts) {
+    const b = enc.encode(t);
+    out.push((b.length >>> 24) & 255, (b.length >>> 16) & 255, (b.length >>> 8) & 255, b.length & 255, ...b);
+  }
+  return new Uint8Array(out);
+}
+
 /** Independent reference implementation of the wire format, straight from the spec. */
 async function refMac(key: string, t: SealTranscript, dir: 'peer' | 'hub', seq: number, payload: Msg): Promise<Uint8Array> {
   const s = crypto.subtle;
   const H = { name: 'HMAC', hash: 'SHA-256' };
-  const th = b64urlEncode(new Uint8Array(await s.digest('SHA-256', enc.encode(`${t.helloText}\n${t.welcomeText}`))));
+  const th = b64urlEncode(new Uint8Array(await s.digest('SHA-256', lengthPrefixed([t.challengeText, t.helloText, t.welcomeText]))));
   const root = await s.importKey('raw', enc.encode(key), H, false, ['sign']);
   const kd = new Uint8Array(await s.sign('HMAC', root, enc.encode(`${SEAL_CONTEXT[dir]}\n${t.nonce}\n${t.cnonce}\n${th}`)));
   const k = await s.importKey('raw', kd, H, false, ['sign']);
@@ -59,7 +69,7 @@ function collector(link: Link) {
 }
 
 function transcript(over: Partial<SealTranscript> = {}): SealTranscript {
-  return { nonce: randomToken(), cnonce: randomToken(), helloText: '{"t":"hello"}', welcomeText: '{"t":"welcome"}', ...over };
+  return { nonce: randomToken(), cnonce: randomToken(), challengeText: '{"t":"challenge"}', helloText: '{"t":"hello"}', welcomeText: '{"t":"welcome"}', ...over };
 }
 
 async function keysFor(key = KEY, t: SealTranscript = transcript()) {
@@ -133,13 +143,19 @@ describe('deriveSealKeys', () => {
     await expect(deriveSealKeys(KEY, { nonce: 'a', cnonce: 'b' } as SealTranscript, 'peer')).rejects.toMatchObject({ code: 'E_AUTH' });
   });
 
-  it('binds the keys to every byte of hello and welcome', async () => {
+  it('R2-A4 binds the keys to every byte of challenge, hello and welcome, and to where one ends and the next begins', async () => {
     const base = transcript();
     const variants = [
       base,
+      { ...base, challengeText: base.challengeText + ' ' },
+      { ...base, challengeText: base.challengeText.replace('challenge', 'challengE') },
       { ...base, helloText: base.helloText + ' ' },
       { ...base, welcomeText: base.welcomeText.replace('welcome', 'welcomE') },
       { ...base, cnonce: randomToken() },
+      // The same bytes cut at other places: a plain "\n" join would give all three one key.
+      { ...base, challengeText: 'a\nb', helloText: 'c', welcomeText: 'd' },
+      { ...base, challengeText: 'a', helloText: 'b\nc', welcomeText: 'd' },
+      { ...base, challengeText: 'a', helloText: 'b', welcomeText: 'c\nd' },
     ];
     const wires: string[] = [];
     for (const v of variants) {
@@ -152,9 +168,38 @@ describe('deriveSealKeys', () => {
     }
     expect(new Set(wires).size).toBe(variants.length);
   });
+
+  it('R2-A3 refuses a transcript text that is not well-formed Unicode', async () => {
+    // A lone surrogate encodes to the same UTF-8 bytes as U+FFFD, so it could stand in for it unseen.
+    const lone = String.fromCharCode(0xdc00);
+    for (const field of ['challengeText', 'helloText', 'welcomeText'] as const) {
+      await expect(deriveSealKeys(KEY, transcript({ [field]: `{"name":"${lone}"}` }), 'peer')).rejects.toMatchObject({ code: 'E_AUTH' });
+    }
+  });
 });
 
 describe('sealLink', () => {
+  it('R2-A3 never seals or opens text with a lone surrogate', async () => {
+    const lone = String.fromCharCode(0xd800);
+    const { a, b, ra } = await sealedPair();
+    const cb = collector(b);
+    expect(() => a.send(`x${lone}`)).toThrowError(/well-formed/);
+    // A relay swaps U+FFFD in a sealed text for a lone surrogate: same UTF-8 bytes, same MAC.
+    const tap: Msg[] = [];
+    const [x, y] = linkPair();
+    y.onmessage = (d) => tap.push(d);
+    const k = await keysFor();
+    sealLink(x, k.peer).send(`ok ${String.fromCharCode(0xfffd)}`);
+    await until(() => tap.length === 1);
+    const [p, q] = linkPair();
+    const opened = collector(sealLink(q, k.hub));
+    p.send((tap[0] as string).replace(String.fromCharCode(0xfffd), lone));
+    await until(() => !q.open);
+    expect(opened.got).toEqual([]);
+    expect(cb.got).toEqual([]);
+    expect(ra.open).toBe(true);
+  });
+
   it('round-trips text and binary in both directions', async () => {
     const { a, b } = await sealedPair();
     const ca = collector(a);
@@ -386,7 +431,7 @@ function sealingHub(raw: Link, script: SealHubScript) {
     raw.send(welcomeText);
     const mode = script.mode ?? 'seal';
     if (script.key === undefined || mode === 'clear') return serve(raw);
-    const t = { nonce, cnonce: hello.cnonce, helloText, welcomeText };
+    const t = { nonce, cnonce: hello.cnonce, challengeText, helloText, welcomeText };
     if (mode === 'mute') return void sealLink(raw, await deriveSealKeys(script.key, t, 'hub'));
     if (mode === 'forged') {
       // Keys over a transcript the peer did not see: its pong cannot verify.
@@ -402,7 +447,8 @@ function sealingHub(raw: Link, script: SealHubScript) {
       state.confirmError = e as { code: string };
     }
   };
-  raw.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'test', ver: '0' } }));
+  const challengeText = encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'test', ver: '0' } });
+  raw.send(challengeText);
   return state;
 }
 

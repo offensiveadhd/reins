@@ -10,9 +10,12 @@ export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.
 /**
  * One audit record. `hash = sha256(prev + "\n" + canonicalJson(record without hash))`,
  * or, when the hub has an audit key, `HMAC-SHA256(key, same text)`. Arguments appear only
- * as `args`, the SHA-256 of their canonical JSON. Fields that do not apply are absent.
+ * as `args`: `HMAC-SHA256(key, canonical JSON)` with an audit key, else its plain SHA-256
+ * (which a reader of the log can test guesses against). Params that cannot be
+ * canonicalised are refused (`E_BAD_ARGS`), never forwarded. Fields that do not apply are absent.
  *
- * An audited request (`act`, `ui.*`, `nav.*`, `show.view`, `surface.attach`) that passes
+ * An audited request (`act`, `ui.*`, `nav.*`, `show.view`, `show.toast`, `show.highlight`,
+ * `stream.open`, `surface.attach`; not `cursor.*`, `show.clear` or pointer frames) that passes
  * the hub's checks produces two records: one with `outcome: "accepted"`, written before
  * the request is forwarded to the surface, then one with the final outcome and `ref`, the
  * `seq` of its `accepted` record. A refusal by the hub itself is a single record.
@@ -42,7 +45,7 @@ export interface AuditRecord {
   action?: string;
   /** `ok`, an error code, or for `grant.end` the reason the grant ended. */
   outcome: string;
-  /** base64url SHA-256 of the canonical JSON of the request params (without `s`). */
+  /** base64url HMAC-SHA256 under the audit key (SHA-256 without one) of the canonical JSON of the request params (without `s`). */
   args?: string;
   /** Duration in milliseconds. */
   ms?: number;

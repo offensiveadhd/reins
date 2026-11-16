@@ -1,10 +1,12 @@
 /** Append-only JSON-lines audit sink (Node only). */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, truncateSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, existsSync, openSync, readSync, statSync, truncateSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { canonicalJson } from '@reins/core';
 import type { AuditHead, AuditRecord, AuditSink } from './audit.js';
-import { restrictToOwner } from './owner-only.js';
+import { ensureOwnerDir } from './secret-file.js';
+import { requireOwnerOnly } from './owner-only.js';
 
 export interface FileAuditOptions {
   /** The broker's `auditKey`: the existing log must verify as a keyed chain. */
@@ -26,21 +28,54 @@ function sameText(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+/** Bytes read at a time while verifying an existing log. */
+const VERIFY_CHUNK_BYTES = 1024 * 1024;
+/** A line longer than this is not a record the hub wrote. */
+const MAX_LINE_CHARS = 1024 * 1024;
+
 /**
- * Verify an existing log in full. Returns where it ends, or throws with a message that
- * says why the hub will not continue it.
+ * The lines of `file`, read in chunks (never the whole file in one string). Throws through
+ * `refuse` on an over-long line or a last line without its newline.
+ */
+function* fileLines(file: string, refuse: (why: string) => never): Generator<string> {
+  const fd = openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(VERIFY_CHUNK_BYTES);
+    const decoder = new StringDecoder('utf8');
+    let rest = '';
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      rest += decoder.write(buf.subarray(0, n));
+      let at = rest.indexOf('\n');
+      while (at >= 0) {
+        if (at > MAX_LINE_CHARS) refuse('has an over-long line');
+        yield rest.slice(0, at);
+        rest = rest.slice(at + 1);
+        at = rest.indexOf('\n');
+      }
+      if (rest.length > MAX_LINE_CHARS) refuse('has an over-long line');
+    }
+    rest += decoder.end();
+    if (rest.length > 0) refuse('ends with an incomplete record');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Verify an existing log in full, reading it in chunks. Returns where it ends, or throws
+ * with a message that says why the hub will not continue it.
  */
 function verifyExisting(file: string, opts: FileAuditOptions): AuditHead | undefined {
-  const text = readFileSync(file, 'utf8');
   const refuse = (why: string): never => {
     throw new Error(`audit log ${file} ${why}; refusing to extend it. Keep it as evidence and start a new log under another path.`);
   };
-  if (text.length > 0 && !text.endsWith('\n')) refuse('ends with an incomplete record');
   let prev = '';
   let seq = 0;
   let n = 0;
   const hashes = new Map<number, string>();
-  for (const line of text.split('\n')) {
+  for (const line of fileLines(file, refuse)) {
     n++;
     if (line === '') continue;
     let r: Record<string, unknown>;
@@ -75,16 +110,15 @@ function verifyExisting(file: string, opts: FileAuditOptions): AuditHead | undef
 
 /**
  * One JSON record per line, appended synchronously. A new log is created owner-only
- * (mode 0600; on Windows its ACL is reduced to the current user). An existing log is
- * verified in full first (as a keyed chain with `opts.key`, and against `opts.head`),
- * and continued only if it verifies: the broker picks up its last `seq` and `hash`.
- * Throws when it does not.
+ * (mode 0600; on Windows its ACL is reduced to the current user, and a failure to do so
+ * throws). A directory it creates is made owner-only the same way. An existing log is
+ * verified in full first, in chunks (as a keyed chain with `opts.key`, and against
+ * `opts.head`), and continued only if it verifies: the broker picks up its last `seq`
+ * and `hash`. Throws when it does not.
  */
 export function fileAudit(path: string, opts: FileAuditOptions = {}): AuditSink {
   const file = resolve(path);
-  const dir = dirname(file);
-  const madeDir = mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (madeDir !== undefined) restrictToOwner(dir, { dir: true });
+  ensureOwnerDir(dirname(file));
   const existed = existsSync(file);
   const last = existed ? verifyExisting(file, opts) : undefined;
   if (!existed) {
@@ -97,7 +131,7 @@ export function fileAudit(path: string, opts: FileAuditOptions = {}): AuditSink 
     } catch {
       // not supported on this platform
     }
-    restrictToOwner(file);
+    requireOwnerOnly(file);
   }
   let size = statSync(file).size;
   const sink: AuditSink = {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { canonicalJson, randomToken, sha256 } from '@reins/core';
+import { canonicalJson, hmacSha256, randomToken, sha256 } from '@reins/core';
 import { fileAudit, verifyAuditChain } from '../src/index.js';
 import type { AuditRecord, Broker } from '../src/index.js';
 import { AUDIT_KEY, KEY, connectAgent, connectSurface, makeBroker, rejectsWith, until } from './helpers.js';
@@ -65,7 +65,8 @@ describe('audit log', () => {
     // observe is not audited when it succeeds.
     const act = reqs[0]!;
     expect(act).toMatchObject({ agent: 'a1', surface: 's1', action: 'cart.add' });
-    expect(act.args).toBe(await sha256(canonicalJson({ a: 'cart.add', args: { sku: SECRET_ARG } })));
+    // Keyed broker: the args digest is an HMAC under the audit key (R2-H12).
+    expect(act.args).toBe(await hmacSha256(AUDIT_KEY, canonicalJson({ a: 'cart.add', args: { sku: SECRET_ARG } })));
     expect(typeof act.ms).toBe('number');
     const attach = rs.filter((r) => r.kind === 'attach');
     expect(attach.map((r) => r.outcome)).toEqual(['accepted', 'ok']);

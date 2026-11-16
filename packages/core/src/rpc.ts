@@ -56,12 +56,20 @@ export class Peer {
   #closeCode: ErrorCode | 'OK' | undefined;
   #closeMsg: string | undefined;
   #lastSeen: number;
+  #maxBuffered: number | undefined;
+  #overflowing = false;
 
-  constructor(link: Link, handlers: PeerHandlers, opts: { limits?: Partial<Limits>; now?: () => number } = {}) {
+  /**
+   * `maxBuffered`: when the link's send buffer holds more than this many bytes after a
+   * send, the far end is not reading: the Peer sends `bye {code:"E_BUSY"}` and closes.
+   */
+  constructor(link: Link, handlers: PeerHandlers, opts: { limits?: Partial<Limits>; now?: () => number; maxBuffered?: number } = {}) {
     this.#link = link;
     this.#h = handlers;
     this.#limits = { ...DEFAULT_LIMITS, ...(opts.limits ?? {}) };
     this.#now = opts.now ?? Date.now;
+    const mb = opts.maxBuffered;
+    this.#maxBuffered = typeof mb === 'number' && Number.isFinite(mb) && mb > 0 ? mb : undefined;
     this.#lastSeen = this.#now();
     link.onmessage = (d) => this.#onMessage(d);
     link.onclose = () => this.#finish();
@@ -99,7 +107,7 @@ export class Peer {
         reject(new ReinsError('E_TIMEOUT', `${m} timed out`));
       }, timeoutMs);
       this.#pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
-      this.#link.send(text);
+      this.#send(text);
     });
   }
 
@@ -114,7 +122,7 @@ export class Peer {
   sendBinary(bytes: Uint8Array): void {
     if (this.closed) return;
     if (bytes.length > this.#limits.maxBinary) throw new ReinsError('E_TOO_LARGE', 'binary frame too large');
-    this.#link.send(bytes);
+    this.#send(bytes);
   }
 
   flow(ch: number, credit: number): void {
@@ -162,7 +170,15 @@ export class Peer {
     if (this.closed) return;
     const text = encodeFrame(f);
     if (checkSize && utf8Length(text) > this.#limits.maxText) throw new ReinsError('E_TOO_LARGE', 'frame too large');
-    this.#link.send(text);
+    this.#send(text);
+  }
+
+  /** Put a message on the link, then close if the far end has stopped reading. */
+  #send(data: string | Uint8Array): void {
+    this.#link.send(data);
+    if (this.#maxBuffered === undefined || this.#overflowing || this.#link.bufferedAmount <= this.#maxBuffered) return;
+    this.#overflowing = true;
+    this.bye('E_BUSY', 'not reading: send buffer full');
   }
 
   #onMessage(data: string | Uint8Array): void {
@@ -243,7 +259,7 @@ export class Peer {
       text = encodeFrame({ t: 'res', re: f.id, ok: false, e: { code: 'E_INTERNAL', msg: 'result is not JSON' } });
     }
     if (utf8Length(text) > this.#limits.maxText) text = encodeFrame({ t: 'res', re: f.id, ok: false, e: { code: 'E_TOO_LARGE', msg: 'result too large' } });
-    this.#link.send(text);
+    this.#send(text);
   }
 
   #safe(fn: () => void): void {
@@ -328,6 +344,7 @@ interface HandshakeResult {
   welcome: WelcomeFrame;
   nonce: string;
   cnonce: string;
+  challengeText: string;
   helloText: string;
   welcomeText: string;
 }
@@ -341,7 +358,7 @@ function runHandshake(
   return new Promise<HandshakeResult>((resolve, reject) => {
     let done = false;
     let stage: 'challenge' | 'welcome' = 'challenge';
-    let sent: { v: string; kid: string; nonce: string; cnonce: string; helloText: string } | undefined;
+    let sent: { v: string; kid: string; nonce: string; cnonce: string; challengeText: string; helloText: string } | undefined;
 
     const finish = () => {
       done = true;
@@ -388,7 +405,7 @@ function runHandshake(
         if (hello.surface !== undefined) frame.surface = hello.surface;
         if (done) return;
         const helloText = encodeFrame(frame);
-        sent = { v, kid, nonce: f.nonce, cnonce, helloText };
+        sent = { v, kid, nonce: f.nonce, cnonce, challengeText: data, helloText };
         stage = 'welcome';
         link.send(helloText);
         return;
@@ -403,7 +420,7 @@ function runHandshake(
       }
       if (done) return;
       finish();
-      resolve({ welcome: f, nonce: sent.nonce, cnonce: sent.cnonce, helloText: sent.helloText, welcomeText: data });
+      resolve({ welcome: f, nonce: sent.nonce, cnonce: sent.cnonce, challengeText: sent.challengeText, helloText: sent.helloText, welcomeText: data });
     };
 
     const handler = (data: string | Uint8Array) => {
