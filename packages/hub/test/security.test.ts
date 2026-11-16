@@ -1166,11 +1166,12 @@ describe('R2-H14 connection records are bounded and an existing log is read in c
       prev = r.hash;
       lines.push(JSON.stringify(r));
     }
-    writeFileSync(path, `${lines.join('\n')}\n`);
+    // Owner-only, like a log the hub wrote itself: one that others can use is refused before it is read.
+    writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
     expect(statSync(path).size).toBeGreaterThan(3 * 1024 * 1024);
     expect(fileAudit(path, { key: AUDIT_KEY }).last).toEqual({ seq: 3000, hash: prev });
     const long = join(dir, 'long.jsonl');
-    writeFileSync(long, `${'x'.repeat(1536 * 1024)}\n`);
+    writeFileSync(long, `${'x'.repeat(1536 * 1024)}\n`, { mode: 0o600 });
     expect(() => fileAudit(long)).toThrow(/over-long line/);
   });
 });
