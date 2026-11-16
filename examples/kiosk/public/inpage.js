@@ -44,7 +44,7 @@ async function runAssistant() {
 
     say('Attached. Moving the cursor.');
     await page.cursor.show('Assistant');
-    await page.cursor.move('menu.latte');
+    await page.cursor.move('#menu.latte');
     await page.act('cart.add', { sku: 'latte' });
     await page.show.toast('Added a latte to your order', 'ok');
     say('Added a latte. Detaching.');

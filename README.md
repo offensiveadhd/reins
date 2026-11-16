@@ -1,25 +1,40 @@
 # Reins
 
+[![CI](https://github.com/offensiveadhd/reins/actions/workflows/ci.yml/badge.svg)](https://github.com/offensiveadhd/reins/actions/workflows/ci.yml)
+![Protocol 0.1](https://img.shields.io/badge/protocol-0.1-blue)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+
 Reins is a protocol, and a reference implementation, for letting an AI agent drive a
 web app that is running in a browser tab. The agent reads the screen as a compact
 tree, calls the app's own actions, moves a visible cursor and puts data in front of
-the user. The app decides what an agent may do, the user watches and can stop it, and
-a kiosk can lock it down to a fixed allowlist.
+the person. The app decides what an agent may do, the person watches and can stop it,
+and a kiosk can lock it down to a fixed allowlist.
+
+It runs in two shapes:
 
 ```
+ with a hub: the agent is outside the browser
+
   agent harness                 hub (loopback)                  browser tab
  ┌──────────────┐   reins.v1   ┌──────────────┐   reins.v1   ┌────────────────┐
  │ agent SDK    │◄────────────►│ broker       │◄────────────►│ driver         │
- │ or MCP tools │  ws / port   │ auth, grants │  ws / port   │ app actions,   │
+ │ or MCP tools │  WebSocket   │ auth, grants │  WebSocket   │ app actions,   │
  └──────────────┘              │ policy, audit│              │ UI tree, cursor│
                                └──────────────┘              └────────────────┘
+
+ in the tab: the assistant runs in the page, no process and no network
+
+ ┌──────────────────────────── browser tab ────────────────────────────┐
+ │  assistant (agent SDK) ◄──► broker ◄──► driver ◄──► your app         │
+ │                  in-memory links, same protocol                      │
+ └──────────────────────────────────────────────────────────────────────┘
 ```
 
 - **Live.** One message moves the cursor smoothly at display rate. A binary pointer
   stream with credit-based flow control carries live trajectories.
 - **Cheap in tokens.** A model learns an app from a prompt card of about a thousand
-  characters, reads the screen as a tree of similar size, and afterwards gets deltas.
-  Bulk data goes to the screen without passing through the model.
+  characters, reads the screen as a tree of similar size, and afterwards gets deltas
+  of a few hundred. Bulk data goes to the screen without passing through the model.
 - **Guarded.** Actions carry a risk tier. Policy answers allow, confirm or deny.
   Sensitive actions need the person's approval on screen, private fields are never
   read, and nothing in the protocol evaluates agent-supplied code. Authenticated
@@ -27,62 +42,67 @@ a kiosk can lock it down to a fixed allowlist.
 - **Kiosk ready.** A profile for unattended stations: allowlisted actions, annotated
   elements only, no synthetic input, no navigation, hash-chained audit log.
 
-The protocol is specified in [docs/SPEC.md](docs/SPEC.md). The threat model is in
-[docs/SECURITY.md](docs/SECURITY.md).
+The protocol is specified in [docs/SPEC.md](docs/SPEC.md), the threat model is in
+[docs/SECURITY.md](docs/SECURITY.md), and the conformance suite is described in
+[conformance/README.md](conformance/README.md).
 
-## Try the demo
+## Install
 
-Requires Node 22 or newer.
+Reins ships as one package, `@offensiveadhd/reins`. Requires Node 22 or newer to
+build and to run the hub; the browser parts need no Node at all.
 
-```bash
-npm install
-npm run build
-```
-
-In three terminals:
+From Git, in a project that has a bundler (the package builds itself on install):
 
 ```bash
-npm run demo:hub
+npm i github:offensiveadhd/reins
 ```
+
+From a tarball, built once in a checkout of this repository with `npm pack`:
 
 ```bash
-npm run demo
+npm i ../reins/offensiveadhd-reins-0.1.0.tgz
 ```
 
-```bash
-npm run demo:agent
+For a static page with no build step, copy one file out of the package and import it:
+
+```html
+<script type="module">
+  import { createDriver, connect, Broker, linkPair } from './reins.js';
+</script>
 ```
 
-Open <http://127.0.0.1:5173> before starting the agent. The page asks you to approve
-the agent, then you can watch it order a coffee: it moves its cursor, clicks, calls
-app actions, shows a chart from a file, circles the total with the live pointer
-stream, and stops at the consent prompt before placing the order. Open
-<http://127.0.0.1:5173/?profile=kiosk> to see the same script under the kiosk policy,
-where synthetic clicks and placing the order are refused outright.
+| File in `dist/bundle/` | What it is | Size |
+|---|---|---|
+| `reins.js` | The kit: driver, agent SDK, in-tab broker | 275 kB |
+| `reins-driver.js` | The driver only (ES module) | 192 kB |
+| `reins-driver.iife.js` | The driver as a global, `Reins.createDriver(...)` | 203 kB |
+| `reins-agent.js` | The agent SDK only | 65 kB |
+| `reins-broker.js` | The in-tab broker only | 102 kB |
 
-`npm run demo:hub` starts the hub with the open profile, a surface key for the demo
-app, and a keyed audit log under `.reins/`. `npm test` runs every package's tests.
+Sizes are unminified and uncompressed. The bundles have no dependencies and no
+`node:` imports, and they run under a strict Content Security Policy
+(`script-src 'self'`, no inline script, no `eval`).
 
-What the run looks like:
+| Import | Use it for | Runs in |
+|---|---|---|
+| `@offensiveadhd/reins` | The kit: `createDriver`, `connect`, `Broker`, `linkPair`, `randomToken`, `ReinsError` and the protocol types | browser, Node |
+| `@offensiveadhd/reins/driver` | Making a page drivable | browser |
+| `@offensiveadhd/reins/agent` | Driving a page from an agent | browser, Node |
+| `@offensiveadhd/reins/broker` | Hosting the broker yourself, for example inside the tab | browser, Node |
+| `@offensiveadhd/reins/hub` | The loopback WebSocket hub, `startHub` | Node |
+| `@offensiveadhd/reins/mcp` | The MCP adapter, `createReinsMcpServer` | Node |
+| `@offensiveadhd/reins/core` | Wire types, codec, policy, crypto, links | browser, Node |
 
-| | |
-|---|---|
-| ![The page asks before the agent may attach](docs/demo/1-attach-consent.jpg) | ![The agent's cursor, a toast and a highlight](docs/demo/2-cursor-toast-highlight.jpg) |
-| The page asks before an agent may attach. | The agent's cursor, a captioned toast, a highlight. |
-| ![Order filled in, chart shown, pointer stream circling the total](docs/demo/3-order-chart-pointer-stream.jpg) | ![The page asks before a sensitive action](docs/demo/4-action-consent.jpg) |
-| Order filled in, chart sent from a file, the live pointer stream circling the total. | A sensitive action waits for the person. |
-
-The indicator stays reachable when the app opens a modal dialog:
-
-![Indicator with Pause and Stop above a modal dialog](docs/demo/5-indicator-over-modal-dialog.jpg)
+The package also installs three commands: `reins-hub`, `reins` and `reins-mcp`.
 
 ## Make an app drivable
 
 ```js
-import { createDriver, ReinsError } from '@reins/driver';
+import { createDriver } from '@offensiveadhd/reins';
 
 const driver = createDriver({
   app: { id: 'brew-kiosk', name: 'Brew Kiosk', version: '1.0.0' },
+  hub: 'ws://127.0.0.1:7346',
   policy: 'guarded', // or 'open', 'kiosk', or a profile with overrides
 });
 
@@ -117,10 +137,55 @@ Use `data-reins="ignore"` to hide a subtree and `data-reins="private"` for anyth
 agent must never read. Password, card and one-time-code fields are private
 automatically.
 
-## Drive it from an agent
+## Run the assistant in the tab
+
+When the assistant itself runs in the page, for example a model compiled to
+WebAssembly or one reached from the page, nothing has to listen on a port. The page
+hosts the broker and both sides talk over in-memory links. The same grants, policy
+and consent prompts apply.
 
 ```js
-import { connect } from '@reins/agent';
+import { Broker, connect, createDriver, linkPair, randomToken } from '@offensiveadhd/reins';
+
+const key = randomToken(32);
+const broker = new Broker({
+  agents: [{ kid: 'tab-assistant', key, name: 'Tab assistant', origins: [location.origin] }],
+  surfaces: { origins: [location.origin] },
+  policy: 'guarded',
+});
+
+// the page side
+const [pageEnd, brokerEnd] = linkPair();
+broker.accept(brokerEnd, { origin: location.origin });
+const driver = createDriver({ app: { id: 'my-app', name: 'My app', version: '1.0.0' }, link: pageEnd, policy: 'guarded' });
+// ... driver.action(...), driver.view(...), driver.state(...)
+await driver.connect();
+
+// the assistant side
+const [agentEnd, brokerEnd2] = linkPair();
+broker.accept(brokerEnd2, { origin: location.origin });
+const client = await connect({ link: agentEnd, kid: 'tab-assistant', key, name: 'Tab assistant' });
+const [surface] = await client.surfaces();
+const page = await client.attach(surface.s, { scopes: ['observe', 'act', 'cursor', 'show'], reason: 'Help with your order' });
+```
+
+A complete page built this way is in
+[examples/kiosk/public/inpage.js](examples/kiosk/public/inpage.js). In this shape the
+assistant and the app share one JavaScript realm, so the protocol keeps the assistant
+to its grant only as far as the assistant's own code goes through it: see "Hostile
+script inside the app's own origin" in [docs/SECURITY.md](docs/SECURITY.md).
+
+## Drive it from an agent
+
+Start a hub, then connect from Node. The SDK finds the hub's token in `REINS_TOKEN`,
+`REINS_TOKEN_FILE` or `.reins/token`.
+
+```bash
+npx reins-hub --profile guarded --allow-origin http://localhost:5173
+```
+
+```js
+import { connect } from '@offensiveadhd/reins/agent';
 
 const client = await connect({ name: 'Barista AI' });
 const [surface] = await client.surfaces();
@@ -133,75 +198,158 @@ await kiosk.act('cart.add', { sku: 'latte', qty: 2 });
 console.log(await kiosk.observeText()); // only what changed
 ```
 
-The same from a shell, in this repository: `npm run reins -- surfaces`,
-`npm run reins -- card`, `npm run reins -- observe`,
-`npm run reins -- act cart.add '{"sku":"latte"}'`.
+The same from a shell: `npx reins surfaces`, `npx reins card`, `npx reins observe`,
+`npx reins act cart.add '{"sku":"latte"}'`.
 
 ## Use it from an MCP harness
 
 The adapter is a stdio MCP server with eight tools (`reins_surfaces`, `reins_attach`,
 `reins_observe`, `reins_act`, `reins_ui`, `reins_cursor`, `reins_show`, `reins_batch`).
-With Claude Code, from this repository:
+With Claude Code:
 
 ```bash
-claude mcp add reins -- node packages/mcp/dist/cli.js --token-file .reins/token
+claude mcp add reins -- npx reins-mcp --token-file .reins/token
 ```
 
-Add `--data-dir <folder>` to let `reins_show` send JSON files from that folder to an
-app view without the model reading them.
+A model calls `reins_attach` first: it is the only tool that attaches, it asks the
+person, and it returns the prompt card. Add `--data-dir <folder>` to let `reins_show`
+send JSON files from that folder to an app view without the model reading them, and
+`--scopes` to cap what the model may request.
 
-## Without a network
+## Try the demo
 
-The broker is transport-agnostic, so an assistant that runs inside the browser can
-reach a page over in-memory links instead of a socket:
+In a checkout of this repository:
 
-```js
-import { Broker } from '@reins/hub/broker';
-import { linkPair, randomToken } from '@reins/core';
-
-const key = randomToken();
-const broker = new Broker({
-  agents: [{ kid: 'local', key, origins: [location.origin] }],
-  surfaces: { origins: [location.origin] },
-  policy: 'guarded',
-});
-
-const [pageEnd, hubEnd1] = linkPair();
-broker.accept(hubEnd1, { origin: location.origin });
-await createDriver({ app, link: pageEnd }).connect();
-
-const [agentEnd, hubEnd2] = linkPair();
-broker.accept(hubEnd2, { origin: location.origin });
-const client = await connect({ link: agentEnd, kid: 'local', key });
+```bash
+npm install
 ```
+
+Then, in three terminals:
+
+```bash
+npm run demo:hub
+```
+
+```bash
+npm run demo
+```
+
+```bash
+npm run demo:agent
+```
+
+Open <http://127.0.0.1:5173> before starting the agent. The page asks you to approve
+the agent, then you can watch it order a coffee: it moves its cursor, clicks, calls
+app actions, shows a chart from a file, circles the total with the live pointer
+stream, and stops at the consent prompt before placing the order. Open
+<http://127.0.0.1:5173/?profile=kiosk> to see the same script under the kiosk policy,
+where synthetic clicks and placing the order are refused outright.
+
+Open <http://127.0.0.1:5173/inpage.html> for the in-tab shape: no hub is involved
+(only `npm run demo` needs to be running), and a scripted assistant in the page asks
+to attach when you press its button.
+
+`npm run demo:hub` starts the hub with the open profile, a surface key for the demo
+app, and a keyed audit log under `.reins/`.
+
+What the run looks like:
+
+| | |
+|---|---|
+| ![The page asks before the agent may attach](docs/demo/1-attach-consent.jpg) | ![The agent's cursor, a toast and a highlight](docs/demo/2-cursor-toast-highlight.jpg) |
+| The page asks before an agent may attach. | The agent's cursor, a captioned toast, a highlight. |
+| ![Order filled in, chart shown, pointer stream circling the total](docs/demo/3-order-chart-pointer-stream.jpg) | ![The page asks before a sensitive action](docs/demo/4-action-consent.jpg) |
+| Order filled in, chart sent from a file, the live pointer stream circling the total. | A sensitive action waits for the person. |
+
+The indicator stays reachable when the app opens a modal dialog:
+
+![Indicator with Pause and Stop above a modal dialog](docs/demo/5-indicator-over-modal-dialog.jpg)
 
 ## Policy profiles
 
 | | `open` | `guarded` | `kiosk` |
 |---|---|---|---|
 | intended for | local development | a person's own browser | unattended stations |
-| attach | allowed | the user approves | allowed for a provisioned agent |
+| attach | allowed | the person approves | allowed for a provisioned agent |
 | safe / sensitive / dangerous actions | allow / confirm / confirm | allow / confirm / deny | allow / deny / deny |
 | scopes | all | all | observe, act, cursor, show |
 | what the tree exposes | interactive elements | interactive elements | annotated elements only |
 | navigation | same origin | same origin | off |
-| user controls | pause, stop | pause, stop | pause |
+| person's controls | pause, stop | pause, stop | pause |
 
 The hub has a policy of its own. A request has to pass both.
 
-## Packages
+## Security
 
-| Package | What it is |
+The security model, the threats considered and the limits are in
+[docs/SECURITY.md](docs/SECURITY.md). In short:
+
+- The hub listens on loopback only, checks `Origin` and `Host`, and authenticates
+  every connection. Authenticated sessions carry a MAC on every frame.
+- An agent gets a grant with scopes, never more than its credential, the hub's policy
+  and the page's policy allow. The page enforces its policy again by itself.
+- Anything marked sensitive waits for the person, who sees the full request. The
+  person can pause or stop the agent at any time.
+- Text that comes from a page is marked as data wherever a model reads it.
+
+Version 0.1 has had two adversarial reviews by reviewers that did not write the code.
+Every finding was fixed and has a regression test. What Reins does not protect
+against is listed in the security document; read that list before deploying.
+
+To report a vulnerability, see the Reporting section of
+[docs/SECURITY.md](docs/SECURITY.md#reporting).
+
+## Conformance
+
+`conformance/` holds a suite that is traceable to the specification: each test names
+the requirement and the section it checks, and a meta-test fails when a normative
+sentence in the spec has no test. It includes language-neutral test vectors
+(authentication proofs, sealed frames, the pointer frame layout, deltas, policy
+decisions), computed independently of this implementation, for anyone writing
+another one.
+
+```bash
+npm run test:conformance
+```
+
+## Browser support
+
+The demo has been run end to end in Chromium, with the page served from loopback.
+Firefox, Safari and pages served from a public `https:` origin have not been tested:
+see the browser notes in
+[docs/SECURITY.md](docs/SECURITY.md#browser-access-to-loopback). The in-tab shape
+needs no network access and so is not affected by loopback restrictions.
+
+## Develop
+
+```bash
+npm install            # also builds
+npm run build          # type-check, bundle, assemble dist/
+npm test               # every test
+npm run test:conformance
+npm run test:package   # pack, install into an empty project, import, type-check
+```
+
+CI runs all of these on Ubuntu and Windows.
+
+| Folder | What it is |
 |---|---|
-| [`@reins/core`](packages/core) | Wire types, codec, schema validation, policy engine, flow control, crypto, RPC. Runs anywhere, no dependencies. |
-| [`@reins/hub`](packages/hub) | The broker, its loopback WebSocket server and the `reins-hub` command. |
-| [`@reins/driver`](packages/driver) | The in-page runtime: UI tree, command execution, cursor, consent prompt, indicator. |
-| [`@reins/agent`](packages/agent) | The agent SDK and the `reins` command. Runs in Node and in the browser. |
-| [`@reins/mcp`](packages/mcp) | The MCP adapter and the `reins-mcp` command. |
-| [`examples/kiosk`](examples/kiosk) | Brew Kiosk, the demo app, and a scripted agent. |
+| [`packages/core`](packages/core) | Wire types, codec, schema validation, policy engine, flow control, crypto, RPC. Runs anywhere, no dependencies. |
+| [`packages/hub`](packages/hub) | The broker, its loopback WebSocket server and the `reins-hub` command. |
+| [`packages/driver`](packages/driver) | The in-page runtime: UI tree, command execution, cursor, consent prompt, indicator. |
+| [`packages/agent`](packages/agent) | The agent SDK and the `reins` command. |
+| [`packages/mcp`](packages/mcp) | The MCP adapter and the `reins-mcp` command. |
+| [`packages/kit`](packages/kit) | The single entry point for browser projects. |
+| [`conformance`](conformance) | The conformance suite and test vectors. |
+| [`examples/kiosk`](examples/kiosk) | Brew Kiosk, the demo app, a scripted agent, and the in-tab example. |
 
 ## Status
 
-Version 0.1. The demo has been run end to end in Chromium, served from loopback. Other
-browsers, and pages served from a public origin, have not been tested: see the browser
-notes in [docs/SECURITY.md](docs/SECURITY.md#browser-access-to-loopback).
+Protocol 0.1, package 0.1.0. This is a first version: the wire format may change
+before 1.0, and a version change is announced in the handshake (see section 16 of the
+spec). The package is marked `private` so it cannot be published to a registry by
+accident; remove that line when you decide where it should be published.
+
+## License
+
+[Apache-2.0](LICENSE).
