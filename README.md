@@ -63,6 +63,19 @@ where synthetic clicks and placing the order are refused outright.
 `npm run demo:hub` starts the hub with the open profile, a surface key for the demo
 app, and a keyed audit log under `.reins/`. `npm test` runs every package's tests.
 
+What the run looks like:
+
+| | |
+|---|---|
+| ![The page asks before the agent may attach](docs/demo/1-attach-consent.jpg) | ![The agent's cursor, a toast and a highlight](docs/demo/2-cursor-toast-highlight.jpg) |
+| The page asks before an agent may attach. | The agent's cursor, a captioned toast, a highlight. |
+| ![Order filled in, chart shown, pointer stream circling the total](docs/demo/3-order-chart-pointer-stream.jpg) | ![The page asks before a sensitive action](docs/demo/4-action-consent.jpg) |
+| Order filled in, chart sent from a file, the live pointer stream circling the total. | A sensitive action waits for the person. |
+
+The indicator stays reachable when the app opens a modal dialog:
+
+![Indicator with Pause and Stop above a modal dialog](docs/demo/5-indicator-over-modal-dialog.jpg)
+
 ## Make an app drivable
 
 ```js

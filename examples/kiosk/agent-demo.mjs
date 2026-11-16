@@ -102,16 +102,17 @@ await attempt('show.view insights', () => kiosk.show.view('insights', sales));
 await sleep(pace);
 
 step(10, 'live pointer stream: circle the total at 120 points per second');
-if (can('cursor')) {
-  const snapshot = await kiosk.observe({ boxes: true, full: true });
-  const total = (snapshot.nodes ?? []).find((n) => n.id === 'cart.total');
-  if (total?.box && snapshot.vp[0] > 0 && snapshot.vp[1] > 0 && total.box[2] > 0) {
-    const [x, y, w, h] = total.box;
-    const [vw, vh] = snapshot.vp;
-    const cx = (x + w / 2) / vw;
-    const cy = (y + h / 2) / vh;
-    const rx = (w / 2 + 26) / vw;
-    const ry = (h / 2 + 16) / vh;
+console.log('    A stream draws at raw coordinates, so a policy without them (kiosk) refuses it.');
+const snapshot = await kiosk.observe({ boxes: true, full: true });
+const total = (snapshot.nodes ?? []).find((n) => n.id === 'cart.total');
+if (total?.box && snapshot.vp[0] > 0 && snapshot.vp[1] > 0 && total.box[2] > 0) {
+  const [x, y, w, h] = total.box;
+  const [vw, vh] = snapshot.vp;
+  const cx = (x + w / 2) / vw;
+  const cy = (y + h / 2) / vh;
+  const rx = (w / 2 + 26) / vw;
+  const ry = (h / 2 + 16) / vh;
+  await attempt('pointer stream', async () => {
     const started = Date.now();
     const pen = await kiosk.pointer();
     const points = 300;
@@ -122,10 +123,10 @@ if (can('cursor')) {
     }
     await pen.end();
     const rtt = await client.ping();
-    console.log(`    ok   ${pen.stats.sent} points sent, ${pen.stats.dropped} coalesced, ${Date.now() - started} ms, round trip ${rtt.toFixed(1)} ms`);
-  } else {
-    console.log('    skipped: the total has no box to circle');
-  }
+    return `${pen.stats.sent} points sent, ${pen.stats.dropped} coalesced, ${Date.now() - started} ms, round trip ${rtt.toFixed(1)} ms`;
+  });
+} else {
+  console.log('    skipped: the total has no box to circle');
 }
 await sleep(pace);
 
