@@ -1,0 +1,502 @@
+{
+  "reins": "0.1",
+  "generator": "conformance/tools/make-vectors.mjs",
+  "title": "UI-tree delta operations",
+  "spec": "SPEC.md section 10, \"Applying a delta\" and \"Text rendering\"",
+  "rule": "Ops apply in order. A set whose handle is in the tree replaces that node in place. A set with a new handle is inserted right after the node of the preceding op when that op was a set, and at the front of the list otherwise.",
+  "note": "`apply` cases follow the rule literally. `diff` cases give (prev, next) pairs: the spec says diffNodes \"implements this rule\" but does not define which ops it emits, so only applyOps(prev, diffNodes(prev, next)) == next is checked. The spec does not say what `del` of an absent handle does; no case uses one.",
+  "apply": [
+    {
+      "name": "replace in place keeps the position",
+      "nodes": [
+        {
+          "h": "e1",
+          "role": "heading"
+        },
+        {
+          "h": "e2",
+          "role": "button",
+          "name": "A"
+        },
+        {
+          "h": "e3",
+          "role": "link"
+        }
+      ],
+      "ops": [
+        {
+          "op": "set",
+          "n": {
+            "h": "e2",
+            "role": "button",
+            "name": "B"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "h": "e1",
+          "role": "heading"
+        },
+        {
+          "h": "e2",
+          "role": "button",
+          "name": "B"
+        },
+        {
+          "h": "e3",
+          "role": "link"
+        }
+      ]
+    },
+    {
+      "name": "new handle as the first op goes to the front",
+      "nodes": [
+        {
+          "h": "e1",
+          "role": "heading"
+        }
+      ],
+      "ops": [
+        {
+          "op": "set",
+          "n": {
+            "h": "e9",
+            "role": "button"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "h": "e9",
+          "role": "button"
+        },
+        {
+          "h": "e1",
+          "role": "heading"
+        }
+      ]
+    },
+    {
+      "name": "new handle after a set goes right after that node",
+      "nodes": [
+        {
+          "h": "e1",
+          "role": "heading"
+        },
+        {
+          "h": "e2",
+          "role": "button"
+        }
+      ],
+      "ops": [
+        {
+          "op": "set",
+          "n": {
+            "h": "e1",
+            "role": "heading"
+          }
+        },
+        {
+          "op": "set",
+          "n": {
+            "h": "e5",
+            "role": "link"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "h": "e1",
+          "role": "heading"
+        },
+        {
+          "h": "e5",
+          "role": "link"
+        },
+        {
+          "h": "e2",
+          "role": "button"
+        }
+      ]
+    },
+    {
+      "name": "new handle after a del goes to the front",
+      "nodes": [
+        {
+          "h": "e1",
+          "role": "heading"
+        },
+        {
+          "h": "e2",
+          "role": "button"
+        }
+      ],
+      "ops": [
+        {
+          "op": "set",
+          "n": {
+            "h": "e2",
+            "role": "button"
+          }
+        },
+        {
+          "op": "del",
+          "h": "e1"
+        },
+        {
+          "op": "set",
+          "n": {
+            "h": "e7",
+            "role": "link"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "h": "e7",
+          "role": "link"
+        },
+        {
+          "h": "e2",
+          "role": "button"
+        }
+      ]
+    },
+    {
+      "name": "a chain of new handles keeps its order",
+      "nodes": [
+        {
+          "h": "e1",
+          "role": "heading"
+        },
+        {
+          "h": "e2",
+          "role": "button"
+        }
+      ],
+      "ops": [
+        {
+          "op": "set",
+          "n": {
+            "h": "e1",
+            "role": "heading"
+          }
+        },
+        {
+          "op": "set",
+          "n": {
+            "h": "ea",
+            "role": "link"
+          }
+        },
+        {
+          "op": "set",
+          "n": {
+            "h": "eb",
+            "role": "link"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "h": "e1",
+          "role": "heading"
+        },
+        {
+          "h": "ea",
+          "role": "link"
+        },
+        {
+          "h": "eb",
+          "role": "link"
+        },
+        {
+          "h": "e2",
+          "role": "button"
+        }
+      ]
+    },
+    {
+      "name": "move: del then re-set after an anchor",
+      "nodes": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e2",
+          "role": "b"
+        },
+        {
+          "h": "e3",
+          "role": "c"
+        }
+      ],
+      "ops": [
+        {
+          "op": "del",
+          "h": "e1"
+        },
+        {
+          "op": "set",
+          "n": {
+            "h": "e3",
+            "role": "c"
+          }
+        },
+        {
+          "op": "set",
+          "n": {
+            "h": "e1",
+            "role": "a"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "h": "e2",
+          "role": "b"
+        },
+        {
+          "h": "e3",
+          "role": "c"
+        },
+        {
+          "h": "e1",
+          "role": "a"
+        }
+      ]
+    },
+    {
+      "name": "an anchor that changed nothing leaves the list as it was",
+      "nodes": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e2",
+          "role": "b"
+        }
+      ],
+      "ops": [
+        {
+          "op": "set",
+          "n": {
+            "h": "e2",
+            "role": "b"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e2",
+          "role": "b"
+        }
+      ]
+    }
+  ],
+  "diff": [
+    {
+      "name": "insert in the middle",
+      "prev": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e2",
+          "role": "b"
+        }
+      ],
+      "next": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e3",
+          "role": "c"
+        },
+        {
+          "h": "e2",
+          "role": "b"
+        }
+      ]
+    },
+    {
+      "name": "insert at the front",
+      "prev": [
+        {
+          "h": "e1",
+          "role": "a"
+        }
+      ],
+      "next": [
+        {
+          "h": "e2",
+          "role": "b"
+        },
+        {
+          "h": "e1",
+          "role": "a"
+        }
+      ]
+    },
+    {
+      "name": "remove and change",
+      "prev": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e2",
+          "role": "b",
+          "name": "x"
+        },
+        {
+          "h": "e3",
+          "role": "c"
+        }
+      ],
+      "next": [
+        {
+          "h": "e2",
+          "role": "b",
+          "name": "y"
+        },
+        {
+          "h": "e3",
+          "role": "c"
+        }
+      ]
+    },
+    {
+      "name": "reverse",
+      "prev": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e2",
+          "role": "b"
+        },
+        {
+          "h": "e3",
+          "role": "c"
+        },
+        {
+          "h": "e4",
+          "role": "d"
+        }
+      ],
+      "next": [
+        {
+          "h": "e4",
+          "role": "d"
+        },
+        {
+          "h": "e3",
+          "role": "c"
+        },
+        {
+          "h": "e2",
+          "role": "b"
+        },
+        {
+          "h": "e1",
+          "role": "a"
+        }
+      ]
+    },
+    {
+      "name": "empty to full",
+      "prev": [],
+      "next": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e2",
+          "role": "b",
+          "p": "e1"
+        }
+      ]
+    },
+    {
+      "name": "full to empty",
+      "prev": [
+        {
+          "h": "e1",
+          "role": "a"
+        },
+        {
+          "h": "e2",
+          "role": "b"
+        }
+      ],
+      "next": []
+    },
+    {
+      "name": "state change only",
+      "prev": [
+        {
+          "h": "e1",
+          "role": "checkbox",
+          "st": [
+            "checked"
+          ]
+        }
+      ],
+      "next": [
+        {
+          "h": "e1",
+          "role": "checkbox"
+        }
+      ]
+    }
+  ],
+  "render": {
+    "note": "The example of SPEC.md section 10. e4 is indented one space, so its p is one of the unindented nodes; e3 is used.",
+    "nodes": [
+      {
+        "h": "e1",
+        "role": "heading",
+        "name": "Brew Kiosk"
+      },
+      {
+        "h": "e2",
+        "role": "button",
+        "name": "Latte 4.50",
+        "id": "menu.latte"
+      },
+      {
+        "h": "e3",
+        "role": "textbox",
+        "name": "Name",
+        "val": "Dana",
+        "st": [
+          "focused"
+        ]
+      },
+      {
+        "h": "e4",
+        "role": "checkbox",
+        "name": "Extra shot",
+        "st": [
+          "checked"
+        ],
+        "p": "e3"
+      }
+    ],
+    "text": "e1 heading \"Brew Kiosk\"\ne2 button \"Latte 4.50\" #menu.latte\ne3 textbox \"Name\" = \"Dana\" [focused]\n e4 checkbox \"Extra shot\" [checked]"
+  }
+}

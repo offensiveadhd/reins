@@ -1,0 +1,78 @@
+{
+  "reins": "0.1",
+  "generator": "conformance/tools/make-vectors.mjs",
+  "title": "Error codes",
+  "spec": "SPEC.md sections 4 to 13 and 16",
+  "note": "Every code the spec text names, with where. E_ORIGIN and E_NO_SURFACE appear only in packages/core/src/protocol.ts; the spec names no code for an origin refusal or an unknown surface id.",
+  "codes": [
+    {
+      "code": "E_BAD_FRAME",
+      "where": "4: invalid JSON, unknown t, missing field"
+    },
+    {
+      "code": "E_TOO_LARGE",
+      "where": "4 oversize frame; 9 act result over 32 KiB; 12 consent arguments too large"
+    },
+    {
+      "code": "E_AUTH",
+      "where": "5 failed hello"
+    },
+    {
+      "code": "E_BUSY",
+      "where": "5 more than 16 pending handshakes; 8 second concurrent attach; 12 prompts; 13 capacity"
+    },
+    {
+      "code": "E_TIMEOUT",
+      "where": "6 request timeout"
+    },
+    {
+      "code": "E_GONE",
+      "where": "6 surface disconnected with requests pending"
+    },
+    {
+      "code": "E_SCOPE",
+      "where": "8 empty scope intersection, grant lacks scope"
+    },
+    {
+      "code": "E_DENIED",
+      "where": "8 attach deny; 9 act deny, private target, nav, stream.open without coordinates"
+    },
+    {
+      "code": "E_CONSENT",
+      "where": "8 attach refused; 9 act refused"
+    },
+    {
+      "code": "E_NOT_ATTACHED",
+      "where": "8 no live grant"
+    },
+    {
+      "code": "E_RATE",
+      "where": "8 attach burst; 11 pointer rate; 13 token bucket"
+    },
+    {
+      "code": "E_BAD_ARGS",
+      "where": "9 unknown action, args fail the schema"
+    },
+    {
+      "code": "E_INTERNAL",
+      "where": "9 handler threw; 13 audit unavailable"
+    },
+    {
+      "code": "E_NO_TARGET",
+      "where": "9 disabled, unknown, detached or unexposed target"
+    },
+    {
+      "code": "E_PAUSED",
+      "where": "9 pause; 12 indicator not usable"
+    },
+    {
+      "code": "E_UNKNOWN_METHOD",
+      "where": "16 unknown method"
+    },
+    {
+      "code": "E_VERSION",
+      "where": "16 no common version"
+    }
+  ],
+  "byeOk": "OK"
+}

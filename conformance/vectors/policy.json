@@ -1,0 +1,165 @@
+{
+  "reins": "0.1",
+  "generator": "conformance/tools/make-vectors.mjs",
+  "title": "Policy profiles and action decisions",
+  "spec": "SPEC.md section 12 table and \"Action decisions\"; strictness allow < confirm < deny (section 12 \"Two enforcement points\": the stricter decision)",
+  "note": "\"navigation: same origin\" is checked as a non-empty nav prefix list that admits a same-origin path; \"off\" as an empty list. \"user controls\" maps to human.pause and human.stop. The kiosk attach entry \"allow, with a provisioned agent\" is checked as attach == allow.",
+  "profiles": {
+    "open": {
+      "attach": "allow",
+      "risk": {
+        "safe": "allow",
+        "sensitive": "confirm",
+        "dangerous": "confirm"
+      },
+      "scopes": [
+        "observe",
+        "act",
+        "ui",
+        "cursor",
+        "show",
+        "nav"
+      ],
+      "exposure": "auto",
+      "coordinates": true,
+      "navigation": "same origin",
+      "controls": {
+        "pause": true,
+        "stop": true
+      }
+    },
+    "guarded": {
+      "attach": "confirm",
+      "risk": {
+        "safe": "allow",
+        "sensitive": "confirm",
+        "dangerous": "deny"
+      },
+      "scopes": [
+        "observe",
+        "act",
+        "ui",
+        "cursor",
+        "show",
+        "nav"
+      ],
+      "exposure": "auto",
+      "coordinates": true,
+      "navigation": "same origin",
+      "controls": {
+        "pause": true,
+        "stop": true
+      }
+    },
+    "kiosk": {
+      "attach": "allow",
+      "risk": {
+        "safe": "allow",
+        "sensitive": "deny",
+        "dangerous": "deny"
+      },
+      "scopes": [
+        "observe",
+        "act",
+        "cursor",
+        "show"
+      ],
+      "exposure": "annotated",
+      "coordinates": false,
+      "navigation": "off",
+      "controls": {
+        "pause": true,
+        "stop": false
+      }
+    }
+  },
+  "overrides": [
+    {
+      "name": "exact name beats prefix",
+      "profile": "open",
+      "actions": {
+        "cart.*": "deny",
+        "cart.add": "allow"
+      },
+      "action": {
+        "name": "cart.add",
+        "risk": "dangerous"
+      },
+      "expect": "allow"
+    },
+    {
+      "name": "longest prefix wins",
+      "profile": "open",
+      "actions": {
+        "cart.*": "deny",
+        "cart.items.*": "confirm"
+      },
+      "action": {
+        "name": "cart.items.add",
+        "risk": "safe"
+      },
+      "expect": "confirm"
+    },
+    {
+      "name": "prefix beats risk tier",
+      "profile": "kiosk",
+      "actions": {
+        "order.*": "allow"
+      },
+      "action": {
+        "name": "order.submit",
+        "risk": "dangerous"
+      },
+      "expect": "allow"
+    },
+    {
+      "name": "prefix does not match a different name",
+      "profile": "guarded",
+      "actions": {
+        "cart.*": "deny"
+      },
+      "action": {
+        "name": "carts.add",
+        "risk": "safe"
+      },
+      "expect": "allow"
+    },
+    {
+      "name": "no override: risk tier",
+      "profile": "guarded",
+      "actions": {},
+      "action": {
+        "name": "admin.refund",
+        "risk": "dangerous"
+      },
+      "expect": "deny"
+    }
+  ],
+  "stricter": [
+    [
+      "allow",
+      "allow",
+      "allow"
+    ],
+    [
+      "allow",
+      "confirm",
+      "confirm"
+    ],
+    [
+      "confirm",
+      "allow",
+      "confirm"
+    ],
+    [
+      "confirm",
+      "deny",
+      "deny"
+    ],
+    [
+      "deny",
+      "allow",
+      "deny"
+    ]
+  ]
+}

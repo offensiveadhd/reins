@@ -1,0 +1,413 @@
+// The reference implementation (@reins/core) against the language-neutral vectors in
+// conformance/vectors/. The vectors were computed from SPEC.md by tools/make-vectors.mjs
+// without using @reins/*; these tests check that the implementation reproduces them.
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_LIMITS,
+  DEFAULT_PORT,
+  ERROR_CODES,
+  HUB_METHODS,
+  MAX_ACTIONS,
+  MAX_MANIFEST_BYTES,
+  MAX_NAME_CHARS,
+  MAX_RESULT_BYTES,
+  MAX_VALUE_CHARS,
+  MAX_VIEWS,
+  METHOD_SCOPE,
+  READ_ONLY_METHODS,
+  ReinsError,
+  SCOPES,
+  SEAL_KIND,
+  SEAL_MAC_BYTES,
+  SEAL_MAC_TEXT_LENGTH,
+  SUPPORTED_VERSIONS,
+  WS_SUBPROTOCOL,
+  CreditGranter,
+  applyOps,
+  binaryKind,
+  canonicalJson,
+  capScopes,
+  decideAction,
+  decodeFrame,
+  decodePointer,
+  deriveSealKeys,
+  diffNodes,
+  encodePointer,
+  hmacSha256,
+  hubProof,
+  linkPair,
+  manifestDigest,
+  mergeApply,
+  mergeDiff,
+  methodScope,
+  navAllowed,
+  peerProof,
+  playbackRate,
+  renderCard,
+  renderOps,
+  renderTree,
+  resolvePolicy,
+  sealLink,
+  stricter,
+  validateManifest,
+} from '@reins/core';
+import type { Link, Manifest, Policy, SurfaceInfo, TreeOp, UiNode } from '@reins/core';
+import { verifyAuditChain } from '@reins/hub/broker';
+
+function vector(name: string): any {
+  return JSON.parse(readFileSync(new URL(`./vectors/${name}`, import.meta.url), 'utf8'));
+}
+
+const fromHex = (h: string) => new Uint8Array(Buffer.from(h, 'hex'));
+const toHex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+
+/** Collect what arrives on a link. */
+function sink(link: Link): Array<string | Uint8Array> {
+  const got: Array<string | Uint8Array> = [];
+  link.onmessage = (d) => got.push(d);
+  return got;
+}
+
+describe('vectors: authentication proofs (SPEC 5)', () => {
+  const v = vector('auth.json');
+
+  it('VEC-AUTH peerProof reproduces every hello.auth.proof vector', async () => {
+    for (const c of v.cases) {
+      expect(await peerProof(c.key, { role: c.role, kid: c.kid, nonce: c.nonce, cnonce: c.cnonce }), c.name).toBe(c.peerProof);
+      expect(await hmacSha256(c.key, c.peerInput), c.name).toBe(c.peerProof);
+    }
+  });
+
+  it('VEC-AUTH hubProof reproduces every welcome.proof vector', async () => {
+    for (const c of v.cases) {
+      expect(await hubProof(c.key, { role: c.role, kid: c.kid, nonce: c.nonce, cnonce: c.cnonce }), c.name).toBe(c.hubProof);
+    }
+  });
+});
+
+describe('vectors: sealed sessions (SPEC 5)', () => {
+  const v = vector('seal.json');
+  const transcript = { nonce: v.nonce, cnonce: v.cnonce, challengeText: v.challengeText, helloText: v.helloText, welcomeText: v.welcomeText };
+
+  it('VEC-SEAL a peer-side sealed link emits exactly the vector wire messages, counting from 0', async () => {
+    const [mine, far] = linkPair();
+    const got = sink(far);
+    const sealed = sealLink(mine, await deriveSealKeys(v.key, transcript, 'peer'));
+    for (const m of v.peerToHub) sealed.send(m.kind === 'text' ? m.text : fromHex(m.hex));
+    await vi.waitFor(() => expect(got.length).toBe(v.peerToHub.length));
+    v.peerToHub.forEach((m: any, i: number) => {
+      if (m.kind === 'text') expect(got[i], `seq ${m.seq}`).toBe(m.wire);
+      else expect(toHex(got[i] as Uint8Array), `seq ${m.seq}`).toBe(m.wireHex);
+    });
+  });
+
+  it('VEC-SEAL a hub-side sealed link emits exactly the vector wire messages', async () => {
+    const [mine, far] = linkPair();
+    const got = sink(far);
+    const sealed = sealLink(mine, await deriveSealKeys(v.key, transcript, 'hub'));
+    for (const m of v.hubToPeer) sealed.send(m.text);
+    await vi.waitFor(() => expect(got.length).toBe(v.hubToPeer.length));
+    v.hubToPeer.forEach((m: any, i: number) => expect(got[i]).toBe(m.wire));
+  });
+
+  it('VEC-SEAL the hub side opens the vector messages and delivers the payloads in order', async () => {
+    const [mine, far] = linkPair();
+    const sealed = sealLink(mine, await deriveSealKeys(v.key, transcript, 'hub'));
+    const got = sink(sealed);
+    for (const m of v.peerToHub) far.send(m.kind === 'text' ? m.wire : fromHex(m.wireHex));
+    await vi.waitFor(() => expect(got.length).toBe(v.peerToHub.length));
+    v.peerToHub.forEach((m: any, i: number) => {
+      if (m.kind === 'text') expect(got[i]).toBe(m.text);
+      else expect(toHex(got[i] as Uint8Array)).toBe(m.hex);
+    });
+  });
+
+  it('VEC-SEAL a message replayed, reordered or altered closes the link and is not delivered', async () => {
+    const cases: Array<(w: any[]) => Array<string | Uint8Array>> = [
+      (w) => [w[0].wire, w[0].wire], // replay of seq 0 as seq 1
+      (w) => [w[1].wire], // seq 1 sent first
+      (w) => [w[0].wire.replace('"ts":1', '"ts":2')], // altered text
+      (w) => [`${w[0].mac.slice(0, 42)}A.${w[0].text}`.replace(/^(.{42})A/, (_m: string, p: string) => (w[0].mac[42] === 'A' ? `${p}B` : `${p}A`))], // altered MAC
+    ];
+    for (const make of cases) {
+      const [mine, far] = linkPair();
+      const sealed = sealLink(mine, await deriveSealKeys(v.key, transcript, 'hub'));
+      let closed = false;
+      sealed.onclose = () => (closed = true);
+      const got = sink(sealed);
+      const msgs = make(v.peerToHub);
+      for (const m of msgs) far.send(m);
+      await vi.waitFor(() => expect(closed).toBe(true));
+      // Only messages before the bad one may arrive.
+      expect(got.length).toBeLessThan(msgs.length);
+    }
+  });
+
+  it('VEC-SEAL keys depend on every byte of hello and welcome', async () => {
+    const [mine, far] = linkPair();
+    const got = sink(far);
+    const sealed = sealLink(mine, await deriveSealKeys(v.key, { ...transcript, welcomeText: `${v.welcomeText} ` }, 'peer'));
+    sealed.send(v.peerToHub[0].text);
+    await vi.waitFor(() => expect(got.length).toBe(1));
+    expect(got[0]).not.toBe(v.peerToHub[0].wire);
+  });
+});
+
+describe('vectors: pointer frames (SPEC 11)', () => {
+  const v = vector('pointer.json');
+
+  it('VEC-PTR encodePointer produces the vector bytes', () => {
+    for (const c of v.cases) expect(toHex(encodePointer(c.frame)), c.name).toBe(c.hex);
+  });
+
+  it('VEC-PTR decodePointer reads the vector bytes back', () => {
+    for (const c of v.cases) {
+      const bytes = fromHex(c.hex);
+      expect(binaryKind(bytes)).toBe(1);
+      expect(decodePointer(bytes), c.name).toEqual(c.frame);
+    }
+  });
+
+  it('VEC-PTR encodePointer clamps x, y to 0..1 and dt to 0..65535', () => {
+    for (const c of v.clamp) {
+      const b = Buffer.from(encodePointer({ ch: 0, seq: 0, flags: 0, points: [c.point] }));
+      expect({ xu: b.readUInt16LE(10), yu: b.readUInt16LE(12), dt: b.readUInt16LE(14) }, c.name).toEqual(c.expect);
+    }
+  });
+
+  it('VEC-PTR decodePointer refuses malformed frames with E_BAD_FRAME', () => {
+    for (const c of v.invalid) {
+      let code = 'none';
+      try {
+        decodePointer(fromHex(c.hex));
+      } catch (e) {
+        code = e instanceof ReinsError ? e.code : 'other';
+      }
+      expect(code, c.name).toBe('E_BAD_FRAME');
+    }
+  });
+});
+
+describe('vectors: JSON merge patch (SPEC 10, RFC 7396)', () => {
+  const v = vector('merge-patch.json');
+
+  it('VEC-MERGE mergeApply reproduces the RFC 7396 examples', () => {
+    for (const c of v.apply) expect(mergeApply(c.target, c.patch), JSON.stringify(c)).toEqual(c.result);
+  });
+
+  it('VEC-MERGE mergeDiff yields a patch that turns from into to', () => {
+    for (const c of v.diff) {
+      const patch = mergeDiff(c.from, c.to);
+      expect(patch, JSON.stringify(c)).not.toBeUndefined();
+      expect(mergeApply(c.from, patch), JSON.stringify(c)).toEqual(c.to);
+    }
+  });
+
+  it('VEC-MERGE mergeDiff of equal values is undefined', () => {
+    for (const c of v.equal) expect(mergeDiff(c.from, c.to)).toBeUndefined();
+  });
+});
+
+describe('vectors: UI-tree deltas (SPEC 10)', () => {
+  const v = vector('ui-delta.json');
+
+  it('VEC-DELTA applyOps follows the ordering rule', () => {
+    for (const c of v.apply) expect(applyOps(c.nodes as UiNode[], c.ops as TreeOp[]), c.name).toEqual(c.expect);
+  });
+
+  it('VEC-DELTA applyOps(prev, diffNodes(prev, next)) equals next', () => {
+    for (const c of v.diff) expect(applyOps(c.prev, diffNodes(c.prev, c.next)), c.name).toEqual(c.next);
+  });
+
+  it('VEC-DELTA diffNodes uses only set and del ops and nothing when the trees are equal', () => {
+    for (const c of v.diff) for (const op of diffNodes(c.prev, c.next)) expect(['set', 'del']).toContain(op.op);
+    for (const c of v.diff) expect(diffNodes(c.next, c.next)).toEqual([]);
+  });
+
+  it('VEC-DELTA renderTree prints the section 10 example exactly', () => {
+    expect(renderTree(v.render.nodes)).toBe(v.render.text);
+  });
+
+  it('VEC-DELTA renderOps marks new nodes +, replaced nodes ~ and removed handles -', () => {
+    const prev: UiNode[] = [
+      { h: 'e1', role: 'button', name: 'A' },
+      { h: 'e2', role: 'button', name: 'B' },
+    ];
+    const ops: TreeOp[] = [
+      { op: 'del', h: 'e2' },
+      { op: 'set', n: { h: 'e1', role: 'button', name: 'A2' } },
+      { op: 'set', n: { h: 'e3', role: 'link', name: 'C' } },
+    ];
+    const lines = renderOps(ops, prev).split('\n');
+    expect(lines.find((l) => l.startsWith('-'))).toMatch(/^- ?e2$/);
+    expect(lines.find((l) => l.includes('e1'))).toMatch(/^~ /);
+    expect(lines.find((l) => l.includes('e3'))).toMatch(/^\+ /);
+  });
+});
+
+describe('vectors: methods and scopes (SPEC 8, 9)', () => {
+  const v = vector('methods.json');
+
+  it('VEC-SCOPE scopes are in canonical order', () => {
+    expect([...SCOPES]).toEqual(v.scopes);
+  });
+
+  it('VEC-SCOPE every method maps to the scope in the section 9 table', () => {
+    for (const c of v.methods) {
+      expect(methodScope(c.m) ?? null, c.m).toBe(c.scope);
+      if (c.scope !== null) expect(METHOD_SCOPE[c.m], c.m).toBe(c.scope);
+    }
+    expect(methodScope('nope')).toBeUndefined();
+    expect(methodScope('constructor')).toBeUndefined();
+  });
+
+  it('VEC-SCOPE the hub answers hub.info, surfaces.list, attach, detach and the stream methods itself', () => {
+    expect([...HUB_METHODS].sort()).toEqual(v.methods.filter((c: any) => c.hub).map((c: any) => c.m).sort());
+  });
+
+  it('VEC-SCOPE read-only methods are the observe-scope methods', () => {
+    expect([...READ_ONLY_METHODS].sort()).toEqual([...v.readOnly.methods].sort());
+  });
+
+  it('VEC-SCOPE capScopes intersects in canonical order', () => {
+    for (const c of v.capScopes) expect(capScopes(c.requested, ...c.caps)).toEqual(c.expect);
+  });
+});
+
+describe('vectors: policy profiles (SPEC 12)', () => {
+  const v = vector('policy.json');
+
+  it('VEC-POLICY each profile matches the section 12 table', () => {
+    for (const [name, want] of Object.entries<any>(v.profiles)) {
+      const p: Policy = resolvePolicy(name as Policy['profile']);
+      expect(p.profile).toBe(name);
+      expect(p.attach, `${name} attach`).toBe(want.attach);
+      expect(p.risk, `${name} risk`).toEqual(want.risk);
+      expect(p.scopes, `${name} scopes`).toEqual(want.scopes);
+      expect(p.exposure, `${name} exposure`).toBe(want.exposure);
+      expect(p.coordinates, `${name} coordinates`).toBe(want.coordinates);
+      const sameOrigin = navAllowed(p, '/menu', 'http://localhost:5173/');
+      expect(sameOrigin, `${name} navigation`).toBe(want.navigation === 'same origin');
+      expect(navAllowed(p, 'http://evil.test/', 'http://localhost:5173/'), `${name} cross origin`).toBe(false);
+      expect({ pause: p.human.pause, stop: p.human.stop }, `${name} controls`).toEqual(want.controls);
+    }
+  });
+
+  it('VEC-POLICY decideAction uses the risk tier of each profile', () => {
+    for (const [name, want] of Object.entries<any>(v.profiles)) {
+      for (const risk of ['safe', 'sensitive', 'dangerous'] as const) {
+        expect(decideAction(resolvePolicy(name as Policy['profile']), { name: 'some.action', risk }), `${name} ${risk}`).toBe(want.risk[risk]);
+      }
+    }
+  });
+
+  it('VEC-POLICY overrides: exact name, then longest prefix, then risk', () => {
+    for (const c of v.overrides) expect(decideAction(resolvePolicy({ profile: c.profile, actions: c.actions }), c.action), c.name).toBe(c.expect);
+  });
+
+  it('VEC-POLICY stricter orders allow < confirm < deny', () => {
+    for (const [a, b, want] of v.stricter) expect(stricter(a, b)).toBe(want);
+  });
+});
+
+describe('vectors: error codes and limits', () => {
+  it('VEC-ERR every error code the spec names exists', () => {
+    const v = vector('errors.json');
+    for (const c of v.codes) expect(ERROR_CODES as readonly string[], c.code).toContain(c.code);
+    expect(decodeFrame('{"t":"bye","code":"OK"}')).toEqual({ t: 'bye', code: 'OK' });
+  });
+
+  it('VEC-LIMITS the default limits and fixed sizes match the spec', () => {
+    const v = vector('limits.json');
+    expect(DEFAULT_LIMITS.maxText).toBe(v.defaultLimits.maxText);
+    expect(DEFAULT_LIMITS.maxBinary).toBe(v.defaultLimits.maxBinary);
+    expect(DEFAULT_PORT).toBe(v.defaultPort);
+    expect(WS_SUBPROTOCOL).toBe(v.subprotocol);
+    expect([...SUPPORTED_VERSIONS]).toEqual(v.versions);
+    expect(MAX_MANIFEST_BYTES).toBe(v.manifest.maxBytes);
+    expect(MAX_ACTIONS).toBe(v.manifest.maxActions);
+    expect(MAX_VIEWS).toBe(v.manifest.maxViews);
+    expect(MAX_RESULT_BYTES).toBe(v.maxResultBytes);
+    expect(MAX_NAME_CHARS).toBe(v.maxNameChars);
+    expect(MAX_VALUE_CHARS).toBe(v.maxValueChars);
+    expect(SEAL_MAC_TEXT_LENGTH).toBe(v.sealMacTextChars);
+    expect(SEAL_MAC_BYTES).toBe(v.sealMacBytes);
+    expect(SEAL_KIND).toEqual(v.sealKind);
+  });
+
+  it('VEC-LIMITS playbackRate follows the catch-up curve', () => {
+    const v = vector('limits.json');
+    for (const c of v.playback) expect(playbackRate(c.queuedMs)).toBeCloseTo(c.rate, 9);
+    // In proportion to the lag: monotonic between the ends.
+    expect(playbackRate(200)).toBeLessThan(playbackRate(400));
+  });
+
+  it('VEC-LIMITS credit is returned in batches of at least a quarter of the window', () => {
+    const g = new CreditGranter(512);
+    expect(g.consumed(100)).toBe(0);
+    expect(g.consumed(27)).toBe(0);
+    expect(g.consumed(1)).toBe(128);
+    expect(g.consumed(127)).toBe(0);
+  });
+});
+
+describe('vectors: manifest digest and prompt card (SPEC 7)', () => {
+  const v = vector('manifest.json');
+
+  it('VEC-CARD canonicalJson sorts keys and drops whitespace', () => {
+    expect(canonicalJson(v.manifest)).toBe(v.canonical);
+  });
+
+  it('VEC-CARD manifestDigest is the base64url SHA-256 of the canonical JSON', async () => {
+    expect(await manifestDigest(validateManifest(v.manifest))).toBe(v.digest);
+  });
+
+  it('VEC-CARD renderCard reproduces the section 7 prompt card', () => {
+    const m: Manifest = validateManifest(v.manifest);
+    const text = renderCard(m, { surface: v.card.surface as SurfaceInfo, scopes: v.card.scopes, policy: resolvePolicy(v.card.profile) });
+    expect(text).toBe(v.card.text);
+    // Without an explicit policy, the card shows the manifest profile's decisions.
+    expect(renderCard(m, { surface: v.card.surface as SurfaceInfo, scopes: v.card.scopes })).toBe(v.card.text);
+  });
+
+  it('VEC-CARD validateManifest enforces 64 KiB, 256 actions and 64 views', () => {
+    const base = v.manifest;
+    const codeOf = (m: unknown) => {
+      try {
+        validateManifest(m);
+        return 'ok';
+      } catch (e) {
+        return e instanceof ReinsError ? e.code : 'other';
+      }
+    };
+    const action = (i: number) => ({ name: `a.n${i}`, description: 'x', risk: 'safe' });
+    expect(codeOf({ ...base, actions: Array.from({ length: 256 }, (_, i) => action(i)) })).toBe('ok');
+    expect(['E_BAD_ARGS', 'E_TOO_LARGE']).toContain(codeOf({ ...base, actions: Array.from({ length: 257 }, (_, i) => action(i)) }));
+    const view = (i: number) => ({ name: `v${i}`, description: 'x' });
+    expect(codeOf({ ...base, views: Array.from({ length: 64 }, (_, i) => view(i)) })).toBe('ok');
+    expect(['E_BAD_ARGS', 'E_TOO_LARGE']).toContain(codeOf({ ...base, views: Array.from({ length: 65 }, (_, i) => view(i)) }));
+    expect(['E_BAD_ARGS', 'E_TOO_LARGE']).toContain(codeOf({ ...base, app: { ...base.app, description: 'x'.repeat(65 * 1024) } }));
+    expect(codeOf({ ...base, actions: [{ name: 'Bad Name', description: 'x', risk: 'safe' }] })).toBe('E_BAD_ARGS');
+  });
+});
+
+describe('vectors: audit chain (SPEC 13)', () => {
+  const v = vector('audit.json');
+
+  it('VEC-AUDIT verifyAuditChain accepts the unkeyed and the keyed vector chains', async () => {
+    expect(await verifyAuditChain(v.unkeyed)).toEqual({ ok: true });
+    expect((await verifyAuditChain(v.keyed, { key: v.key })).ok).toBe(true);
+  });
+
+  it('VEC-AUDIT an edited record, a wrong key or a truncated log fails verification', async () => {
+    const edited = v.unkeyed.map((r: any) => ({ ...r }));
+    edited[1].outcome = 'denied';
+    const r = await verifyAuditChain(edited);
+    expect(r.ok).toBe(false);
+    expect(r.badSeq).toBe(2);
+    expect((await verifyAuditChain(v.keyed, { key: `${v.key}x` })).ok).toBe(false);
+    const last = v.unkeyed[v.unkeyed.length - 1];
+    expect((await verifyAuditChain(v.unkeyed.slice(0, 2), { head: { seq: last.seq, hash: last.hash } })).ok).toBe(false);
+  });
+});

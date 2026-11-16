@@ -1,0 +1,940 @@
+[
+  {
+    "id": "TR-1",
+    "section": "3",
+    "text": "The hub binds loopback addresses only and refuses any other bind address.",
+    "quotes": [
+      "The hub MUST:",
+      "bind loopback addresses only and refuse any other bind address;"
+    ],
+    "tests": [
+      "TR-1 the hub refuses to bind a non-loopback address",
+      "TR-1 the hub binds 127.0.0.1 by default and listens on the port it reports"
+    ]
+  },
+  {
+    "id": "TR-2",
+    "section": "3",
+    "text": "The hub rejects a socket whose remote address is not loopback.",
+    "quotes": [
+      "reject a socket whose remote address is not loopback;"
+    ],
+    "tests": [
+      "TR-2 the hub serves loopback clients (the non-loopback refusal itself needs a second interface; see README)"
+    ]
+  },
+  {
+    "id": "TR-3",
+    "section": "3",
+    "text": "The hub rejects a Host header other than 127.0.0.1, localhost or [::1] with its port.",
+    "quotes": [
+      "reject a request whose `Host` header is not"
+    ],
+    "tests": [
+      "S14.1 an upgrade with a Host header other than loopback with the hub port is refused (DNS rebinding)"
+    ]
+  },
+  {
+    "id": "TR-4",
+    "section": "3",
+    "text": "The hub requires the reins.v1 subprotocol.",
+    "quotes": [
+      "require the `reins.v1` subprotocol;"
+    ],
+    "tests": [
+      "TR-4 the hub requires the reins.v1 subprotocol"
+    ]
+  },
+  {
+    "id": "TR-5",
+    "section": "3",
+    "text": "The hub disables per-message compression.",
+    "quotes": [
+      "disable per-message compression;"
+    ],
+    "tests": [
+      "TR-5 the hub disables per-message compression"
+    ]
+  },
+  {
+    "id": "TR-6",
+    "section": "3",
+    "text": "The hub answers plain HTTP with a bare status and no body.",
+    "quotes": [
+      "answer plain HTTP requests with a bare status and no body."
+    ],
+    "tests": [
+      "TR-6 a plain HTTP request gets a bare status and no body"
+    ]
+  },
+  {
+    "id": "FR-1",
+    "section": "4",
+    "text": "A receiver closes with E_TOO_LARGE on an oversize frame and with E_BAD_FRAME on invalid JSON, an unknown t or a missing field.",
+    "quotes": [
+      "A receiver MUST close with `E_TOO_LARGE`"
+    ],
+    "tests": [
+      "FR-1 an unknown frame type closes the connection with E_BAD_FRAME",
+      "FR-2 a frame that is not valid JSON closes the connection with E_BAD_FRAME",
+      "FR-3 a frame that lacks a required field closes the connection with E_BAD_FRAME",
+      "FR-4 the hub announces its limits in welcome and closes an oversize text frame with E_TOO_LARGE",
+      "FR-5 an oversize binary frame closes the connection with E_TOO_LARGE",
+      "FR-6 a sealed text frame far over the limit closes the connection (bye E_TOO_LARGE or WebSocket close 1009)",
+      "HS-8 a peer that sends anything but hello first is closed"
+    ]
+  },
+  {
+    "id": "FR-2",
+    "section": "4",
+    "text": "The hub announces its limits in welcome; defaults are 256 KiB text and 16 KiB binary.",
+    "tests": [
+      "FR-4 the hub announces its limits in welcome and closes an oversize text frame with E_TOO_LARGE",
+      "VEC-LIMITS the default limits and fixed sizes match the spec"
+    ]
+  },
+  {
+    "id": "HS-1",
+    "section": "5",
+    "text": "The hub sends challenge {v, nonce, hub} first; nonces are 32 fresh random bytes, base64url.",
+    "tests": [
+      "HS-1 the hub speaks first with challenge {v, nonce, hub}; the nonce is 32 fresh bytes"
+    ]
+  },
+  {
+    "id": "HS-2",
+    "section": "5",
+    "text": "Proofs are HMAC-SHA256 over role, kid, nonce and cnonce with the contexts reins.v1.auth and reins.v1.hub.",
+    "tests": [
+      "HS-2 a correct agent proof is answered with welcome {v, session, role, limits, proof} and the hub proof verifies",
+      "VEC-AUTH peerProof reproduces every hello.auth.proof vector",
+      "VEC-AUTH hubProof reproduces every welcome.proof vector"
+    ]
+  },
+  {
+    "id": "HS-3",
+    "section": "5",
+    "text": "A failed hello is answered with bye E_AUTH and closed.",
+    "tests": [
+      "HS-3 a wrong proof is answered with bye E_AUTH and the connection is closed",
+      "HS-3 an unknown kid is answered with bye E_AUTH"
+    ]
+  },
+  {
+    "id": "HS-4",
+    "section": "5",
+    "text": "Agents must authenticate.",
+    "quotes": [
+      "**Agents** MUST authenticate."
+    ],
+    "tests": [
+      "HS-4 agents must authenticate: an agent hello without auth is refused with E_AUTH",
+      "S14.2 agents prove a 256-bit secret by HMAC and the hub proves it back; a wrong secret is refused"
+    ]
+  },
+  {
+    "id": "HS-5",
+    "section": "5",
+    "text": "A failed proof is answered after 200 ms, doubling per failure in the last minute, up to 3 s; a correct proof is never refused because others failed.",
+    "tests": [
+      "HS-5 a failed proof is answered after a delay of at least 200 ms that doubles with each failure",
+      "HS-6 a correct proof is not refused because other proofs failed"
+    ]
+  },
+  {
+    "id": "HS-6",
+    "section": "5",
+    "text": "At most 16 handshakes are pending; further connections get E_BUSY.",
+    "tests": [
+      "HS-7 more than 16 pending handshakes: further connections are closed with E_BUSY"
+    ]
+  },
+  {
+    "id": "HS-7",
+    "section": "5",
+    "text": "A peer that sends anything but hello first, or takes longer than 5 s, is closed.",
+    "tests": [
+      "HS-8 a peer that sends anything but hello first is closed",
+      "HS-9 a peer that sends no hello within 5 s is closed"
+    ]
+  },
+  {
+    "id": "HS-8",
+    "section": "5",
+    "text": "Keys shorter than 32 characters are rejected.",
+    "tests": [
+      "HS-10 keys shorter than 32 characters are rejected when the hub is configured"
+    ]
+  },
+  {
+    "id": "HS-9",
+    "section": "5",
+    "text": "A peer that holds a key verifies welcome.proof and closes on mismatch.",
+    "quotes": [
+      "A peer that holds a key MUST verify it and close on mismatch."
+    ],
+    "tests": [
+      "HS-11 a peer holding a key verifies welcome.proof and closes on mismatch"
+    ]
+  },
+  {
+    "id": "HS-10",
+    "section": "5",
+    "text": "Every message after welcome of a keyed session is sealed with directional keys bound to hello and welcome.",
+    "tests": [
+      "HS-12 after welcome the hub answers the sealed ping with a sealed pong, and every later hub message is sealed",
+      "VEC-SEAL a peer-side sealed link emits exactly the vector wire messages, counting from 0",
+      "VEC-SEAL a hub-side sealed link emits exactly the vector wire messages",
+      "VEC-SEAL the hub side opens the vector messages and delivers the payloads in order",
+      "VEC-SEAL keys depend on every byte of hello and welcome",
+      "S14.2 seal MACs are bound to the handshake: a message sealed for another session is rejected"
+    ]
+  },
+  {
+    "id": "HS-11",
+    "section": "5",
+    "text": "A sealed message that does not verify (altered, replayed, reordered, clear text) closes the connection and is not delivered.",
+    "tests": [
+      "HS-13 a sealed message that does not verify closes the connection and is not delivered",
+      "HS-14 a replayed sealed message closes the connection",
+      "HS-15 a clear-text frame inside a sealed session closes the connection",
+      "VEC-SEAL a message replayed, reordered or altered closes the link and is not delivered"
+    ]
+  },
+  {
+    "id": "HS-12",
+    "section": "5",
+    "text": "Key confirmation: sealed ping, sealed pong; the hub registers the peer only after it; 5 s limit.",
+    "tests": [
+      "HS-12 after welcome the hub answers the sealed ping with a sealed pong, and every later hub message is sealed",
+      "HS-16 the hub registers a keyed peer only after key confirmation",
+      "HS-17 a keyed peer that never confirms is closed after about 5 s"
+    ]
+  },
+  {
+    "id": "HS-13",
+    "section": "5",
+    "text": "An agent connecting with an Origin header is admitted only if the credential lists that origin.",
+    "quotes": [
+      "that origin MUST be listed on the credential."
+    ],
+    "tests": [
+      "HS-18 an agent connecting with an Origin header is admitted only if the credential lists that origin"
+    ]
+  },
+  {
+    "id": "HS-14",
+    "section": "5",
+    "text": "The display name is the credential name, else the declared name without control characters, cut to 64.",
+    "tests": [
+      "HS-19 the name shown to users is the credential name, else the declared name without control characters, cut to 64"
+    ]
+  },
+  {
+    "id": "HS-15",
+    "section": "5",
+    "text": "A surface origin must be in the allowlist (exact, scheme://host:*, or *).",
+    "quotes": [
+      "MUST find it in the configured allowlist."
+    ],
+    "tests": [
+      "HS-20 a surface is admitted only from an allowlisted origin, exact or scheme://host:*"
+    ]
+  },
+  {
+    "id": "HS-16",
+    "section": "5",
+    "text": "hello.surface.url has the connection origin.",
+    "quotes": [
+      "`hello.surface.url` MUST have that origin."
+    ],
+    "tests": [
+      "HS-21 hello.surface.url must have the connection origin"
+    ]
+  },
+  {
+    "id": "HS-17",
+    "section": "5",
+    "text": "requireKey makes a surface key mandatory; a hub may pin an app id to a manifest digest.",
+    "tests": [
+      "HS-22 with requireKey a surface without a key is refused with E_AUTH and one with the key is sealed",
+      "HS-23 a hub that pins an app id to a manifest digest refuses a different manifest"
+    ]
+  },
+  {
+    "id": "HS-18",
+    "section": "5",
+    "text": "A kiosk surface holds a key.",
+    "quotes": [
+      "a kiosk surface MUST hold a key."
+    ],
+    "tests": [
+      "SF-ATT-5 a kiosk driver refuses to dial a hub without a surface key"
+    ]
+  },
+  {
+    "id": "HS-19",
+    "section": "5",
+    "text": "A surface without a key treats the hub as unverified and never attaches silently.",
+    "tests": [
+      "SF-ATT-3 against an unverified hub the surface never attaches silently and says so in the consent request"
+    ]
+  },
+  {
+    "id": "HS-20",
+    "section": "5",
+    "text": "Session ids are labels; nothing is authorised by knowing one.",
+    "tests": [
+      "GR-14 session ids are labels: another agent cannot use a grant by naming its session"
+    ]
+  },
+  {
+    "id": "HS-21",
+    "section": "5",
+    "text": "Either side sends bye before closing on purpose.",
+    "tests": [
+      "HS-25 a hub refusal sends bye before closing",
+      "RQ-10 a peer that sends bye is closed; the hub tells agents the surface is gone",
+      "SH-1 on shutdown the hub sends bye {code:\"OK\"} to every peer"
+    ]
+  },
+  {
+    "id": "RQ-1",
+    "section": "6",
+    "text": "A forwarded request reaches the surface without s, with ag, and c:1 when the hub policy demands confirmation; the answer is relayed unchanged.",
+    "tests": [
+      "RQ-3 a forwarded request reaches the surface without s, with ag set to the agent session, ids counting from 1",
+      "RQ-4 the surface's answer is relayed back unchanged, errors included",
+      "RQ-5 the hub sets c:1 when its policy demands a human confirmation"
+    ]
+  },
+  {
+    "id": "RQ-2",
+    "section": "6",
+    "text": "Timeouts give E_TIMEOUT (act also waits consentTimeoutMs); a surface disconnect fails pending requests with E_GONE.",
+    "tests": [
+      "RQ-6 a request the surface never answers fails with E_TIMEOUT; act waits reqTimeoutMs plus consentTimeoutMs",
+      "RQ-7 when a surface disconnects, its pending requests fail with E_GONE"
+    ]
+  },
+  {
+    "id": "RQ-3",
+    "section": "6",
+    "text": "Events: ag targets one agent, otherwise every attached agent; the hub adds s; grant and surface events need no subscription.",
+    "tests": [
+      "RQ-8 a surface event without ag reaches every attached agent with s added; with ag only that agent",
+      "RQ-9 grant and surface events need no subscription"
+    ]
+  },
+  {
+    "id": "RQ-4",
+    "section": "6",
+    "text": "ping {ts} is answered with pong {ts}; a peer silent for 2.5 x heartbeatMs is dropped.",
+    "tests": [
+      "RQ-1 ping {ts} is answered with pong carrying the same ts",
+      "RQ-2 the hub pings after heartbeatMs of silence and drops a peer silent for 2.5 x heartbeatMs"
+    ]
+  },
+  {
+    "id": "MAN-1",
+    "section": "7",
+    "text": "A surface describes itself in hello.surface.manifest; the hub computes digest = b64url SHA-256 of canonical JSON.",
+    "tests": [
+      "SF-MAN-1 hello carries the manifest: reins, app, actions, views, state, exposure, profile",
+      "HS-24 the hub computes the manifest digest as base64url SHA-256 of the canonical JSON",
+      "VEC-CARD canonicalJson sorts keys and drops whitespace",
+      "VEC-CARD manifestDigest is the base64url SHA-256 of the canonical JSON"
+    ]
+  },
+  {
+    "id": "MAN-2",
+    "section": "7",
+    "text": "A manifest is at most 64 KiB, 256 actions, 64 views; names match NAME_PATTERN.",
+    "tests": [
+      "VEC-CARD validateManifest enforces 64 KiB, 256 actions and 64 views"
+    ]
+  },
+  {
+    "id": "MAN-3",
+    "section": "7",
+    "text": "The prompt card is the same wherever it is produced.",
+    "tests": [
+      "VEC-CARD renderCard reproduces the section 7 prompt card"
+    ]
+  },
+  {
+    "id": "GR-1",
+    "section": "8",
+    "text": "Attach scopes are intersected with the credential cap and the hub policy; empty is E_SCOPE; hub attach deny is E_DENIED.",
+    "tests": [
+      "GR-1 the hub intersects requested scopes with the credential cap and the hub policy",
+      "GR-2 hub policy attach: deny refuses with E_DENIED",
+      "VEC-SCOPE capScopes intersects in canonical order"
+    ]
+  },
+  {
+    "id": "GR-2",
+    "section": "8",
+    "text": "The surface decides attach by its policy and answers {scopes, ttlMs}; a refusal is E_CONSENT or E_DENIED.",
+    "tests": [
+      "GR-3 a surface refusal (E_CONSENT, E_DENIED) reaches the agent",
+      "SF-ATT-1 attach is decided by the surface policy: open allows, guarded asks, and the surface caps scopes by its own policy",
+      "SF-ATT-2 a refused attach is E_CONSENT; policy attach: deny is E_DENIED"
+    ]
+  },
+  {
+    "id": "GR-3",
+    "section": "8",
+    "text": "The grant expires at min(hub ttl, surface ttl) and the result is {grant, surface, manifest}.",
+    "tests": [
+      "GR-4 the attach result is {grant, surface, manifest} and the grant expires at min(hub ttl, surface ttl)"
+    ]
+  },
+  {
+    "id": "GR-4",
+    "section": "8",
+    "text": "One attach at a time per agent and surface (E_BUSY); a burst of 3 attaches then one every 2 s (E_RATE).",
+    "tests": [
+      "GR-7 one attach at a time per agent and surface: a second concurrent attach is E_BUSY",
+      "GR-8 attach is rate limited per credential and surface: a burst of 3, then E_RATE"
+    ]
+  },
+  {
+    "id": "GR-5",
+    "section": "8",
+    "text": "The surface asks even under allow if the hub is unverified or after Stop.",
+    "tests": [
+      "SF-ATT-3 against an unverified hub the surface never attaches silently and says so in the consent request",
+      "SF-ATT-4 after Stop every later attach on the page needs approval"
+    ]
+  },
+  {
+    "id": "GR-6",
+    "section": "8",
+    "text": "One grant per agent and surface; attaching again replaces it.",
+    "tests": [
+      "GR-9 attaching again replaces the grant: one grant per agent and surface"
+    ]
+  },
+  {
+    "id": "GR-7",
+    "section": "8",
+    "text": "A grant ends on detach, disconnect, expiry, idleMs or Stop; the surface gets detach, the agent a grant event.",
+    "tests": [
+      "GR-5 at expiry the grant ends: the surface gets detach, the agent a grant event, requests fail E_NOT_ATTACHED",
+      "GR-6 a grant without a request for idleMs ends",
+      "GR-10 detach ends the grant and tells the surface; later requests are E_NOT_ATTACHED",
+      "GR-11 when the agent disconnects the surface is told with detach",
+      "GR-12 Stop on the surface (evt grant revoked) ends the grant and the agent gets a grant event",
+      "SF-CTL-2 Stop revokes the grant: the surface sends evt grant {kind:\"revoked\"} and later requests are E_NOT_ATTACHED"
+    ]
+  },
+  {
+    "id": "GR-8",
+    "section": "8",
+    "text": "Without a live grant: E_NOT_ATTACHED; outside the grant scopes: E_SCOPE.",
+    "tests": [
+      "GR-13 a request without a grant is E_NOT_ATTACHED and one outside the grant scopes is E_SCOPE; neither reaches the surface",
+      "SF-SCOPE-1 the surface checks the grant and its scopes itself: E_NOT_ATTACHED, E_SCOPE, E_UNKNOWN_METHOD"
+    ]
+  },
+  {
+    "id": "M-1",
+    "section": "9",
+    "text": "Each method needs the scope in the section 9 table.",
+    "tests": [
+      "VEC-SCOPE every method maps to the scope in the section 9 table",
+      "VEC-SCOPE scopes are in canonical order",
+      "VEC-SCOPE the hub answers hub.info, surfaces.list, attach, detach and the stream methods itself"
+    ]
+  },
+  {
+    "id": "M-2",
+    "section": "9",
+    "text": "act: unknown action and schema failures are E_BAD_ARGS; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT.",
+    "tests": [
+      "SF-ACT-1 an unknown action, args failing the schema and undeclared properties are E_BAD_ARGS; the handler does not run",
+      "SF-ACT-2 decisions follow the risk tier of each profile: allow runs, confirm asks, deny is E_DENIED",
+      "SF-ACT-3 a request carrying c:1 shows a consent prompt even for an allowed action; a refusal is E_CONSENT"
+    ]
+  },
+  {
+    "id": "M-3",
+    "section": "9",
+    "text": "An act result is JSON of at most 32 KiB, else E_TOO_LARGE; a throwing handler yields a generic E_INTERNAL unless it throws a ReinsError.",
+    "quotes": [
+      "Its result MUST be JSON and at most 32 KiB"
+    ],
+    "tests": [
+      "SF-ACT-4 a result over 32 KiB is E_TOO_LARGE",
+      "SF-ACT-5 a handler that throws yields E_INTERNAL with a generic message, unless it throws a ReinsError"
+    ]
+  },
+  {
+    "id": "M-4",
+    "section": "9",
+    "text": "ui.click, ui.type, ui.select and ui.key behave as described; disabled, unknown or unexposed targets are E_NO_TARGET; ui.* never takes coordinates.",
+    "tests": [
+      "SF-UI-1 disabled, unknown and unexposed targets are E_NO_TARGET; ui.* never accepts coordinates",
+      "SF-UI-2 ui.click dispatches pointer, mouse and click events",
+      "SF-UI-3 ui.type sets the value and dispatches input and change",
+      "SF-UI-4 ui.select chooses an option by value or by label",
+      "SF-UI-5 ui.key accepts only keys from UI_KEYS"
+    ]
+  },
+  {
+    "id": "M-5",
+    "section": "9",
+    "text": "cursor.set label at most 40 characters, colour matches COLOR_PATTERN; raw coordinates and stream.open need policy.coordinates.",
+    "tests": [
+      "SF-CUR-1 cursor.set takes a label of at most 40 characters and a colour matching COLOR_PATTERN",
+      "SF-CUR-2 cursor.move to raw coordinates and stream.open fail with E_DENIED when policy.coordinates is off",
+      "ST-6 stream.open fails with E_DENIED at the hub when its policy turns raw coordinates off"
+    ]
+  },
+  {
+    "id": "M-6",
+    "section": "9",
+    "text": "show.view validates data against the view schema before rendering.",
+    "tests": [
+      "SF-SHOW-1 show.view validates data against the view schema before calling the renderer"
+    ]
+  },
+  {
+    "id": "M-7",
+    "section": "9",
+    "text": "nav.go is same-origin http(s) under a policy.nav prefix, else E_DENIED.",
+    "quotes": [
+      "It MUST be same-origin, `http:` or `https:`"
+    ],
+    "tests": [
+      "SF-NAV-1 nav.go must be same-origin http(s) under a policy.nav prefix, else E_DENIED",
+      "VEC-POLICY each profile matches the section 12 table"
+    ]
+  },
+  {
+    "id": "M-8",
+    "section": "9",
+    "text": "read returns visible text, at most max characters (default 2000, cap 8000), without private or ignored subtrees.",
+    "tests": [
+      "SF-OBS-10 read returns visible text, at most max characters (default 2000, cap 8000)",
+      "SF-OBS-11 read leaves out private, ignored and visibility:hidden text but keeps visible descendants"
+    ]
+  },
+  {
+    "id": "M-9",
+    "section": "9",
+    "text": "While paused every method outside READ_ONLY_METHODS fails with E_PAUSED.",
+    "tests": [
+      "SF-CTL-1 while paused every method outside the read-only set fails with E_PAUSED",
+      "VEC-SCOPE read-only methods are the observe-scope methods"
+    ]
+  },
+  {
+    "id": "M-10",
+    "section": "9",
+    "text": "Input-synthesising commands on a private target fail with E_DENIED unless policy.privateInput.",
+    "tests": [
+      "S14.9 private fields are never read and, by default, never written"
+    ]
+  },
+  {
+    "id": "OBS-1",
+    "section": "10",
+    "text": "observe returns a full snapshot, or {base, ops} when since is the agent's last revision; handles are e + base36 and stable.",
+    "tests": [
+      "SF-OBS-1 observe without since returns a full snapshot {rev, nodes, url, title, vp} with e+base36 handles",
+      "SF-OBS-2 observe {since} at the last revision returns {base, ops} that bring the previous tree to the new one; other since values get a snapshot",
+      "SF-OBS-3 handles stay the same for the lifetime of an element"
+    ]
+  },
+  {
+    "id": "OBS-2",
+    "section": "10",
+    "text": "Exposure under auto, annotated and none; hidden and ignored subtrees are never exposed.",
+    "tests": [
+      "SF-OBS-4 auto exposure: interactive elements, headings, images with alt, live regions, named landmarks and forms",
+      "SF-OBS-5 annotated exposure exposes only data-reins-id and data-reins=\"expose\" elements; none exposes nothing",
+      "SF-OBS-6 hidden, inert, aria-hidden, display:none, visibility:hidden and data-reins=\"ignore\" subtrees are never exposed"
+    ]
+  },
+  {
+    "id": "OBS-3",
+    "section": "10",
+    "text": "Private fields: state private, no val, only disabled/focused besides; privacy is sticky.",
+    "tests": [
+      "SF-OBS-7 private fields appear with state private, no val, and only disabled/focused besides",
+      "SF-OBS-8 privacy is sticky: a password field switched to type=text stays private"
+    ]
+  },
+  {
+    "id": "OBS-4",
+    "section": "10",
+    "text": "Names follow the simplified accessible-name order; names cut to 120, values to 200.",
+    "tests": [
+      "SF-OBS-9 names follow data-reins-label, aria-label, label, placeholder, alt, title, text; names cut to 120 and values to 200"
+    ]
+  },
+  {
+    "id": "OBS-5",
+    "section": "10",
+    "text": "Deltas apply in order with the set/del placement rule; diffNodes and applyOps implement it.",
+    "quotes": [
+      "every implementation MUST use them, or match them exactly."
+    ],
+    "tests": [
+      "VEC-DELTA applyOps follows the ordering rule",
+      "VEC-DELTA applyOps(prev, diffNodes(prev, next)) equals next",
+      "VEC-DELTA diffNodes uses only set and del ops and nothing when the trees are equal"
+    ]
+  },
+  {
+    "id": "OBS-6",
+    "section": "10",
+    "text": "Compact text rendering, one node per line, children indented; + ~ - for deltas.",
+    "tests": [
+      "VEC-DELTA renderTree prints the section 10 example exactly",
+      "VEC-DELTA renderOps marks new nodes +, replaced nodes ~ and removed handles -"
+    ]
+  },
+  {
+    "id": "OBS-7",
+    "section": "10",
+    "text": "Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch.",
+    "tests": [
+      "SF-OBS-12 a subscribed agent gets evt ui {rev} when the tree changes",
+      "SF-OBS-13 state.get returns values and a subscribed agent gets evt state with an RFC 7396 patch",
+      "VEC-MERGE mergeApply reproduces the RFC 7396 examples",
+      "VEC-MERGE mergeDiff yields a patch that turns from into to",
+      "VEC-MERGE mergeDiff of equal values is undefined"
+    ]
+  },
+  {
+    "id": "PTR-1",
+    "section": "11",
+    "text": "Binary pointer frame layout (in protocol.ts).",
+    "tests": [
+      "VEC-PTR encodePointer produces the vector bytes",
+      "VEC-PTR decodePointer reads the vector bytes back",
+      "VEC-PTR encodePointer clamps x, y to 0..1 and dt to 0..65535",
+      "VEC-PTR decodePointer refuses malformed frames with E_BAD_FRAME"
+    ]
+  },
+  {
+    "id": "PTR-2",
+    "section": "11",
+    "text": "stream.open answers with initial credit; a sender never has more points outstanding than its credit; flow returns credit.",
+    "quotes": [
+      "A sender MUST NOT have more unacknowledged points outstanding than its credit."
+    ],
+    "tests": [
+      "ST-1 stream.open needs the cursor scope and answers {ch, credit} with the credit the surface offered",
+      "ST-2 pointer frames within credit reach the surface byte for byte; flow is relayed to the agent",
+      "ST-7 a sender (the agent SDK) never has more points outstanding than its credit",
+      "VEC-LIMITS credit is returned in batches of at least a quarter of the window"
+    ]
+  },
+  {
+    "id": "PTR-3",
+    "section": "11",
+    "text": "The hub closes a stream that overruns its credit or policy.pointerRate (E_RATE); empty frames without END are dropped.",
+    "tests": [
+      "ST-3 a frame that overruns the credit is not forwarded and the hub closes the stream",
+      "ST-4 the hub caps points per second at policy.pointerRate and closes the stream with E_RATE",
+      "ST-5 a frame with no points is dropped unless it carries PTR_FLAG_END"
+    ]
+  },
+  {
+    "id": "PTR-4",
+    "section": "11",
+    "text": "Playback speeds up with lag up to 4x.",
+    "tests": [
+      "VEC-LIMITS playbackRate follows the catch-up curve"
+    ]
+  },
+  {
+    "id": "POL-1",
+    "section": "12",
+    "text": "The three profiles match the section 12 table.",
+    "tests": [
+      "VEC-POLICY each profile matches the section 12 table",
+      "VEC-POLICY decideAction uses the risk tier of each profile"
+    ]
+  },
+  {
+    "id": "POL-2",
+    "section": "12",
+    "text": "decideAction: exact override, then longest prefix, then risk tier; the stricter decision wins.",
+    "tests": [
+      "VEC-POLICY overrides: exact name, then longest prefix, then risk",
+      "VEC-POLICY stricter orders allow < confirm < deny",
+      "S14.6 the surface applies its own policy even when the hub forwards without c:1"
+    ]
+  },
+  {
+    "id": "POL-3",
+    "section": "12",
+    "text": "Consent prompts: one per agent, four in total (E_BUSY); unanswered is a refusal; oversize arguments are E_TOO_LARGE; remember: session.",
+    "tests": [
+      "SF-CON-1 one pending prompt per agent: a second prompt for the same agent is E_BUSY",
+      "SF-CON-2 at most four prompts in total: a fifth agent is E_BUSY",
+      "SF-CON-3 an unanswered prompt is a refusal after consent.timeoutMs",
+      "SF-CON-4 arguments that cannot be shown in full (more than 40 entries) are not put to the person: E_TOO_LARGE",
+      "SF-ACT-6 with remember: session an approved action is not asked again under the same grant, unless c:1"
+    ]
+  },
+  {
+    "id": "POL-4",
+    "section": "12",
+    "text": "Human control: indicator, Pause, Stop revokes the grant with evt grant revoked.",
+    "tests": [
+      "SF-CTL-1 while paused every method outside the read-only set fails with E_PAUSED",
+      "SF-CTL-2 Stop revokes the grant: the surface sends evt grant {kind:\"revoked\"} and later requests are E_NOT_ATTACHED",
+      "S14.11 while an agent is attached an indicator names it, and Stop works without the hub"
+    ]
+  },
+  {
+    "id": "HUB-1",
+    "section": "13",
+    "text": "One token bucket per credential, surface and scope, shared by its sessions; over the limit E_RATE.",
+    "tests": [
+      "RL-1 requests over policy.rates for a scope fail with E_RATE and do not reach the surface",
+      "RL-2 the rate bucket is shared by all of a credential's sessions"
+    ]
+  },
+  {
+    "id": "HUB-2",
+    "section": "13",
+    "text": "Capacity: 64 surfaces, 32 agents, 4 sessions per credential, 8 streams per agent; beyond that E_BUSY.",
+    "tests": [
+      "CAP-1 a credential holds at most 4 sessions by default; the fifth is refused with E_BUSY",
+      "CAP-2 the hub holds at most 64 surfaces by default; the next is refused with E_BUSY",
+      "CAP-3 an agent may hold 8 open streams; the next is E_BUSY"
+    ]
+  },
+  {
+    "id": "HUB-3",
+    "section": "13",
+    "text": "Without a live observe grant the SurfaceInfo is reduced; changed events go only to grant holders.",
+    "tests": [
+      "GR-15 without a live observe grant an agent sees the origin as url and the app name as title",
+      "GR-16 evt surface changed goes only to agents holding a grant on that surface"
+    ]
+  },
+  {
+    "id": "HUB-4",
+    "section": "13",
+    "text": "Audit: records for connections, attach, detach, grant end, refusals and audited requests; accepted before forwarding; args as a digest.",
+    "tests": [
+      "AU-1 an audited request is recorded as accepted before it is forwarded, and its outcome refers to that record",
+      "AU-2 arguments are logged as the SHA-256 of their canonical JSON, never in clear",
+      "AU-3 the audit records connections, attach, detach, grant end and refused requests"
+    ]
+  },
+  {
+    "id": "HUB-5",
+    "section": "13",
+    "text": "Audit chain: hash over prev and canonical record, HMAC when keyed; verification fails on edits and truncation.",
+    "tests": [
+      "AU-4 the chain verifies independently: hash = HMAC-SHA256(auditKey, prev + \"\\n\" + canonical record without hash)",
+      "VEC-AUDIT verifyAuditChain accepts the unkeyed and the keyed vector chains",
+      "VEC-AUDIT an edited record, a wrong key or a truncated log fails verification"
+    ]
+  },
+  {
+    "id": "HUB-6",
+    "section": "13",
+    "text": "Audit refusals are bounded to 20 per second per connection, the excess summarised.",
+    "tests": [
+      "AU-5 refusal records are bounded to 20 per second per connection; the excess becomes one suppressed record"
+    ]
+  },
+  {
+    "id": "HUB-7",
+    "section": "13",
+    "text": "On shutdown the hub sends bye OK to every peer.",
+    "tests": [
+      "SH-1 on shutdown the hub sends bye {code:\"OK\"} to every peer"
+    ]
+  },
+  {
+    "id": "MCP-1",
+    "section": "15",
+    "text": "The MCP server negotiates a protocol version in initialize.",
+    "tests": [
+      "MCP-1 initialize answers with the protocol version the client asked for when it supports it",
+      "MCP-2 initialize with an unknown protocol version answers with a version the server speaks"
+    ]
+  },
+  {
+    "id": "MCP-2",
+    "section": "15",
+    "text": "Eight tools with valid input schemas and annotations.",
+    "tests": [
+      "MCP-3 tools/list returns exactly the eight tools with object input schemas and annotations"
+    ]
+  },
+  {
+    "id": "MCP-3",
+    "section": "15",
+    "text": "The scopes the server was started with are a ceiling.",
+    "tests": [
+      "MCP-4 the scopes the server was started with are a ceiling for reins_attach"
+    ]
+  },
+  {
+    "id": "VER-1",
+    "section": "16",
+    "text": "No common version is E_VERSION.",
+    "tests": [
+      "VER-1 a hello with no version in common is refused with E_VERSION"
+    ]
+  },
+  {
+    "id": "VER-2",
+    "section": "16",
+    "text": "Receivers ignore unknown fields and unknown event topics.",
+    "tests": [
+      "VER-2 unknown fields on frames are ignored",
+      "VER-5 an event with an unknown topic is ignored, not fatal"
+    ]
+  },
+  {
+    "id": "VER-3",
+    "section": "16",
+    "text": "Unknown methods are refused with E_UNKNOWN_METHOD.",
+    "tests": [
+      "VER-3 an unknown method is refused with E_UNKNOWN_METHOD on an attached surface",
+      "VER-4 an unknown method without a surface id is refused with E_UNKNOWN_METHOD",
+      "SF-SCOPE-1 the surface checks the grant and its scopes itself: E_NOT_ATTACHED, E_SCOPE, E_UNKNOWN_METHOD"
+    ]
+  },
+  {
+    "id": "ERR-1",
+    "section": "4-16",
+    "text": "Every error code the spec names exists.",
+    "tests": [
+      "VEC-ERR every error code the spec names exists"
+    ]
+  },
+  {
+    "id": "S14-1",
+    "section": "14",
+    "text": "The hub listens on loopback only and validates Host, Origin and the remote address on every upgrade.",
+    "tests": [
+      "S14.1 an upgrade with a Host header other than loopback with the hub port is refused (DNS rebinding)",
+      "S14.1 an upgrade whose Origin no configured role accepts is refused",
+      "S14.1 every upgrade is checked: wrong Host and wrong Origin are refused before any frame"
+    ]
+  },
+  {
+    "id": "S14-2",
+    "section": "14",
+    "text": "Agents authenticate with a 256-bit secret by HMAC challenge-response; the hub proves the secret; every message is sealed with a MAC bound to the handshake.",
+    "tests": [
+      "S14.2 agents prove a 256-bit secret by HMAC and the hub proves it back; a wrong secret is refused",
+      "S14.2 seal MACs are bound to the handshake: a message sealed for another session is rejected"
+    ]
+  },
+  {
+    "id": "S14-3",
+    "section": "14",
+    "text": "Secrets are never in URLs or logs and are stored in owner-only files.",
+    "tests": [
+      "S14.3 secrets never appear in frames, refusals, audit records or console output",
+      "S14.3 the audit file the hub creates is readable by its owner only (POSIX mode)"
+    ]
+  },
+  {
+    "id": "S14-4",
+    "section": "14",
+    "text": "Surfaces are admitted by origin allowlist, and by key where required.",
+    "tests": [
+      "S14.4 surfaces are admitted by origin allowlist, and by key where required"
+    ]
+  },
+  {
+    "id": "S14-5",
+    "section": "14",
+    "text": "Every forwarded request is checked against a live grant, its scope and its rate.",
+    "tests": [
+      "S14.5 every forwarded request is checked against a live grant, its scope and its rate"
+    ]
+  },
+  {
+    "id": "S14-6",
+    "section": "14",
+    "text": "The surface re-checks every request against the app policy.",
+    "tests": [
+      "S14.6 the surface applies its own policy even when the hub forwards without c:1"
+    ]
+  },
+  {
+    "id": "S14-7",
+    "section": "14",
+    "text": "Arguments are validated against a schema before any handler runs; undeclared properties are rejected.",
+    "tests": [
+      "S14.7 arguments are validated against the schema before the handler runs; undeclared properties are rejected"
+    ]
+  },
+  {
+    "id": "S14-8",
+    "section": "14",
+    "text": "No frame, argument or result can cause code, markup or style to be evaluated.",
+    "tests": [
+      "S14.8 agent text, toasts and colours never become markup, code or style"
+    ]
+  },
+  {
+    "id": "S14-9",
+    "section": "14",
+    "text": "Private fields are never read and, by default, never written.",
+    "tests": [
+      "S14.9 private fields are never read and, by default, never written"
+    ]
+  },
+  {
+    "id": "S14-10",
+    "section": "14",
+    "text": "Consent and the indicator are isolated from page scripts and styles and accept trusted input only.",
+    "tests": [
+      "S14.10 the consent card sits in a closed shadow root and ignores untrusted clicks"
+    ]
+  },
+  {
+    "id": "S14-11",
+    "section": "14",
+    "text": "A human can always see that an agent is attached; Pause and Stop work without the hub.",
+    "tests": [
+      "S14.11 while an agent is attached an indicator names it, and Stop works without the hub",
+      "S14.11 Pause holds page-changing commands without the hub"
+    ]
+  },
+  {
+    "id": "S14-12",
+    "section": "14",
+    "text": "Errors carry no internals; observations are size-bounded.",
+    "tests": [
+      "S14.12 hub errors are short and carry no stack traces, file paths or secrets",
+      "S14.12 handler failures carry no internals and observations are size-bounded"
+    ]
+  },
+  {
+    "id": "S14-13",
+    "section": "14",
+    "text": "The audit log is append-only and hash-chained, keyed where needed, and the hub stops acting when it cannot record.",
+    "tests": [
+      "S14.13 when the audit log cannot be written, the hub refuses attach and audited requests with E_INTERNAL",
+      "S14.13 the audit chain is keyed when the hub has an audit key: the plain SHA-256 chain does not verify it"
+    ]
+  },
+  {
+    "id": "S14-14",
+    "section": "14",
+    "text": "Everything a surface reports is untrusted input presented to a model as data.",
+    "tests": [
+      "S14.14 text a page supplied reaches the model marked as page data",
+      "S14.14 page-supplied names cannot break the compact tree format a model reads"
+    ]
+  }
+]

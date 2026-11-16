@@ -1,0 +1,137 @@
+{
+  "reins": "0.1",
+  "generator": "conformance/tools/make-vectors.mjs",
+  "title": "Manifest digest and prompt card",
+  "spec": "SPEC.md section 7",
+  "note": "digest = b64url(SHA-256(canonical JSON)), canonical = keys sorted, no whitespace. The spec does not say how keys are compared (all keys here are ASCII, so any order agrees) or how numbers are written (all numbers here are small integers). The card text is the example printed in section 7. The spec does not show the manifest behind the example; descriptions are taken to end with the period the card shows (the reference renderCard adds none). The spec calls the card \"the same wherever it is produced\", which is read here as normative for this input.",
+  "manifest": {
+    "reins": "0.1",
+    "app": {
+      "id": "brew-kiosk",
+      "name": "Brew Kiosk",
+      "version": "1.0.0",
+      "description": "Self-service coffee ordering."
+    },
+    "actions": [
+      {
+        "name": "cart.add",
+        "description": "Add an item.",
+        "risk": "safe",
+        "returns": "cart totals",
+        "params": {
+          "type": "object",
+          "properties": {
+            "sku": {
+              "type": "string",
+              "enum": [
+                "latte",
+                "mocha",
+                "tea"
+              ]
+            },
+            "qty": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9
+            }
+          },
+          "required": [
+            "sku"
+          ]
+        }
+      },
+      {
+        "name": "order.submit",
+        "description": "Place the order.",
+        "risk": "sensitive"
+      },
+      {
+        "name": "admin.refund",
+        "description": "Refund an order.",
+        "risk": "dangerous",
+        "params": {
+          "type": "object",
+          "properties": {
+            "order": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "order"
+          ]
+        }
+      }
+    ],
+    "views": [
+      {
+        "name": "chart",
+        "description": "Bar chart panel.",
+        "params": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "series": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "label",
+                  "value"
+                ]
+              }
+            }
+          },
+          "required": [
+            "title",
+            "series"
+          ]
+        }
+      }
+    ],
+    "state": [
+      {
+        "name": "cart",
+        "description": "items and totals"
+      }
+    ],
+    "exposure": "auto",
+    "profile": "guarded"
+  },
+  "canonical": "{\"actions\":[{\"description\":\"Add an item.\",\"name\":\"cart.add\",\"params\":{\"properties\":{\"qty\":{\"maximum\":9,\"minimum\":1,\"type\":\"integer\"},\"sku\":{\"enum\":[\"latte\",\"mocha\",\"tea\"],\"type\":\"string\"}},\"required\":[\"sku\"],\"type\":\"object\"},\"returns\":\"cart totals\",\"risk\":\"safe\"},{\"description\":\"Place the order.\",\"name\":\"order.submit\",\"risk\":\"sensitive\"},{\"description\":\"Refund an order.\",\"name\":\"admin.refund\",\"params\":{\"properties\":{\"order\":{\"type\":\"string\"}},\"required\":[\"order\"],\"type\":\"object\"},\"risk\":\"dangerous\"}],\"app\":{\"description\":\"Self-service coffee ordering.\",\"id\":\"brew-kiosk\",\"name\":\"Brew Kiosk\",\"version\":\"1.0.0\"},\"exposure\":\"auto\",\"profile\":\"guarded\",\"reins\":\"0.1\",\"state\":[{\"description\":\"items and totals\",\"name\":\"cart\"}],\"views\":[{\"description\":\"Bar chart panel.\",\"name\":\"chart\",\"params\":{\"properties\":{\"series\":{\"items\":{\"properties\":{\"label\":{\"type\":\"string\"},\"value\":{\"type\":\"number\"}},\"required\":[\"label\",\"value\"],\"type\":\"object\"},\"type\":\"array\"},\"title\":{\"type\":\"string\"}},\"required\":[\"title\",\"series\"],\"type\":\"object\"}}]}",
+  "digest": "boP0RMPLYrZbQezLoBJ65kg3qerpiSMt8PO5Bd2gI4A",
+  "card": {
+    "surface": {
+      "s": "s1",
+      "origin": "http://localhost:5173",
+      "url": "http://localhost:5173/",
+      "title": "Brew Kiosk",
+      "app": {
+        "id": "brew-kiosk",
+        "name": "Brew Kiosk",
+        "version": "1.0.0",
+        "description": "Self-service coffee ordering."
+      },
+      "profile": "guarded",
+      "digest": "",
+      "attached": true
+    },
+    "scopes": [
+      "observe",
+      "act",
+      "cursor",
+      "show"
+    ],
+    "profile": "guarded",
+    "text": "# Reins surface s1: Brew Kiosk 1.0.0 (brew-kiosk)\nSelf-service coffee ordering.\norigin http://localhost:5173 | profile guarded | scopes observe act cursor show\nPrefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked.\n\n## actions\ncart.add(sku: \"latte\"|\"mocha\"|\"tea\", qty?: int 1..9) -> cart totals. Add an item.\norder.submit() [confirm]. Place the order.\nadmin.refund(order: str) [deny]. Refund an order.\n\n## views\nchart(title: str, series: [{label: str, value: num}]). Bar chart panel.\n\n## state\ncart: items and totals"
+  }
+}

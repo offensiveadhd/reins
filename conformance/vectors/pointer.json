@@ -1,0 +1,159 @@
+{
+  "reins": "0.1",
+  "generator": "conformance/tools/make-vectors.mjs",
+  "title": "Binary pointer frames",
+  "spec": "SPEC.md section 11 (\"layout in protocol.ts\") and section 15 (encodePointer clamps)",
+  "layout": [
+    "offset 0  u8   kind  0x01 (BIN_POINTER)",
+    "offset 1  u8   flags 0x01 PTR_FLAG_DROPPABLE, 0x02 PTR_FLAG_END",
+    "offset 2  u16  ch",
+    "offset 4  u32  seq of the first point",
+    "offset 8  u16  n, number of points",
+    "offset 10 n x { u16 x, u16 y, u16 dt }, all little-endian; x and y are viewport fractions scaled to 0..65535"
+  ],
+  "note": "SPEC.md does not contain the layout; section 11 points to the comment in packages/core/src/protocol.ts, copied above. Coordinates here are exact multiples of 1/65535, so any rounding rule gives the same bytes. The spec does not say how a fraction that is not such a multiple is rounded: `rounding` records what the reference implementation does (round to nearest, half up) and is informative only.",
+  "cases": [
+    {
+      "name": "one point, no flags",
+      "frame": {
+        "ch": 1,
+        "seq": 0,
+        "flags": 0,
+        "points": [
+          {
+            "x": 0,
+            "y": 1,
+            "dt": 0
+          }
+        ]
+      },
+      "hex": "010001000000000001000000ffff0000"
+    },
+    {
+      "name": "three points, droppable",
+      "frame": {
+        "ch": 7,
+        "seq": 1000,
+        "flags": 1,
+        "points": [
+          {
+            "x": 0.000015259021896696422,
+            "y": 0.000030518043793392844,
+            "dt": 16
+          },
+          {
+            "x": 0.49999237048905165,
+            "y": 0.5000076295109483,
+            "dt": 17
+          },
+          {
+            "x": 0.9999847409781033,
+            "y": 1,
+            "dt": 65535
+          }
+        ]
+      },
+      "hex": "01010700e80300000300010002001000ff7f00801100feffffffffff"
+    },
+    {
+      "name": "end of stroke, no points",
+      "frame": {
+        "ch": 65535,
+        "seq": 4294967295,
+        "flags": 2,
+        "points": []
+      },
+      "hex": "0102ffffffffffff0000"
+    },
+    {
+      "name": "end and droppable bits together",
+      "frame": {
+        "ch": 2,
+        "seq": 5,
+        "flags": 3,
+        "points": [
+          {
+            "x": 0.2,
+            "y": 0.8,
+            "dt": 8
+          }
+        ]
+      },
+      "hex": "010302000500000001003333cccc0800"
+    }
+  ],
+  "clamp": [
+    {
+      "name": "x below 0 and y above 1",
+      "point": {
+        "x": -0.25,
+        "y": 1.5,
+        "dt": 10
+      },
+      "expect": {
+        "xu": 0,
+        "yu": 65535,
+        "dt": 10
+      }
+    },
+    {
+      "name": "dt above 65535",
+      "point": {
+        "x": 0,
+        "y": 0,
+        "dt": 70000
+      },
+      "expect": {
+        "xu": 0,
+        "yu": 0,
+        "dt": 65535
+      }
+    },
+    {
+      "name": "negative dt",
+      "point": {
+        "x": 1,
+        "y": 0,
+        "dt": -5
+      },
+      "expect": {
+        "xu": 65535,
+        "yu": 0,
+        "dt": 0
+      }
+    }
+  ],
+  "rounding": [
+    {
+      "point": {
+        "x": 0.5,
+        "y": 0.25,
+        "dt": 0
+      },
+      "expect": {
+        "xu": 32768,
+        "yu": 16384,
+        "dt": 0
+      },
+      "note": "reference implementation: Math.round(x * 65535); not stated in the spec"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "shorter than the header",
+      "hex": "0100010000000000"
+    },
+    {
+      "name": "wrong kind byte",
+      "hex": "02000100000000000000"
+    },
+    {
+      "name": "n says one point, none present",
+      "hex": "01000100000000000100"
+    },
+    {
+      "name": "one trailing byte",
+      "hex": "0100010000000000000000"
+    }
+  ]
+}

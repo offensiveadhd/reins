@@ -1,0 +1,243 @@
+{
+  "reins": "0.1",
+  "generator": "conformance/tools/make-vectors.mjs",
+  "title": "Agent methods, their scopes, and which take a surface id",
+  "spec": "SPEC.md section 9 table; section 6 (hub methods); section 8 (scope order)",
+  "scopes": [
+    "observe",
+    "act",
+    "ui",
+    "cursor",
+    "show",
+    "nav"
+  ],
+  "note": "scope null means the method needs no grant scope. `takesSurface` follows \"All but the first two and stream.close take s\". `hub` lists the methods the hub answers itself; the spec names HUB_METHODS without listing it, so the list here is the set of table rows with no scope plus stream.open, which section 11 describes as a hub-managed channel.",
+  "methods": [
+    {
+      "m": "hub.info",
+      "scope": null,
+      "takesSurface": false,
+      "hub": true
+    },
+    {
+      "m": "surfaces.list",
+      "scope": null,
+      "takesSurface": false,
+      "hub": true
+    },
+    {
+      "m": "surface.attach",
+      "scope": null,
+      "takesSurface": true,
+      "hub": true
+    },
+    {
+      "m": "surface.detach",
+      "scope": null,
+      "takesSurface": true,
+      "hub": true
+    },
+    {
+      "m": "observe",
+      "scope": "observe",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "read",
+      "scope": "observe",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "state.get",
+      "scope": "observe",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "sub",
+      "scope": "observe",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "unsub",
+      "scope": "observe",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "act",
+      "scope": "act",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "ui.click",
+      "scope": "ui",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "ui.type",
+      "scope": "ui",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "ui.select",
+      "scope": "ui",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "ui.scroll",
+      "scope": "ui",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "ui.key",
+      "scope": "ui",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "cursor.move",
+      "scope": "cursor",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "cursor.set",
+      "scope": "cursor",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "show.toast",
+      "scope": "show",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "show.highlight",
+      "scope": "show",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "show.view",
+      "scope": "show",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "show.clear",
+      "scope": "show",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "nav.go",
+      "scope": "nav",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "stream.open",
+      "scope": "cursor",
+      "takesSurface": true,
+      "hub": true
+    },
+    {
+      "m": "stream.close",
+      "scope": null,
+      "takesSurface": false,
+      "hub": true
+    }
+  ],
+  "readOnly": {
+    "note": "SPEC.md section 9 \"Ordering\": observe, read and state.get are answered immediately; section 9 \"Pause\" names READ_ONLY_METHODS without listing it. sub and unsub only change subscriptions (scope observe).",
+    "methods": [
+      "observe",
+      "read",
+      "state.get",
+      "sub",
+      "unsub"
+    ]
+  },
+  "capScopes": [
+    {
+      "requested": [
+        "nav",
+        "observe",
+        "act"
+      ],
+      "caps": [],
+      "expect": [
+        "observe",
+        "act",
+        "nav"
+      ]
+    },
+    {
+      "requested": [
+        "observe",
+        "act",
+        "ui"
+      ],
+      "caps": [
+        [
+          "act",
+          "observe"
+        ]
+      ],
+      "expect": [
+        "observe",
+        "act"
+      ]
+    },
+    {
+      "requested": [
+        "ui"
+      ],
+      "caps": [
+        [
+          "observe",
+          "act",
+          "cursor",
+          "show"
+        ]
+      ],
+      "expect": []
+    },
+    {
+      "requested": [
+        "show",
+        "cursor",
+        "act",
+        "observe"
+      ],
+      "caps": [
+        [
+          "observe",
+          "act",
+          "ui",
+          "cursor",
+          "show",
+          "nav"
+        ],
+        [
+          "cursor",
+          "observe"
+        ]
+      ],
+      "expect": [
+        "observe",
+        "cursor"
+      ]
+    }
+  ]
+}
