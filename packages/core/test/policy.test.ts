@@ -36,6 +36,13 @@ describe('resolvePolicy', () => {
     expect(p.exposure).toBe('annotated');
   });
 
+it('no profile runs inside a frame unless the app says so', () => {
+    for (const name of ['open', 'guarded', 'kiosk'] as const) expect(resolvePolicy(name).framed, name).toBe(false);
+    expect(resolvePolicy().framed).toBe(false);
+    expect(resolvePolicy({ framed: true }).framed).toBe(true);
+    expect(resolvePolicy({ profile: 'open', framed: true }).framed).toBe(true);
+  });
+
   it('rejects bad input', () => {
     const cases: unknown[] = [
       'root',
@@ -55,6 +62,7 @@ describe('resolvePolicy', () => {
       { consent: { remember: 'always' } },
       { privteInput: true },
       { exposure: 'everything' },
+      { framed: 'yes' },
     ];
     for (const c of cases) expect(code(() => resolvePolicy(c as never)), JSON.stringify(c)).toBe('E_BAD_ARGS');
   });

@@ -51,6 +51,27 @@ describe('act', () => {
     expect(calls.length).toBe(1);
   });
 
+  it('a call without args is validated as {}: it runs when nothing is required, and a required property fails by name', async () => {
+    const calls: unknown[][] = [];
+    h = await connectVerified({ policy: 'open' }, (d) => {
+      actions(d, calls);
+      d.action({ name: 'lab.reset', description: 'Reset the lab', risk: 'safe', params: { type: 'object', properties: { keep: { type: 'boolean' } } } }, (args) => {
+        calls.push([args]);
+        return 'reset';
+      });
+    });
+    await h.attach(['act']);
+    // What `h.act(name)` and the MCP adapter send when the model gave no arguments.
+    expect((await h.req('act', { a: 'lab.reset' })).result).toBe('reset');
+    expect(calls).toEqual([[{}]]);
+    const err = await h.req('act', { a: 'cart.add' }).catch((e) => e);
+    expect([err.code, err.message]).toEqual(['E_BAD_ARGS', '$.sku: required']);
+    // Only a missing `args` is read as {}: a value of the wrong type is still refused.
+    const wrong = await h.req('act', { a: 'lab.reset', args: null }).catch((e) => e);
+    expect([wrong.code, wrong.message]).toEqual(['E_BAD_ARGS', '$: expected object, got null']);
+    expect(calls.length).toBe(1);
+  });
+
   it('decides by policy: allow, confirm (consent), deny; c:1 forces a prompt', async () => {
     const asked: ConsentRequest[] = [];
     let answer = true;
@@ -367,6 +388,25 @@ describe('show', () => {
     expect(await code(h.req('show.view', { view: 'nope' }))).toBe('E_BAD_ARGS');
     expect(render).toHaveBeenCalledTimes(1);
   });
+
+  it('show.view without data is validated as {} when the view takes an object', async () => {
+    const seen: unknown[] = [];
+    h = await connectVerified({}, (d) =>
+      d
+        .view({ name: 'chart', description: 'Chart', params: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] } }, (data) => void seen.push(data))
+        .view({ name: 'legend', description: 'Legend', params: { type: 'object', properties: { compact: { type: 'boolean' } } } }, (data) => void seen.push(data))
+        .view({ name: 'ticker', description: 'Ticker', params: { type: 'array', items: { type: 'number' } } }, (data) => void seen.push(data)),
+    );
+    await h.attach(['show']);
+    expect(await h.req('show.view', { view: 'legend' })).toEqual({});
+    expect(seen).toEqual([{}]);
+    const err = await h.req('show.view', { view: 'chart' }).catch((e) => e);
+    expect([err.code, err.message]).toEqual(['E_BAD_ARGS', '$.title: required']);
+    // A view whose data is not an object has no empty form to fall back on.
+    const arr = await h.req('show.view', { view: 'ticker' }).catch((e) => e);
+    expect([arr.code, arr.message]).toEqual(['E_BAD_ARGS', '$: expected array, got undefined']);
+    expect(seen.length).toBe(1);
+  });
 });
 
 describe('nav.go', () => {
@@ -421,6 +461,32 @@ describe('state', () => {
     expect(ev.map((e) => [e.ag, e.d])).toEqual([
       ['a1', { name: 'cart', patch: { items: ['latte', 'mocha'], total: 9.4, note: null } }],
       ['a2', { name: 'cart', patch: { items: ['latte', 'mocha'], total: 9.4 } }],
+    ]);
+  });
+
+  it('a field that holds null is not sent again while the state is unchanged', async () => {
+    let bench: Record<string, unknown> = { lab: null, runs: 1 };
+    h = await connectVerified({}, (d) => d.state('bench', () => bench));
+    await h.attach(['observe']);
+    await h.attach(['observe'], 'a2', 'Two');
+    // a1 has read the state; a2 learns it from its first event.
+    await h.req('state.get', { name: 'bench' });
+    await h.req('sub', { topics: ['state'] });
+    await h.req('sub', { topics: ['state'] }, { ag: 'a2' });
+    h.d.notify('bench');
+    await sleep(5);
+    expect(h.events.filter((e) => e.topic === 'state').map((e) => [e.ag, e.d])).toEqual([['a2', { name: 'bench', patch: { lab: null, runs: 1 } }]]);
+    h.events.length = 0;
+    h.d.notify('bench');
+    h.d.notify();
+    await sleep(5);
+    expect(h.events.filter((e) => e.topic === 'state')).toEqual([]);
+    bench = { lab: null, runs: 2 };
+    h.d.notify('bench');
+    await sleep(5);
+    expect(h.events.filter((e) => e.topic === 'state').map((e) => [e.ag, e.d])).toEqual([
+      ['a1', { name: 'bench', patch: { runs: 2 } }],
+      ['a2', { name: 'bench', patch: { runs: 2 } }],
     ]);
   });
 });

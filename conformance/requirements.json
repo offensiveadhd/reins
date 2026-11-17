@@ -509,11 +509,12 @@
   {
     "id": "M-2",
     "section": "9",
-    "text": "act: unknown action and schema failures are E_BAD_ARGS; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT.",
+    "text": "act: unknown action and schema failures are E_BAD_ARGS; a request without args is validated as {}; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT.",
     "tests": [
       "SF-ACT-1 an unknown action, args failing the schema and undeclared properties are E_BAD_ARGS; the handler does not run",
       "SF-ACT-2 decisions follow the risk tier of each profile: allow runs, confirm asks, deny is E_DENIED",
-      "SF-ACT-3 a request carrying c:1 shows a consent prompt even for an allowed action; a refusal is E_CONSENT"
+      "SF-ACT-3 a request carrying c:1 shows a consent prompt even for an allowed action; a refusal is E_CONSENT",
+      "SF-ACT-9 act without args is validated as {}: an action that requires nothing runs with {}, a missing required property is E_BAD_ARGS with its path"
     ]
   },
   {
@@ -555,9 +556,10 @@
   {
     "id": "M-6",
     "section": "9",
-    "text": "show.view validates data against the view schema before rendering.",
+    "text": "show.view validates data against the view schema before rendering; a request without data is validated as {} when the schema is an object.",
     "tests": [
-      "SF-SHOW-1 show.view validates data against the view schema before calling the renderer"
+      "SF-SHOW-1 show.view validates data against the view schema before calling the renderer",
+      "SF-SHOW-2 show.view without data is validated as {} when the view schema is an object, and the renderer gets {}"
     ]
   },
   {
@@ -673,10 +675,11 @@
   {
     "id": "OBS-7",
     "section": "10",
-    "text": "Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch.",
+    "text": "Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch; a null property reads as absent, so a state that changed only in null properties produces no event.",
     "tests": [
       "SF-OBS-12 a subscribed agent gets evt ui {rev} when the tree changes",
       "SF-OBS-13 state.get returns values and a subscribed agent gets evt state with an RFC 7396 patch",
+      "SF-OBS-14 a state that differs from the last one sent only in null properties, or not at all, produces no state event",
       "VEC-MERGE mergeApply reproduces the RFC 7396 examples",
       "VEC-MERGE mergeDiff yields a patch that turns from into to",
       "VEC-MERGE mergeDiff of equal values is undefined"
@@ -788,6 +791,19 @@
     "text": "Cool-off: after a refusal or timeout the same agent is refused with E_RATE, 2 s doubling to 60 s; three refusals in a row revoke the grant; later attaches need approval.",
     "tests": [
       "SF-CON-6 after a refusal the same agent is refused with E_RATE for a cool-off; three refusals in a row revoke its grant, and later attaches need approval"
+    ]
+  },
+  {
+    "id": "POL-6",
+    "section": "12",
+    "text": "A driver in a page inside a frame does not connect to a hub: connect() fails with E_DENIED before anything is sent or shown, unless policy.framed; no profile sets it.",
+    "quotes": [
+      "MUST NOT connect to a hub unless the app's policy sets `framed: true`"
+    ],
+    "tests": [
+      "SF-FRAME-1 a driver inside a frame does not connect: connect() is E_DENIED, no hello is sent and nothing is added to the page",
+      "SF-FRAME-2 with policy.framed a driver inside a frame connects and serves an agent",
+      "VEC-POLICY each profile matches the section 12 table"
     ]
   },
   {

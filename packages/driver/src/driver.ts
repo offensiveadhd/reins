@@ -498,6 +498,12 @@ class ReinsDriver implements Driver {
 
   connect(): Promise<void> {
     if (this.#connecting) return this.#connecting;
+    // Inside a frame the embedding page decides what the person sees: it can cover or overlay
+    // the consent prompt and the indicator, and the driver cannot tell. So a framed page stays
+    // off the hub altogether, before anything is sent or shown, unless the app's policy opts in.
+    if (!this.#policy.framed && this.#framed) {
+      return Promise.reject(new ReinsError('E_DENIED', 'this page is inside a frame, where the page around it could cover the consent prompt; open it in its own tab, or set policy.framed'));
+    }
     try {
       this.#manifest = this.#buildManifest();
     } catch (e) {
@@ -513,6 +519,15 @@ class ReinsDriver implements Driver {
     this.#connecting.catch(() => {});
     void this.#tryOpen();
     return this.#connecting;
+  }
+
+  /** The driver's document is not the top-level one of its tab. A window that cannot be asked counts as framed. */
+  get #framed(): boolean {
+    try {
+      return this.#win.top !== this.#win;
+    } catch {
+      return true;
+    }
   }
 
   get #ownsSocket(): boolean {
@@ -1400,7 +1415,9 @@ class ReinsDriver implements Driver {
     const entry = this.#actions.get(a);
     if (!entry) bad('unknown action');
     const args = get(p, 'args');
-    const err = validate(entry.def.params, args);
+    // No `args` means no arguments. The handler is then given {}, so {} is what the schema
+    // is asked about: an action that requires nothing runs, a required property fails by name.
+    const err = validate(entry.def.params, args === undefined ? {} : args);
     if (err) bad(err);
     let d = decideAction(this.#policy, entry.def);
     if (f.c === 1) d = stricter(d, 'confirm');
@@ -1440,7 +1457,10 @@ class ReinsDriver implements Driver {
     const name = reqStr(p, 'view', 64);
     const entry = this.#views.get(name);
     if (!entry) bad('unknown view');
-    const data = get(p, 'data');
+    const given = get(p, 'data');
+    // No `data` for a view that takes an object is {}, as for `act`. A view without a
+    // schema, or one whose data is not an object, keeps the missing value.
+    const data = given === undefined && entry.def.params?.type === 'object' ? {} : given;
     const err = validate(entry.def.params, data);
     if (err) bad(err);
     return this.#queue.push(async () => {

@@ -237,9 +237,27 @@ every method that takes `s`: `E_NO_SURFACE`, with the same message. Params that 
 put in canonical JSON (section 7), because they are nested more than 100 levels deep, are
 refused with `E_BAD_ARGS` and not forwarded.
 
-A request waits `reqTimeoutMs` for its answer, plus `consentTimeoutMs` when a consent
-prompt may be involved (`surface.attach`, `act`). On timeout the asker gets
-`E_TIMEOUT`. When a surface disconnects, its pending requests fail with `E_GONE`.
+A request waits `reqTimeoutMs` for its answer. Where a consent prompt may be involved
+the wait is longer: the hub gives the surface `consentTimeoutMs` more (`attach`,
+`act`), and an agent gives the hub one `reqTimeoutMs` more than that (`surface.attach`,
+`act`), which is 2 × `reqTimeoutMs` + `consentTimeoutMs`, 90 s with the default limits.
+The agent so outwaits the hub, and how a slow prompt ended is the hub's answer, not
+the agent's own timer. On timeout the asker gets `E_TIMEOUT`. When a surface
+disconnects, its pending requests fail with `E_GONE`.
+
+`E_TIMEOUT` on `surface.attach` or `act` says that the surface did not answer within
+the hub's wait. A prompt nobody answers ends as `E_CONSENT` after
+`consent.timeoutMs`, which is normally well inside that wait. It is not when the prompt
+first waited its turn behind another one (each prompt gets its full
+`consent.timeoutMs` from the moment it is shown), when the app set
+`consent.timeoutMs` above the hub's `consentTimeoutMs`, or when the page ran its
+timers late, as a browser may make a tab in the background do. In each case nobody
+approved the request. The prompt can still be on the page, though, and a request
+approved there later still takes effect: an action runs. An agent SHOULD treat this
+`E_TIMEOUT` as a prompt nobody answered: ask the person to bring the page to the
+front, then ask again. While the earlier prompt is up the new request is answered
+`E_BUSY`. Before repeating an action that is not safe to run twice, the agent SHOULD
+observe whether it ran.
 
 Events are `evt {topic, d}`. A surface addresses one agent with `ag`, or omits it to
 reach every attached agent. The hub adds `s` when it relays, and relays an event only to
@@ -403,7 +421,10 @@ Agent side. All but the first two and `stream.close` take `s`.
 Surface behaviour:
 
 - **act.** Unknown action: `E_BAD_ARGS`. Args are validated against the action's
-  schema (`E_BAD_ARGS` with the failing path). Policy decides by the action's risk and
+  schema (`E_BAD_ARGS` with the failing path). A request without `args` carries no
+  arguments: it is validated as `{}`, which is also what the handler is given, so an
+  action that requires no property runs and a missing required property is reported
+  by its path. Policy decides by the action's risk and
   overrides: `deny` is `E_DENIED`; `confirm`, or a request carrying `c:1`, shows a
   consent prompt and a refusal is `E_CONSENT`. Then the handler runs. Its result MUST
   be JSON and at most 32 KiB: a larger one is `E_TOO_LARGE`, a value JSON cannot hold
@@ -433,7 +454,9 @@ Surface behaviour:
 - **show.toast / show.highlight / show.clear.** Driver-rendered overlays. Text is
   always inserted as text.
 - **show.view.** Validates `data` against the view's schema and calls the app's
-  renderer. This is how data reaches the screen without passing through a model.
+  renderer. A request without `data`, for a view whose schema is an object, is
+  validated as `{}` and the renderer is given `{}`. This is how data reaches the
+  screen without passing through a model.
 - **nav.go.** Resolves `url` against the page. It MUST be same-origin, `http:` or
   `https:`, with a path under one of `policy.nav`. Otherwise `E_DENIED`. A navigation
   that reloads the page ends the surface session, and the agent attaches again.
@@ -553,7 +576,10 @@ changes nothing shows no line.
 
 **State.** An app exposes named state with a getter. `state.get` returns current
 values. A subscribed agent gets `evt state {name, patch}`, an RFC 7396 merge patch
-against the value that agent last received.
+against the value that agent last received. A merge patch cannot express a property
+whose value is null, so such a property reads as absent, in the value last sent as in
+the new one: a state that differs from the last one only in null properties, or not at
+all, produces no event.
 
 ## 11. Cursor and the pointer stream
 
@@ -631,6 +657,7 @@ A `Policy` (see `protocol.ts`) is a profile plus overrides. Three profiles exist
 | scopes | all | all | observe, act, cursor, show |
 | exposure | auto | auto | annotated |
 | raw coordinates | yes | yes | no |
+| a page inside a frame (`framed`) | refused | refused | refused |
 | navigation | same origin | same origin | off |
 | user controls | pause, stop | pause, stop | pause |
 | remember approvals (`consent.remember`) | session | never | never |
@@ -647,7 +674,17 @@ name first, then the longest matching `prefix.*`. Without one it uses
 **Two enforcement points.** The hub evaluates its own policy on every request and
 either refuses, forwards, or forwards with `c:1`. The surface evaluates the app's
 policy and takes the stricter of its decision and `c:1`. Rate limits and grant expiry
-are the hub's job. Exposure, privacy, consent and human control are the surface's.
+are the hub's job. Exposure, privacy, frames, consent and human control are the
+surface's.
+
+**Frames.** A page inside a frame is not in charge of what the person sees of it. The
+page around the frame can cover or overlay any part of it, the consent prompt and the
+indicator included, and the framed page cannot tell. A driver whose document is not the
+top-level document of its tab (`window.top !== window.self`) MUST NOT connect to a hub
+unless the app's policy sets `framed: true`. Its `connect()` fails with `E_DENIED`
+before anything is sent to the hub or added to the page. No profile sets `framed`. An
+app that sets it SHOULD also say which pages may embed it, with a
+`Content-Security-Policy: frame-ancestors` header.
 
 **Consent.** A prompt names the agent, the scopes or the action, and shows the
 arguments as text. It lives in a closed shadow root owned by the driver and accepts
@@ -839,7 +876,7 @@ renderOps(ops: TreeOp[], prev?: UiNode[]): string              // with `prev`, n
 renderObservation(o: Observation, prev?: UiNode[]): string     // header line plus tree or delta
 
 // state deltas (RFC 7396)
-mergeDiff(from: unknown, to: unknown): unknown                 // undefined when equal
+mergeDiff(from: unknown, to: unknown): unknown                 // undefined when equal; a null property counts as absent on both sides
 mergeApply(target: unknown, patch: unknown): unknown
 
 // flow control
@@ -999,6 +1036,8 @@ interface ConsentRequest { kind: 'attach' | 'action'; agent: AgentInfo; scopes?:
 
 Actions, views and state are registered before `connect()`. `createDriver` throws
 when the profile is `kiosk` and the driver would dial a hub without a `key`.
+`connect()` rejects with `E_DENIED`, and connects to nothing, in a page inside a frame
+whose policy does not set `framed` (section 12).
 
 ### `@reins/agent` (Node and browser)
 

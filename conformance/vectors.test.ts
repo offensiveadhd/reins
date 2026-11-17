@@ -358,6 +358,7 @@ describe('vectors: policy profiles (SPEC 12)', () => {
       expect(p.scopes, `${name} scopes`).toEqual(want.scopes);
       expect(p.exposure, `${name} exposure`).toBe(want.exposure);
       expect(p.coordinates, `${name} coordinates`).toBe(want.coordinates);
+      expect(p.framed, `${name} framed`).toBe(want.framed);
       const sameOrigin = navAllowed(p, '/menu', 'http://localhost:5173/');
       expect(sameOrigin, `${name} navigation`).toBe(want.navigation === 'same origin');
       expect(navAllowed(p, 'http://evil.test/', 'http://localhost:5173/'), `${name} cross origin`).toBe(false);

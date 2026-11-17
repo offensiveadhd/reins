@@ -8,7 +8,7 @@ const EXPOSURES: readonly Exposure[] = ['auto', 'annotated', 'none'];
 const RISKS: readonly Risk[] = ['safe', 'sensitive', 'dangerous'];
 const PREFIX_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*\.\*$/;
 
-const TOP_KEYS = ['profile', 'scopes', 'attach', 'risk', 'actions', 'exposure', 'privateInput', 'coordinates', 'nav', 'rates', 'pointerRate', 'ttlMs', 'idleMs', 'human', 'consent'];
+const TOP_KEYS = ['profile', 'scopes', 'attach', 'risk', 'actions', 'exposure', 'privateInput', 'coordinates', 'framed', 'nav', 'rates', 'pointerRate', 'ttlMs', 'idleMs', 'human', 'consent'];
 
 function fail(field: string, why: string): never {
   throw new ReinsError('E_BAD_ARGS', `policy.${field}: ${why}`);
@@ -92,6 +92,7 @@ export function resolvePolicy(input?: PolicyInput): Policy {
   }
   if (o.privateInput !== undefined) p.privateInput = bool(o.privateInput, 'privateInput');
   if (o.coordinates !== undefined) p.coordinates = bool(o.coordinates, 'coordinates');
+  if (o.framed !== undefined) p.framed = bool(o.framed, 'framed');
   if (o.nav !== undefined) {
     if (!Array.isArray(o.nav) || !o.nav.every((x) => typeof x === 'string' && x.startsWith('/') && !x.startsWith('//'))) fail('nav', 'must be path prefixes starting with /');
     p.nav = [...(o.nav as string[])];

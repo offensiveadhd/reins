@@ -182,9 +182,15 @@ class Client implements ReinsClient {
     return this.#peer.request<R>(m, p, timeoutMs === undefined ? {} : { timeoutMs });
   }
 
-  /** Time a request may wait when a consent prompt can be involved. */
+  /**
+   * Time a request may wait when a consent prompt can be involved (`surface.attach`, `act`):
+   * `reqTimeoutMs` for the hub's answer on top of the hub's whole wait for the surface
+   * (`reqTimeoutMs + consentTimeoutMs`). The agent so outwaits the hub, and it is the hub
+   * that says how a slow prompt ended: the surface's `E_CONSENT`, or the hub's `E_TIMEOUT`
+   * when the surface did not answer in time (a hidden tab runs its timers late).
+   */
   get consentTimeoutMs(): number {
-    return this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs;
+    return 2 * this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs;
   }
 
   info(): Promise<HubInfo> {

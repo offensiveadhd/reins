@@ -2,10 +2,10 @@
 // Surface conformance (SPEC 7, 9, 10, 12): the reference driver in happy-dom, driven by a
 // hub played with hand-built frames over an in-memory link.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ReinsError, applyOps } from '@reins/core';
+import { ReinsError, applyOps, linkPair } from '@reins/core';
 import { createDriver } from '@reins/driver';
 import type { ConsentRequest, Driver } from '@reins/driver';
-import { ALL_SCOPES, connectSurface, connectUnverified } from './lib/surface-hub.js';
+import { ALL_SCOPES, connectSurface, connectUnverified, serveSurface } from './lib/surface-hub.js';
 import type { HubSide } from './lib/surface-hub.js';
 
 let h: HubSide | undefined;
@@ -229,6 +229,25 @@ describe('SPEC 10: observation', () => {
     expect(evt.d.patch.note).toBeNull();
     expect(evt.d.patch.total).toBe(4.5);
   });
+
+  it('SF-OBS-14 a state that differs from the last one sent only in null properties, or not at all, produces no state event', async () => {
+    cart = { items: [], coupon: null };
+    h = await connectSurface({}, (d) => shop(d));
+    await h.attach();
+    expect(await h.ok('state.get', { name: 'cart' })).toEqual({ state: { cart } });
+    await h.ok('sub', { topics: ['state'] });
+    const states = () => h!.frames.filter((f) => f.topic === 'state').map((f) => f.d);
+    h.d.notify('cart');
+    cart = { items: [] };
+    h.d.notify('cart');
+    cart = { items: [], coupon: null, gift: null };
+    h.d.notify('cart');
+    // A real change next to the nulls is the only thing told.
+    cart = { items: ['latte'], coupon: null, gift: null };
+    h.d.notify('cart');
+    await vi.waitFor(() => expect(states().length).toBeGreaterThan(0));
+    expect(states()).toEqual([{ name: 'cart', patch: { items: ['latte'] } }]);
+  });
 });
 
 describe('SPEC 9: act', () => {
@@ -245,6 +264,23 @@ describe('SPEC 9: act', () => {
     expect(calls).toEqual([]);
     expect(await h.ok('act', { a: 'cart.add', args: { sku: 'latte', qty: 2 } })).toMatchObject({ result: { count: 1 } });
     expect(calls).toEqual([{ sku: 'latte', qty: 2 }]);
+  });
+
+  it('SF-ACT-9 act without args is validated as {}: an action that requires nothing runs with {}, a missing required property is E_BAD_ARGS with its path', async () => {
+    const calls: unknown[] = [];
+    h = await connectSurface({}, (d) => {
+      shop(d, calls);
+      d.action({ name: 'lab.reset', description: 'Reset', risk: 'safe', params: { type: 'object', properties: { keep: { type: 'boolean' } } } }, (args) => {
+        calls.push(args);
+        return 'reset';
+      });
+    });
+    await h.attach();
+    expect(await h.ok('act', { a: 'lab.reset' })).toMatchObject({ result: 'reset' });
+    expect(calls).toEqual([{}]);
+    const r = await h.send('act', { a: 'cart.add' });
+    expect([r.e.code, r.e.msg]).toEqual(['E_BAD_ARGS', '$.sku: required']);
+    expect(calls.length).toBe(1);
   });
 
   it('SF-ACT-2 decisions follow the risk tier of each profile: allow runs, confirm asks, deny is E_DENIED', async () => {
@@ -486,6 +522,45 @@ describe('SPEC 8 and 12: attach, consent and human control on the surface', () =
   });
 });
 
+describe('SPEC 12: a page inside a frame', () => {
+  /** The body of a document inside an iframe of the test page. */
+  function framedBody(): HTMLElement {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = '<button>Pay</button>';
+    return doc.body;
+  }
+
+  it('SF-FRAME-1 a driver inside a frame does not connect: connect() is E_DENIED, no hello is sent and nothing is added to the page', async () => {
+    const root = framedBody();
+    const before = root.ownerDocument.documentElement.outerHTML;
+    for (const policy of ['open', 'guarded', { profile: 'kiosk' as const }]) {
+      const [mine, hubSide] = linkPair();
+      const hub = serveSurface(hubSide);
+      const d = createDriver({ app: { id: 'test-app', name: 'Test App', version: '1.0.0' }, policy, reconnect: false, link: mine, root });
+      try {
+        const err = await d.connect().catch((e) => e);
+        expect(err.code, JSON.stringify(policy)).toBe('E_DENIED');
+        const hello = await Promise.race([hub.helloP, new Promise((r) => setTimeout(() => r('none'), 50))]);
+        expect(hello).toBe('none');
+        expect(d.status).toBe('idle');
+      } finally {
+        d.disconnect();
+      }
+    }
+    expect(root.ownerDocument.documentElement.outerHTML).toBe(before);
+  });
+
+  it('SF-FRAME-2 with policy.framed a driver inside a frame connects and serves an agent', async () => {
+    h = await connectSurface({ policy: { profile: 'open', framed: true }, root: framedBody() });
+    expect(h.hello).toMatchObject({ t: 'hello', role: 'surface' });
+    await h.attach(['observe']);
+    const o = await h.ok('observe');
+    expect(node(o, (n) => n.role === 'button' && n.name === 'Pay')).toBeTruthy();
+  });
+});
+
 describe('SPEC 9: ui, cursor, show, nav and streams on the surface', () => {
   it('SF-UI-1 disabled, unknown and unexposed targets are E_NO_TARGET; ui.* never accepts coordinates', async () => {
     page('<button disabled data-reins-id="off">Off</button><div data-reins="ignore"><button data-reins-id="hid">H</button></div><button data-reins-id="on">On</button>');
@@ -580,6 +655,21 @@ describe('SPEC 9: ui, cursor, show, nav and streams on the surface', () => {
     expect(await h.code('show.view', { view: 'chart', data: { title: 'T', extra: 1 } })).toBe('E_BAD_ARGS');
     expect(render).not.toHaveBeenCalled();
     expect(await h.ok('show.view', { view: 'chart', data: { title: 'T' } })).toEqual({ result: 'drawn' });
+  });
+
+  it('SF-SHOW-2 show.view without data is validated as {} when the view schema is an object, and the renderer gets {}', async () => {
+    const seen: unknown[] = [];
+    h = await connectSurface({}, (d) =>
+      d
+        .view({ name: 'chart', description: 'Chart', params: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] } }, (data) => void seen.push(data))
+        .view({ name: 'legend', description: 'Legend', params: { type: 'object', properties: { compact: { type: 'boolean' } } } }, (data) => void seen.push(data)),
+    );
+    await h.attach();
+    expect(await h.ok('show.view', { view: 'legend' })).toEqual({});
+    expect(seen).toEqual([{}]);
+    const r = await h.send('show.view', { view: 'chart' });
+    expect([r.e.code, r.e.msg]).toEqual(['E_BAD_ARGS', '$.title: required']);
+    expect(seen.length).toBe(1);
   });
 
   it('SF-NAV-1 nav.go must be same-origin http(s) under a policy.nav prefix, else E_DENIED', async () => {

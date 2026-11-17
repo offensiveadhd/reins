@@ -186,6 +186,12 @@ export interface Policy {
   privateInput: boolean;
   /** May `cursor.move` take raw viewport coordinates. `ui.*` never takes coordinates. */
   coordinates: boolean;
+  /**
+   * May the driver run in a page that sits inside a frame. The page around a frame decides
+   * what the person sees of it, and can cover the consent prompt and the indicator, so every
+   * profile says no. Set it only for a page that controls who may embed it.
+   */
+  framed: boolean;
   /** Same-origin path prefixes `nav.go` may open. Empty means navigation is off. */
   nav: string[];
   /** Max requests per second, per agent per surface, by scope. Enforced by the hub. */
@@ -237,6 +243,7 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     exposure: 'auto',
     privateInput: false,
     coordinates: true,
+    framed: false,
     nav: ['/'],
     rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2 },
     pointerRate: 4000,
@@ -255,6 +262,7 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     exposure: 'auto',
     privateInput: false,
     coordinates: true,
+    framed: false,
     nav: ['/'],
     rates: { observe: 20, act: 20, ui: 40, cursor: 60, show: 20, nav: 1 },
     pointerRate: 2000,
@@ -273,6 +281,7 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     exposure: 'annotated',
     privateInput: false,
     coordinates: false,
+    framed: false,
     nav: [],
     rates: { observe: 20, act: 10, ui: 0, cursor: 60, show: 10, nav: 0 },
     pointerRate: 2000,

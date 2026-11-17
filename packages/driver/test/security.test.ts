@@ -2,8 +2,8 @@
 // Regression tests for the driver security review (findings 1 to 12). D1 to D7 are the
 // reviewer's proofs, ported to assert the secure behaviour.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_LIMITS, encodePointer, linkPair } from '@reins/core';
-import type { Observation } from '@reins/core';
+import { DEFAULT_LIMITS, Peer, encodeFrame, encodePointer, decodeFrame, linkPair } from '@reins/core';
+import type { Link, Observation } from '@reins/core';
 import { createDriver } from '../src/index.js';
 import type { ConsentRequest } from '../src/index.js';
 import { ARGS_MAX_CODE_POINTS, renderArgs, visible } from '../src/overlay.js';
@@ -944,5 +944,78 @@ describe('R2-B12 Pause and Stop stop the cursor where it is', () => {
     await sleep(300);
     expect(cursor.style.getPropertyValue('transform')).toBe(at);
     expect(at).not.toContain(`translate3d(${((59 / 60) * innerWidth).toFixed(1)}px`);
+  });
+});
+
+describe('13. a page inside a frame does not connect', () => {
+  /** A document inside an iframe of the test page, and both ends of a link for a driver that lives in it. */
+  function inFrame(): { doc: Document; hubEnd: Link; surfaceEnd: Link } {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = '<button id="pay">Pay</button>';
+    const [hubEnd, surfaceEnd] = linkPair();
+    return { doc, hubEnd, surfaceEnd };
+  }
+
+  /** Play the hub's side of the handshake; resolves with the driver's hello. */
+  function welcome(hubEnd: Link): Promise<unknown> {
+    return new Promise((resolve) => {
+      hubEnd.onmessage = (data) => {
+        const f = decodeFrame(data as string);
+        if (f.t !== 'hello') return;
+        hubEnd.onmessage = null;
+        hubEnd.send(encodeFrame({ t: 'welcome', v: f.v, session: 's1', role: 'surface', limits: DEFAULT_LIMITS }));
+        resolve(f);
+      };
+      hubEnd.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce: 'bm9uY2Vub25jZW5vbmNlbm9uY2Vub25jZW5vbmNlMDA', hub: { name: 'fake', ver: '0' } }));
+    });
+  }
+
+  it('connect() fails with E_DENIED before anything is sent or shown: the page around the frame could cover the prompt and the indicator', async () => {
+    const { doc, hubEnd, surfaceEnd } = inFrame();
+    const d = createDriver({ app: { id: 'f', name: 'Framed' }, policy: 'open', link: surfaceEnd, root: doc.body });
+    const statuses: string[] = [];
+    d.on('status', (st) => statuses.push(st));
+    try {
+      const err = await d.connect().catch((e) => e);
+      expect(err.code).toBe('E_DENIED');
+      expect(err.message).toMatch(/inside a frame/);
+      // A hub is there and offers the handshake: a driver that had connected would answer it.
+      let hello: unknown;
+      void welcome(hubEnd).then((f) => (hello = f));
+      await sleep(40);
+      expect(hello).toBeUndefined();
+      expect(d.status).toBe('idle');
+      expect(statuses).toEqual([]);
+      // No overlay was put into the framed document, and asking again changes nothing.
+      expect(doc.querySelector('[data-reins="ignore"]')).toBeNull();
+      expect(await code(d.connect())).toBe('E_DENIED');
+    } finally {
+      d.disconnect();
+    }
+  });
+
+  it('policy.framed opts in: the framed page connects and serves an agent as usual', async () => {
+    const { doc, hubEnd, surfaceEnd } = inFrame();
+    const d = createDriver({ app: { id: 'f', name: 'Framed' }, policy: { profile: 'open', framed: true }, link: surfaceEnd, root: doc.body });
+    try {
+      const hello = welcome(hubEnd);
+      await d.connect();
+      expect(await hello).toMatchObject({ t: 'hello', role: 'surface' });
+      expect(d.status).toBe('ready');
+      const hub = new Peer(hubEnd, {});
+      await hub.request('attach', { agent: { id: 'a1', name: 'Claude' }, scopes: ['observe'] }, { ag: 'a1' });
+      const o = await hub.request<Observation>('observe', {}, { ag: 'a1' });
+      expect(o.nodes!.some((n) => n.role === 'button' && n.name === 'Pay')).toBe(true);
+    } finally {
+      d.disconnect();
+    }
+  });
+
+  it('a page that is its own top-level window is not affected', async () => {
+    h = await connectVerified();
+    expect(h.d.status).toBe('ready');
+    expect(h.d.policy.framed).toBe(false);
   });
 });

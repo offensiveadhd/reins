@@ -57,7 +57,7 @@ section 5).
 | `auth.json` | For each case compute `HMAC-SHA256(key, peerInput)` and `HMAC-SHA256(key, hubInput)` over UTF-8 bytes, base64url; compare with `peerProof` and `hubProof`. The third case has a non-ASCII kid. |
 | `seal.json` | Derive `th`, `kPeer` and `kHub` from `key`, `nonce`, `cnonce`, `challengeText`, `helloText`, `welcomeText`; seal the `peerToHub` messages in order from sequence 0 and compare with `wire` / `wireHex`; do the same with `hubToPeer`; open the wire messages and expect the payloads. `macOnly` gives MACs at large sequence numbers. `illFormed` must never be sealed or opened. |
 | `pointer.json` | Encode `frame` and compare with `hex`; decode `hex` and compare with `frame`; `clamp` and `rounding` cases check the encoding of fractions and `dt`; `invalid` must be refused. |
-| `merge-patch.json` | `apply`: RFC 7396 appendix A. `diff`: any patch P with apply(from, P) == to passes. |
+| `merge-patch.json` | `apply`: RFC 7396 appendix A. `diff`: any patch P with apply(from, P) == to passes. `equal`: no patch at all; some cases differ only in null properties, which read as absent. |
 | `ui-delta.json` | `apply`: apply `ops` to `nodes`, expect `expect`. `diff`: your diff, applied to `prev`, must give `next`, with every `del` first. `render`: the compact tree text and single node lines. `renderDelta`: delta text rendered against `prev`. |
 | `methods.json` | Method to scope table, `HUB_METHODS`, `READ_ONLY_METHODS`, scope intersection. |
 | `policy.json` | Profile table with its defaults, override precedence, strictness order. |
@@ -157,11 +157,11 @@ says; each carries a `// SPEC MISMATCH:` comment.
 | GR-7 | 8 | A grant ends on detach, disconnect, expiry, idleMs or revocation, and each side is told as the section 8 table says. | GR-5, GR-6, GR-10, GR-11, GR-12, SF-CTL-2 |
 | GR-8 | 8 | Without a live grant: E_NOT_ATTACHED; outside the grant scopes: E_SCOPE. | GR-13, SF-SCOPE-1 |
 | M-1 | 9 | Each method needs the scope in the section 9 table. | VEC-SCOPE |
-| M-2 | 9 | act: unknown action and schema failures are E_BAD_ARGS; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT. | SF-ACT-1, SF-ACT-2, SF-ACT-3 |
+| M-2 | 9 | act: unknown action and schema failures are E_BAD_ARGS; a request without args is validated as {}; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT. | SF-ACT-1, SF-ACT-2, SF-ACT-3, SF-ACT-9 |
 | M-3 | 9 | An act result is JSON of at most 32 KiB, else E_TOO_LARGE; a value JSON cannot hold is E_INTERNAL; a throwing handler yields a generic E_INTERNAL unless it throws a ReinsError. | SF-ACT-4, SF-ACT-5, SF-ACT-7 |
 | M-4 | 9 | ui.click, ui.type, ui.select and ui.key behave as described; disabled, unknown, unexposed or read-only targets are E_NO_TARGET; Tab never focuses a private field; ui.* never takes coordinates. | SF-UI-1, SF-UI-2, SF-UI-3, SF-UI-4, SF-UI-5, SF-UI-6 |
 | M-5 | 9 | cursor.set label at most 40 characters, colour matches COLOR_PATTERN; raw coordinates and stream.open need policy.coordinates. | SF-CUR-1, SF-CUR-2, ST-6 |
-| M-6 | 9 | show.view validates data against the view schema before rendering. | SF-SHOW-1 |
+| M-6 | 9 | show.view validates data against the view schema before rendering; a request without data is validated as {} when the schema is an object. | SF-SHOW-1, SF-SHOW-2 |
 | M-7 | 9 | nav.go is same-origin http(s) under a policy.nav prefix, else E_DENIED. | SF-NAV-1, VEC-POLICY |
 | M-8 | 9 | read returns visible text, at most max characters (default 2000, cap 8000), without private or ignored subtrees. | SF-OBS-10, SF-OBS-11 |
 | M-9 | 9 | While paused every method outside READ_ONLY_METHODS fails with E_PAUSED. | SF-CTL-1, VEC-SCOPE |
@@ -173,7 +173,7 @@ says; each carries a `// SPEC MISMATCH:` comment.
 | OBS-4 | 10 | Names follow the simplified accessible-name order; names cut to 120, values to 200. | SF-OBS-9 |
 | OBS-5 | 10 | Deltas apply in order with the set/del placement rule (del of an absent handle does nothing); a sender emits only set and del, deletes first; diffNodes and applyOps implement it. | VEC-DELTA |
 | OBS-6 | 10 | Compact text rendering: node lines as section 10 gives them, children indented; + ~ - for deltas, a move as one ~ line. | VEC-DELTA |
-| OBS-7 | 10 | Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch. | SF-OBS-12, SF-OBS-13, VEC-MERGE |
+| OBS-7 | 10 | Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch; a null property reads as absent, so a state that changed only in null properties produces no event. | SF-OBS-12, SF-OBS-13, SF-OBS-14, VEC-MERGE |
 | PTR-1 | 11 | Binary pointer frame layout of the section 11 table; fractions sent as round(f x 65535), halves up. | VEC-PTR |
 | PTR-2 | 11 | stream.open answers with initial credit; a sender never has more points outstanding than its credit; flow returns credit. | ST-1, ST-2, ST-7, VEC-LIMITS |
 | PTR-3 | 11 | The hub closes a stream that overruns its credit or the pointer rate, which is one budget per credential and surface across its sessions; the agent learns it from stream.close (E_RATE); empty frames without END are dropped. | ST-3, ST-4, ST-5, ST-8 |
@@ -184,6 +184,7 @@ says; each carries a `// SPEC MISMATCH:` comment.
 | POL-3 | 12 | Consent prompts: one per agent, four in total (E_BUSY); unanswered is a refusal; arguments over 40 entries, depth 4 or 2000 code points are E_TOO_LARGE; remember: session covers the action name with any arguments. | SF-CON-1, SF-CON-2, SF-CON-3, SF-CON-4, SF-ACT-6, SF-CON-7, SF-ACT-8 |
 | POL-4 | 12 | Human control: indicator, Pause, Stop revokes the grant with evt grant revoked. | SF-CTL-1, SF-CTL-2, S14.11 |
 | POL-5 | 12 | Cool-off: after a refusal or timeout the same agent is refused with E_RATE, 2 s doubling to 60 s; three refusals in a row revoke the grant; later attaches need approval. | SF-CON-6 |
+| POL-6 | 12 | A driver in a page inside a frame does not connect to a hub: connect() fails with E_DENIED before anything is sent or shown, unless policy.framed; no profile sets it. | SF-FRAME-1, SF-FRAME-2, VEC-POLICY |
 | HUB-1 | 13 | One token bucket per credential, surface and scope, shared by its sessions; hub.info and surfaces.list share a bucket per credential (10/s, burst 20); over a limit E_RATE. | RL-1, RL-2, RL-3 |
 | HUB-2 | 13 | Capacity: 64 surfaces, 32 agents, 4 sessions per credential, 8 streams per agent; beyond that E_BUSY. | CAP-1, CAP-2, CAP-3 |
 | HUB-3 | 13 | Without a live observe grant the SurfaceInfo is reduced; changed events go only to grant holders; hub.info counts only what the agent may see. | GR-15, GR-16, GR-19 |

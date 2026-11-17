@@ -39,7 +39,8 @@ function safeCloneOrThrow<T>(v: T): T {
 
 /**
  * The merge patch that turns `from` into `to`, or undefined when they are equal.
- * Undefined properties count as absent; a top-level undefined `to` is `null`.
+ * Undefined properties count as absent, and so do properties whose value is null, in
+ * `from` as in `to`; a top-level undefined `to` is `null`.
  */
 export function mergeDiff(from: unknown, to: unknown): unknown {
   return diff(from, to === undefined ? null : to, 0);
@@ -51,7 +52,8 @@ function diff(from: unknown, to: unknown, depth: number): unknown {
   const patch: Record<string, unknown> = {};
   let changed = false;
   for (const k of Object.keys(from)) {
-    if (from[k] !== undefined && (!hasOwn(to, k) || to[k] === undefined || to[k] === null)) {
+    // A null in `from` is already absent to the reader: there is nothing to remove.
+    if (from[k] !== undefined && from[k] !== null && (!hasOwn(to, k) || to[k] === undefined || to[k] === null)) {
       setOwn(patch, k, null);
       changed = true;
     }

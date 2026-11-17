@@ -152,6 +152,32 @@ describe('client', () => {
     await expect(slow.client.surfaces()).rejects.toMatchObject({ code: 'E_TIMEOUT' });
   });
 
+  it('attach and act outwait the hub, so the hub decides how a slow prompt ends', async () => {
+    // The hub gives a surface reqTimeoutMs + consentTimeoutMs, then answers E_TIMEOUT itself.
+    // An agent that waited exactly as long would always give up a moment before that answer.
+    const limits = { reqTimeoutMs: 150, consentTimeoutMs: 150 };
+    const hubWait = limits.reqTimeoutMs + limits.consentTimeoutMs;
+    const { client } = await setup({
+      limits,
+      respond: async (m, p) => {
+        if (m === 'surface.attach' && p.s === 's2') {
+          await tick(hubWait + 30);
+          throw new ReinsError('E_TIMEOUT', 'attach timed out');
+        }
+        if (m === 'act') {
+          // A consent timer that fired late on the page (a hidden tab), still inside the hub's wait.
+          await tick(hubWait + 30);
+          throw new ReinsError('E_CONSENT', 'the user declined');
+        }
+        return defaultRespond(m, p);
+      },
+    });
+    await expect(client.attach('s2')).rejects.toMatchObject({ code: 'E_TIMEOUT', message: 'attach timed out' });
+    const h = await client.attach('s1');
+    await expect(h.act('cart.add', { sku: 'latte' })).rejects.toMatchObject({ code: 'E_CONSENT' });
+    expect(client.consentTimeoutMs).toBe(hubWait + limits.reqTimeoutMs);
+  });
+
   it('client.on("surface") receives surface events', async () => {
     const { hub, client } = await setup();
     const seen: any[] = [];

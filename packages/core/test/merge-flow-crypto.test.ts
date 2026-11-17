@@ -65,6 +65,21 @@ describe('merge patch (RFC 7396)', () => {
     expect(mergeDiff({ a: 1, b: 2 }, { a: 1 })).toEqual({ b: null });
   });
 
+  it('a property whose value is null reads as absent on both sides of a diff', () => {
+    // Unchanged: nothing to send, however often it is asked.
+    expect(mergeDiff({ lab: null }, { lab: null })).toBeUndefined();
+    expect(mergeDiff({ lab: null, runs: 1 }, { lab: null, runs: 1 })).toBeUndefined();
+    expect(mergeDiff({ a: { lab: null } }, { a: { lab: null } })).toBeUndefined();
+    expect(mergeDiff({ lab: null }, {})).toBeUndefined();
+    expect(mergeDiff({}, { lab: null })).toBeUndefined();
+    // Changed next to a null: only the change.
+    expect(mergeDiff({ lab: null, runs: 1 }, { lab: null, runs: 2 })).toEqual({ runs: 2 });
+    // A value appearing or going away is still told.
+    expect(mergeDiff({ lab: null }, { lab: 'x' })).toEqual({ lab: 'x' });
+    expect(mergeDiff({ lab: null }, { lab: { id: 1 } })).toEqual({ lab: { id: 1 } });
+    expect(mergeDiff({ lab: 'x' }, { lab: null })).toEqual({ lab: null });
+  });
+
   it('does not pollute prototypes', () => {
     const patch = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}}}');
     const out = mergeApply({}, patch) as Record<string, unknown>;
