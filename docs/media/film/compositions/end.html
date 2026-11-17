@@ -1,0 +1,176 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+    }
+    /* The lockup: the badge from the Reins consent card (its colours swapped for the indigo ground) and the name. */
+    #end-lockup {
+      position: absolute;
+      left: 684px;
+      top: 330px;
+      width: 552px;
+      height: 150px;
+    }
+    #end-badge {
+      position: absolute;
+      left: 0;
+      top: 9px;
+      width: 132px;
+      height: 132px;
+      border-radius: 42px;
+      background: #ffffff;
+    }
+    #end-badge svg {
+      position: absolute;
+      left: 26px;
+      top: 26px;
+      width: 80px;
+      height: 80px;
+    }
+    #end-name-mask {
+      position: absolute;
+      left: 166px;
+      top: 0;
+      width: 400px;
+      height: 150px;
+      overflow: hidden;
+    }
+    #end-name {
+      position: absolute;
+      left: 0;
+      top: 0;
+      font-family: Inter, sans-serif;
+      font-size: 150px;
+      line-height: 150px;
+      font-weight: 900;
+      letter-spacing: -0.04em;
+      color: #ffffff;
+      white-space: nowrap;
+    }
+    .end-row {
+      position: absolute;
+      left: 260px;
+      width: 1400px;
+      overflow: hidden;
+      text-align: center;
+    }
+    #end-claim {
+      top: 548px;
+      height: 96px;
+    }
+    #end-claim-text {
+      font-family: Inter, sans-serif;
+      font-size: 72px;
+      line-height: 96px;
+      font-weight: 900;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+    }
+    #end-where {
+      top: 690px;
+      height: 60px;
+    }
+    #end-where-text {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 36px;
+      line-height: 60px;
+      font-weight: 400;
+      color: #ffffff;
+    }
+    #end-ptr {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    #end-ptr-pos {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 0;
+      height: 0;
+    }
+    #end-ptr-ring {
+      position: absolute;
+      left: -44px;
+      top: -44px;
+      width: 88px;
+      height: 88px;
+      border-radius: 50%;
+      border: 6px solid #ffffff;
+      opacity: 0;
+    }
+    #end-ptr-arrow {
+      position: absolute;
+      left: -6px;
+      top: -4px;
+      width: 48px;
+      height: 68px;
+      transform-origin: 6px 4px;
+    }
+  </style>
+
+  <div
+    id="root"
+    data-composition-id="end"
+    data-width="1920"
+    data-height="1080"
+    data-composition-variables='[
+      {"id":"claim","type":"string","label":"Claim","default":"You hold the reins"},
+      {"id":"where","type":"string","label":"Where to find it","default":"github.com/offensiveadhd/reins"}
+    ]'
+  >
+    <div id="end-lockup" class="clip" data-start="0.9" data-duration="4.2" data-track-index="1">
+      <div id="end-badge">
+        <!-- The pointer mark drawn on the consent card (packages/driver/src/overlay.ts). -->
+        <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M5 3.5v15l3.8-3.4 2.4 5.5 2.7-1.2-2.4-5.4h5.2z" fill="#5b5bf6" /></svg>
+      </div>
+      <div id="end-name-mask"><div id="end-name">Reins</div></div>
+    </div>
+
+    <div id="end-claim" class="clip end-row" data-start="1.7" data-duration="3.4" data-track-index="2">
+      <div id="end-claim-text" data-var-text="claim">You hold the reins</div>
+    </div>
+    <div id="end-where" class="clip end-row" data-start="2.3" data-duration="2.8" data-track-index="3">
+      <div id="end-where-text" data-var-text="where">github.com/offensiveadhd/reins</div>
+    </div>
+
+    <!-- The same pointer that pressed Stop, carried over from the page: its next click sets the mark down. -->
+    <div id="end-ptr" class="clip" data-start="0" data-duration="2.6" data-track-index="4" data-layout-ignore>
+      <div id="end-ptr-pos">
+        <div id="end-ptr-ring"></div>
+        <svg id="end-ptr-arrow" viewBox="-1.5 -1 12 17" xmlns="http://www.w3.org/2000/svg">
+          <path d="M0 0v12.2l2.9-2.7 2 4.7 1.9-.8-2-4.6h4z" fill="#16161d" stroke="#ffffff" stroke-width="0.9" stroke-linejoin="round" />
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+
+      // The pointer starts where it pressed Stop (1772, 932 on screen), travels to where the badge will be, and clicks.
+      tl.set("#end-ptr-pos", { x: 1772, y: 932 }, 0);
+      tl.to("#end-ptr-pos", { x: 748, y: 402, duration: 0.72, ease: "power2.inOut" }, 0.12);
+      tl.to("#end-ptr-arrow", { scale: 0.82, duration: 0.07, ease: "power2.out" }, 0.83);
+      tl.to("#end-ptr-arrow", { scale: 1, duration: 0.16, ease: "power2.out" }, 0.92);
+      tl.fromTo("#end-ptr-ring", { scale: 0.25, opacity: 0.7 }, { scale: 1.25, opacity: 0, duration: 0.42, ease: "power2.out" }, 0.9);
+
+      // The click sets the badge down; the name is drawn out from behind it.
+      tl.fromTo("#end-badge", { scale: 0, transformOrigin: "50% 50%" }, { scale: 1, duration: 0.42, ease: "back.out(1.7)" }, 0.9);
+      tl.fromTo("#end-name", { xPercent: -104 }, { xPercent: 0, duration: 0.5, ease: "power3.out" }, 1.02);
+
+      // The pointer steps aside, down and to the right, and leaves the frame.
+      tl.to("#end-ptr-pos", { x: 1150, y: 1140, duration: 0.8, ease: "power2.in" }, 1.5);
+
+      tl.fromTo("#end-claim-text", { yPercent: 105 }, { yPercent: 0, duration: 0.45, ease: "power3.out" }, 1.7);
+      tl.fromTo("#end-where-text", { yPercent: 105 }, { yPercent: 0, duration: 0.45, ease: "power3.out" }, 2.3);
+
+      tl.set({}, {}, 5.1);
+      window.__timelines["end"] = tl;
+    })();
+  </script>
+</template>

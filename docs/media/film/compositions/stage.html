@@ -1,0 +1,178 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+    }
+    /* The shadow is drawn from the pane's clipped shape. */
+    #stage-shadow {
+      position: absolute;
+      inset: 0;
+      filter: drop-shadow(0 22px 44px rgba(18, 18, 70, 0.34));
+    }
+    /* The pane is the window onto the page. Its shape is a clip, so it can open to the frame edges or close to a card. */
+    #stage-pane {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f5f0ea;
+      /* The shape is six numbers, each moved on its own. (A whole inset() string does not animate reliably:
+         the browser shortens it when two sides are equal, and the two ends then no longer line up.) */
+      --ct: 120px;
+      --cr: 106px;
+      --cb: 0px;
+      --cl: 106px;
+      --rt: 22px;
+      --rb: 0px;
+      clip-path: inset(var(--ct) var(--cr) var(--cb) var(--cl) round var(--rt) var(--rt) var(--rb) var(--rb));
+    }
+    /* The camera: the recording at its own size (2560 x 1440), moved and scaled inside the pane. */
+    #stage-cam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 2560px;
+      height: 1440px;
+      transform-origin: 0 0;
+    }
+    #stage-cam video {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 2560px;
+      height: 1440px;
+    }
+    /* The person's pointer, in the recording's own coordinates, so it stays on the control it clicks. */
+    #stage-ptr {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 2560px;
+      height: 1440px;
+    }
+    #stage-ptr-pos {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 0;
+      height: 0;
+    }
+    #stage-ptr-ring {
+      position: absolute;
+      left: -44px;
+      top: -44px;
+      width: 88px;
+      height: 88px;
+      border-radius: 50%;
+      border: 6px solid #16161d;
+      opacity: 0;
+    }
+    #stage-ptr-arrow {
+      position: absolute;
+      left: -6px;
+      top: -4px;
+      width: 48px;
+      height: 68px;
+      transform-origin: 6px 4px;
+    }
+  </style>
+
+  <div id="root" data-composition-id="stage" data-width="1920" data-height="1080">
+    <div id="stage-shadow">
+      <div id="stage-pane" data-layout-allow-overflow>
+        <div id="stage-cam">
+          <!-- One take of the real demo (record.mjs), cut into five runs. Times are seconds into the take. -->
+          <!-- a: the consent card and the first Allow (take 1.9 - 5.2) -->
+          <video id="stage-a" class="clip" data-start="0" data-duration="3.3" data-media-start="1.9" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
+          <!-- b: the agent builds the order, a quarter faster than it happened (take 5.2 - 12.2) -->
+          <video id="stage-b" class="clip" data-start="3.3" data-duration="5.6" data-media-start="5.2" data-playback-rate="1.25" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
+          <!-- c: Pause, two refused commands, Resume (take 12.2 - 17.6) -->
+          <video id="stage-c" class="clip" data-start="8.9" data-duration="5.4" data-media-start="12.2" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
+          <!-- d: the order asks the person; Allow; the order is placed (take 17.6 - 24.6) -->
+          <video id="stage-d" class="clip" data-start="14.3" data-duration="7" data-media-start="17.6" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
+          <!-- e: Stop (take 25.8 - 29.6) -->
+          <video id="stage-e" class="clip" data-start="21.3" data-duration="3.8" data-media-start="25.8" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
+
+          <div id="stage-ptr" class="clip" data-start="0" data-duration="25.1" data-track-index="2" data-layout-ignore>
+            <div id="stage-ptr-pos">
+              <div id="stage-ptr-ring"></div>
+              <svg id="stage-ptr-arrow" viewBox="-1.5 -1 12 17" xmlns="http://www.w3.org/2000/svg">
+                <path d="M0 0v12.2l2.9-2.7 2 4.7 1.9-.8-2-4.6h4z" fill="#16161d" stroke="#ffffff" stroke-width="0.9" stroke-linejoin="round" />
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+
+      // ---- camera states: the pane's shape, and where the recording sits inside it ----
+      // top, right, bottom, left insets; top and bottom corner radius
+      const pane = (ct, cr, cb, cl, rt, rb) => ({ "--ct": ct + "px", "--cr": cr + "px", "--cb": cb + "px", "--cl": cl + "px", "--rt": rt + "px", "--rb": rb + "px" });
+      const FULL = pane(120, 0, 0, 0, 0, 0);
+      const STATES = {
+        // The whole kiosk as a window on the ground.
+        wide: { clip: pane(120, 106, 0, 106, 22, 0), x: 106.67, y: 120, scale: 0.66667 },
+        // The consent card.
+        consent: { clip: FULL, x: -472.5, y: -150.4, scale: 1.12 },
+        // The order panel, with the menu to its left.
+        order: { clip: FULL, x: -588.8, y: -7.6, scale: 0.98 },
+        // A card on the right: the indicator and the controls above it. The agent's terminal takes the left.
+        split: { clip: pane(144, 72, 72, 1040, 22, 22), x: -692, y: -434, scale: 1 },
+        // The approval card, and the button the agent is pointing at.
+        approval: { clip: FULL, x: -788, y: -251, scale: 1.15 },
+        // The confirmation line.
+        placed: { clip: FULL, x: -1920, y: -780, scale: 1.5 },
+        // Gone: the card closes to its bottom edge.
+        closed: { clip: pane(1008, 72, 72, 1040, 22, 22), x: -692, y: -434, scale: 1 },
+      };
+      const go = (name, at, duration = 0.65, ease = "power3.inOut") => {
+        const s = STATES[name];
+        tl.to("#stage-cam", { x: s.x, y: s.y, scale: s.scale, duration, ease }, at);
+        tl.to("#stage-pane", { ...s.clip, duration, ease }, at);
+      };
+      tl.set("#stage-cam", { x: STATES.wide.x, y: STATES.wide.y, scale: STATES.wide.scale }, 0);
+      tl.set("#stage-pane", STATES.wide.clip, 0);
+
+      go("consent", 0.7); //   push in on the card that asks
+      go("wide", 3.1); //      Allow clicked at 2.71: pull back to watch the agent work
+      go("order", 6.0); //     arrive as the second drink lands and the total changes
+      go("split", 8.75); //    the indicator, with the agent's terminal beside it
+      go("approval", 13.85); // Resume clicked at 13.13: on to the action that needs the person
+      go("placed", 18.95, 0.6); // Allow clicked at 18.66: the order is in
+      go("split", 21.2); //    back to the indicator for Stop
+      go("closed", 24.5, 0.45, "power3.in");
+
+      // ---- the pointer: the path and click times logged by the recorder, in the recording's pixels ----
+      const P = (cssX, cssY) => ({ x: cssX * 2, y: cssY * 2 });
+      const move = (to, from, until) => tl.to("#stage-ptr-pos", { ...to, duration: until - from, ease: "power2.inOut" }, from);
+      const click = (at) => {
+        tl.to("#stage-ptr-arrow", { scale: 0.82, duration: 0.07, ease: "power2.out" }, at - 0.07);
+        tl.to("#stage-ptr-arrow", { scale: 1, duration: 0.16, ease: "power2.out" }, at + 0.02);
+        tl.fromTo("#stage-ptr-ring", { scale: 0.25, opacity: 0.55 }, { scale: 1.25, opacity: 0, duration: 0.42, ease: "power2.out" }, at);
+      };
+      tl.set("#stage-ptr-pos", P(1274, 714), 0);
+      move(P(805.5, 477), 1.45, 2.35); //   to Allow on the consent card
+      click(2.71);
+      move(P(700, 678), 3.3, 3.86); //      out of the agent's way
+      move(P(1171.5, 683), 9.05, 9.85); //  to Pause
+      click(10.13);
+      click(13.13); //                      Resume, same place
+      move(P(760, 676), 13.91, 14.51);
+      move(P(806.5, 395), 17.44, 18.29); // to Allow on the approval card
+      click(18.66);
+      move(P(720, 676), 18.82, 19.47);
+      move(P(1232, 683), 21.47, 22.27); //  to Stop
+      click(22.62);
+      // The end card carries the pointer on from here: it starts on this same spot.
+      tl.set("#stage-ptr-pos", { opacity: 0 }, 24.4);
+
+      tl.set({}, {}, 25.1);
+      window.__timelines["stage"] = tl;
+    })();
+  </script>
+</template>

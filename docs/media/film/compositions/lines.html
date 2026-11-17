@@ -1,0 +1,82 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+    }
+    /* One line at a time, in the band above the page. It rises from behind the band's lower edge and leaves upward. */
+    .lines-row {
+      position: absolute;
+      left: 106px;
+      top: 18px;
+      width: 1708px;
+      height: 88px;
+      overflow: hidden;
+    }
+    .lines-text {
+      position: absolute;
+      left: 0;
+      top: 0;
+      height: 88px;
+      font-family: Inter, sans-serif;
+      font-size: 64px;
+      line-height: 88px;
+      font-weight: 900;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+      white-space: nowrap;
+    }
+  </style>
+
+  <div
+    id="root"
+    data-composition-id="lines"
+    data-width="1920"
+    data-height="1080"
+    data-composition-variables='[
+      {"id":"line1","type":"string","label":"Line 1: the agent asks","default":"An AI agent asks to drive your app"},
+      {"id":"line2","type":"string","label":"Line 2: it drives","default":"You say yes. It drives."},
+      {"id":"line3","type":"string","label":"Line 3: pause","default":"Pause. Its actions are held."},
+      {"id":"line4","type":"string","label":"Line 4: the order asks","default":"Placing the order waits for you"},
+      {"id":"line5","type":"string","label":"Line 5: stop","default":"Stop. Its access is gone."}
+    ]'
+  >
+    <div id="lines-1" class="clip lines-row" data-start="0" data-duration="3.2" data-track-index="1">
+      <div id="lines-1-text" class="lines-text" data-var-text="line1">An AI agent asks to drive your app</div>
+    </div>
+    <div id="lines-2" class="clip lines-row" data-start="3.3" data-duration="5.5" data-track-index="1">
+      <div id="lines-2-text" class="lines-text" data-var-text="line2">You say yes. It drives.</div>
+    </div>
+    <div id="lines-3" class="clip lines-row" data-start="9.15" data-duration="4.75" data-track-index="1">
+      <div id="lines-3-text" class="lines-text" data-var-text="line3">Pause. Its actions are held.</div>
+    </div>
+    <div id="lines-4" class="clip lines-row" data-start="14.35" data-duration="6.85" data-track-index="1">
+      <div id="lines-4-text" class="lines-text" data-var-text="line4">Placing the order waits for you</div>
+    </div>
+    <div id="lines-5" class="clip lines-row" data-start="21.6" data-duration="3" data-track-index="1">
+      <div id="lines-5-text" class="lines-text" data-var-text="line5">Stop. Its access is gone.</div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // [text, start, end]: rise in over 0.4 s, hold still, leave upward in the last 0.22 s.
+      const rows = [
+        ["#lines-1-text", 0, 3.2],
+        ["#lines-2-text", 3.3, 8.8],
+        ["#lines-3-text", 9.15, 13.9],
+        ["#lines-4-text", 14.35, 21.2],
+        ["#lines-5-text", 21.6, 24.6],
+      ];
+      rows.forEach(([text, start, end], i) => {
+        // The first line is already there on frame 0: the opening frame is the poster.
+        if (i === 0) tl.set(text, { yPercent: 0 }, 0);
+        else tl.fromTo(text, { yPercent: 105 }, { yPercent: 0, duration: 0.4, ease: "power3.out" }, start);
+        tl.fromTo(text, { yPercent: 0 }, { yPercent: -105, duration: 0.2, ease: "power2.in", immediateRender: false }, end - 0.24);
+      });
+      tl.set({}, {}, 24.7);
+      window.__timelines["lines"] = tl;
+    })();
+  </script>
+</template>

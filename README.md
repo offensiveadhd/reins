@@ -28,11 +28,23 @@ and a kiosk can lock it down to a fixed allowlist.
 ## See it run
 
 <p align="center">
+  <a href="docs/media/reins-demo.mp4"><img src="docs/media/reins-demo.gif" width="800" alt="A 30-second film of the Brew Kiosk demo. The page asks before the agent Barista AI may attach, and the person allows it. The agent adds a latte and two mochas and types a name. The person presses Pause, and the agent's next two commands come back refused. Placing the order waits for the person, who allows it, and the order is placed. The person presses Stop, and the agent's access is gone."></a>
+</p>
+
+One real session of the Brew Kiosk demo in this repository, recorded in Chromium. The
+agent works through the hub, and Allow, Pause, Resume and Stop are real clicks. Select
+the picture for the [full-size video](docs/media/reins-demo.mp4) (1080p, no sound). To
+run it yourself, see [Try the demo](#try-the-demo). How the film was made is in
+[docs/media/film](docs/media/film).
+
+<details>
+<summary>Five moments as stills</summary>
+
+<p align="center">
   <img src="docs/media/demo-reel.svg" width="800" alt="Five moments from the Brew Kiosk demo: the page asks before an agent may attach; the agent moves its cursor and shows a toast and a highlight; the order is filled in and a chart is shown; a sensitive action waits for the person; Pause and Stop stay reachable above a modal dialog.">
 </p>
 
-Five moments from the Brew Kiosk demo in this repository, captured in Chromium. To run
-it yourself, see [Try the demo](#try-the-demo).
+</details>
 
 ## How it works
 

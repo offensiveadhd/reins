@@ -1,0 +1,110 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+    }
+    /* The agent's side: what its process printed during the take, word for word (long lines wrapped after "->"). */
+    .agent-slot {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    .agent-panel {
+      position: absolute;
+      left: 106px;
+      top: 144px;
+      width: 894px;
+      height: 864px;
+      padding: 34px 36px;
+      border-radius: 22px;
+      background: #16161d;
+      color: #f1f1f6;
+      box-shadow: 0 22px 44px rgba(18, 18, 70, 0.34);
+    }
+    .agent-head {
+      font-family: Inter, sans-serif;
+      font-size: 26px;
+      line-height: 1;
+      font-weight: 700;
+      color: #a3a4b5;
+      padding-bottom: 26px;
+      margin-bottom: 30px;
+      border-bottom: 2px solid #2c2c38;
+    }
+    .agent-line {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      line-height: 46px;
+      font-weight: 400;
+      white-space: pre;
+      font-variant-ligatures: none;
+      margin-bottom: 14px;
+    }
+    .agent-line.is-old {
+      color: #a3a4b5;
+    }
+    .agent-ok {
+      color: #16a34a;
+      font-weight: 700;
+    }
+    .agent-held {
+      color: #d97706;
+      font-weight: 700;
+    }
+    .agent-code {
+      color: #d97706;
+      font-weight: 700;
+    }
+  </style>
+
+  <div id="root" data-composition-id="agent" data-width="1920" data-height="1080">
+    <!-- 1: the person pauses; the agent's next two commands come back refused. -->
+    <div id="agent-1" class="clip agent-slot" data-start="8.8" data-duration="5.4" data-track-index="1">
+      <div id="agent-1-panel" class="agent-panel">
+        <div class="agent-head">Barista AI, the agent's own terminal</div>
+        <div class="agent-line is-old"><span class="agent-ok">ok  </span> ui.click #menu.latte</div>
+        <div class="agent-line is-old"><span class="agent-ok">ok  </span> ui.type #customer.name</div>
+        <div id="agent-1-a" class="agent-line"><span class="agent-held">held</span> cursor.move #order.submit -&gt;
+  <span class="agent-code">E_PAUSED</span>: the user paused agent control</div>
+        <div id="agent-1-b" class="agent-line"><span class="agent-held">held</span> act order.submit -&gt;
+  <span class="agent-code">E_PAUSED</span>: the user paused agent control</div>
+      </div>
+    </div>
+
+    <!-- 2: the person stops the agent; its next command finds nothing to talk to. -->
+    <div id="agent-2" class="clip agent-slot" data-start="21.25" data-duration="3.85" data-track-index="1">
+      <div id="agent-2-panel" class="agent-panel">
+        <div class="agent-head">Barista AI, the agent's own terminal</div>
+        <div class="agent-line is-old"><span class="agent-ok">ok  </span> act order.submit -&gt;
+  {"id":"A-101","total":14.3}</div>
+        <div class="agent-line is-old"><span class="agent-ok">ok  </span> show.toast</div>
+        <div id="agent-2-a" class="agent-line"><span class="agent-held">held</span> act cart.add espresso -&gt;
+  <span class="agent-code">E_NOT_ATTACHED</span>: surface s32 is not attached</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      const OFF = -1040;
+      // Slide in from the left once the page's pane has cleared that side; leave the same way.
+      tl.fromTo("#agent-1-panel", { x: OFF }, { x: 0, duration: 0.5, ease: "power3.out" }, 9.1);
+      tl.fromTo("#agent-1-panel", { x: 0 }, { x: OFF, duration: 0.4, ease: "power3.in", immediateRender: false }, 13.78);
+      tl.fromTo("#agent-2-panel", { x: OFF }, { x: 0, duration: 0.5, ease: "power3.out" }, 21.55);
+      tl.fromTo("#agent-2-panel", { x: 0 }, { x: OFF, duration: 0.42, ease: "power3.in", immediateRender: false }, 24.5);
+
+      // Each refusal is printed at the moment the agent got it in the take.
+      const print = (line, at) => tl.fromTo(line, { opacity: 0 }, { opacity: 1, duration: 0.05, ease: "none" }, at);
+      print("#agent-1-a", 10.92);
+      print("#agent-1-b", 11.43);
+      print("#agent-2-a", 23.34);
+
+      tl.set({}, {}, 25.1);
+      window.__timelines["agent"] = tl;
+    })();
+  </script>
+</template>
