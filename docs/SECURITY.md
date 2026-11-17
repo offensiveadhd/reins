@@ -65,6 +65,7 @@ app's guardrails hold even behind a misconfigured hub.
 | T32 | An agent session that disconnects | Leave an attach prompt standing for an agent that is gone | The hub sends the surface `detach {why:"agent"}`, which withdraws the prompt | 11 |
 | T33 | Hostile page content | Drive the operator's terminal with escape sequences printed by the agent CLI | Control characters in page text are printed escaped | 14 |
 | T34 | A web page using DNS rebinding | Read the demo page, and the surface key it serves, from a hostile name | The demo server refuses a `Host` that is not a loopback name with its port | 1 |
+| T35 | A web page that embeds the app in a frame | Cover or overlay the consent prompt and the indicator with its own content, or place the frame under a click the person is about to make, so that a request is approved, or an agent stays attached, without the person seeing it | The driver does not connect inside a frame: `connect()` fails with `E_DENIED` before anything is sent to the hub or shown, unless the app's policy sets `framed` | 10, 11 |
 
 ## What Reins does not protect against
 
@@ -80,6 +81,11 @@ app's guardrails hold even behind a misconfigured hub.
   the page to the hub, where the page's source is out of the attacker's reach: a
   packaged kiosk app, not a page any local process can download. The demo serves its
   key over loopback for convenience and says so.
+- **A page that chose to run inside a frame.** With `policy.framed` the driver connects
+  in a framed page, and it cannot see what the embedding page draws over the prompt or
+  the indicator (T35). Set it only for a page whose embedders you control, and enforce
+  that with a `Content-Security-Policy: frame-ancestors` header. A page that is never
+  meant to be framed should send `frame-ancestors 'none'` in any case, as the demo does.
 - **A page with no key, in front of a fake hub.** The page cannot tell. Reins makes
   the situation visible and never silent (T8), but the person still has to refuse
   the prompt.
@@ -129,7 +135,8 @@ behaviour here is still changing, so test your target browser.
   Access applies. The user is asked to allow the site to reach apps on the device
   (permission `loopback-network`). Chrome announced WebSocket coverage for version
   147; expect the prompt. A cross-origin iframe also needs
-  `allow="loopback-network"` from its embedder. Public pages on plain `http:` are
+  `allow="loopback-network"` from its embedder, and the driver connects inside a frame
+  only with `policy.framed` (T35). Public pages on plain `http:` are
   refused without a prompt.
 - **Firefox**: loopback counts as a secure origin for mixed content. WebSocket
   behaviour was not verified.

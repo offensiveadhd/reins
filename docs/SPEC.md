@@ -657,6 +657,7 @@ A `Policy` (see `protocol.ts`) is a profile plus overrides. Three profiles exist
 | scopes | all | all | observe, act, cursor, show |
 | exposure | auto | auto | annotated |
 | raw coordinates | yes | yes | no |
+| a page inside a frame (`framed`) | refused | refused | refused |
 | navigation | same origin | same origin | off |
 | user controls | pause, stop | pause, stop | pause |
 | remember approvals (`consent.remember`) | session | never | never |
@@ -673,7 +674,17 @@ name first, then the longest matching `prefix.*`. Without one it uses
 **Two enforcement points.** The hub evaluates its own policy on every request and
 either refuses, forwards, or forwards with `c:1`. The surface evaluates the app's
 policy and takes the stricter of its decision and `c:1`. Rate limits and grant expiry
-are the hub's job. Exposure, privacy, consent and human control are the surface's.
+are the hub's job. Exposure, privacy, frames, consent and human control are the
+surface's.
+
+**Frames.** A page inside a frame is not in charge of what the person sees of it. The
+page around the frame can cover or overlay any part of it, the consent prompt and the
+indicator included, and the framed page cannot tell. A driver whose document is not the
+top-level document of its tab (`window.top !== window.self`) MUST NOT connect to a hub
+unless the app's policy sets `framed: true`. Its `connect()` fails with `E_DENIED`
+before anything is sent to the hub or added to the page. No profile sets `framed`. An
+app that sets it SHOULD also say which pages may embed it, with a
+`Content-Security-Policy: frame-ancestors` header.
 
 **Consent.** A prompt names the agent, the scopes or the action, and shows the
 arguments as text. It lives in a closed shadow root owned by the driver and accepts
@@ -1025,6 +1036,8 @@ interface ConsentRequest { kind: 'attach' | 'action'; agent: AgentInfo; scopes?:
 
 Actions, views and state are registered before `connect()`. `createDriver` throws
 when the profile is `kiosk` and the driver would dial a hub without a `key`.
+`connect()` rejects with `E_DENIED`, and connects to nothing, in a page inside a frame
+whose policy does not set `framed` (section 12).
 
 ### `@reins/agent` (Node and browser)
 

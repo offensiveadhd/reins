@@ -77,6 +77,11 @@ function serve(link: Link): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any
   return { link, frames, send, code, ok, attach, helloP };
 }
 
+/** Play the hub on one end of a link: `helloP` resolves when a driver on the other end says hello. */
+export function serveSurface(link: Link): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any> } {
+  return serve(link);
+}
+
 /** A driver connected over an app-built link (a verified hub). */
 export async function connectSurface(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void): Promise<HubSide> {
   const [mine, hubSide] = linkPair();

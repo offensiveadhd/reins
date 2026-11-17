@@ -2,10 +2,10 @@
 // Surface conformance (SPEC 7, 9, 10, 12): the reference driver in happy-dom, driven by a
 // hub played with hand-built frames over an in-memory link.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ReinsError, applyOps } from '@reins/core';
+import { ReinsError, applyOps, linkPair } from '@reins/core';
 import { createDriver } from '@reins/driver';
 import type { ConsentRequest, Driver } from '@reins/driver';
-import { ALL_SCOPES, connectSurface, connectUnverified } from './lib/surface-hub.js';
+import { ALL_SCOPES, connectSurface, connectUnverified, serveSurface } from './lib/surface-hub.js';
 import type { HubSide } from './lib/surface-hub.js';
 
 let h: HubSide | undefined;
@@ -519,6 +519,45 @@ describe('SPEC 8 and 12: attach, consent and human control on the surface', () =
     h = await connectSurface({}, (d) => d.action({ name: 'bulk.set', description: 'Set many', risk: 'sensitive', params: { type: 'object', properties: { v: { type: 'array', items: { type: 'integer' } } } } }, () => 'ok'));
     await h.attach();
     expect(await h.code('act', { a: 'bulk.set', args: { v: Array.from({ length: 41 }, (_, i) => i) } })).toBe('E_TOO_LARGE');
+  });
+});
+
+describe('SPEC 12: a page inside a frame', () => {
+  /** The body of a document inside an iframe of the test page. */
+  function framedBody(): HTMLElement {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = '<button>Pay</button>';
+    return doc.body;
+  }
+
+  it('SF-FRAME-1 a driver inside a frame does not connect: connect() is E_DENIED, no hello is sent and nothing is added to the page', async () => {
+    const root = framedBody();
+    const before = root.ownerDocument.documentElement.outerHTML;
+    for (const policy of ['open', 'guarded', { profile: 'kiosk' as const }]) {
+      const [mine, hubSide] = linkPair();
+      const hub = serveSurface(hubSide);
+      const d = createDriver({ app: { id: 'test-app', name: 'Test App', version: '1.0.0' }, policy, reconnect: false, link: mine, root });
+      try {
+        const err = await d.connect().catch((e) => e);
+        expect(err.code, JSON.stringify(policy)).toBe('E_DENIED');
+        const hello = await Promise.race([hub.helloP, new Promise((r) => setTimeout(() => r('none'), 50))]);
+        expect(hello).toBe('none');
+        expect(d.status).toBe('idle');
+      } finally {
+        d.disconnect();
+      }
+    }
+    expect(root.ownerDocument.documentElement.outerHTML).toBe(before);
+  });
+
+  it('SF-FRAME-2 with policy.framed a driver inside a frame connects and serves an agent', async () => {
+    h = await connectSurface({ policy: { profile: 'open', framed: true }, root: framedBody() });
+    expect(h.hello).toMatchObject({ t: 'hello', role: 'surface' });
+    await h.attach(['observe']);
+    const o = await h.ok('observe');
+    expect(node(o, (n) => n.role === 'button' && n.name === 'Pay')).toBeTruthy();
   });
 });
 

@@ -376,11 +376,11 @@ const methods = {
 const policy = {
   title: 'Policy profiles and action decisions',
   spec: 'SPEC.md section 12 table and "Action decisions"; strictness allow < confirm < deny (section 12 "Two enforcement points": the stricter decision)',
-  note: '"navigation: same origin" is checked as a non-empty nav prefix list that admits a same-origin path; "off" as an empty list. "user controls" maps to human.pause and human.stop. The kiosk attach entry "allow, with a provisioned agent" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.',
+  note: '"navigation: same origin" is checked as a non-empty nav prefix list that admits a same-origin path; "off" as an empty list. "user controls" maps to human.pause and human.stop. "a page inside a frame: refused" is framed == false. The kiosk attach entry "allow, with a provisioned agent" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.',
   profiles: {
-    open: { attach: 'allow', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'confirm' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], exposure: 'auto', coordinates: true, navigation: 'same origin', controls: { pause: true, stop: true } },
-    guarded: { attach: 'confirm', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'deny' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], exposure: 'auto', coordinates: true, navigation: 'same origin', controls: { pause: true, stop: true } },
-    kiosk: { attach: 'allow', risk: { safe: 'allow', sensitive: 'deny', dangerous: 'deny' }, scopes: ['observe', 'act', 'cursor', 'show'], exposure: 'annotated', coordinates: false, navigation: 'off', controls: { pause: true, stop: false } },
+    open: { attach: 'allow', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'confirm' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true } },
+    guarded: { attach: 'confirm', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'deny' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true } },
+    kiosk: { attach: 'allow', risk: { safe: 'allow', sensitive: 'deny', dangerous: 'deny' }, scopes: ['observe', 'act', 'cursor', 'show'], exposure: 'annotated', coordinates: false, framed: false, navigation: 'off', controls: { pause: true, stop: false } },
   },
   defaults: {
     open: { remember: 'session', consentTimeoutMs: 60000, yieldMs: 600, ttlMs: 8 * 3600000, idleMs: 30 * 60000, rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2 }, pointerRate: 4000 },

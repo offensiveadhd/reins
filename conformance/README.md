@@ -184,6 +184,7 @@ says; each carries a `// SPEC MISMATCH:` comment.
 | POL-3 | 12 | Consent prompts: one per agent, four in total (E_BUSY); unanswered is a refusal; arguments over 40 entries, depth 4 or 2000 code points are E_TOO_LARGE; remember: session covers the action name with any arguments. | SF-CON-1, SF-CON-2, SF-CON-3, SF-CON-4, SF-ACT-6, SF-CON-7, SF-ACT-8 |
 | POL-4 | 12 | Human control: indicator, Pause, Stop revokes the grant with evt grant revoked. | SF-CTL-1, SF-CTL-2, S14.11 |
 | POL-5 | 12 | Cool-off: after a refusal or timeout the same agent is refused with E_RATE, 2 s doubling to 60 s; three refusals in a row revoke the grant; later attaches need approval. | SF-CON-6 |
+| POL-6 | 12 | A driver in a page inside a frame does not connect to a hub: connect() fails with E_DENIED before anything is sent or shown, unless policy.framed; no profile sets it. | SF-FRAME-1, SF-FRAME-2, VEC-POLICY |
 | HUB-1 | 13 | One token bucket per credential, surface and scope, shared by its sessions; hub.info and surfaces.list share a bucket per credential (10/s, burst 20); over a limit E_RATE. | RL-1, RL-2, RL-3 |
 | HUB-2 | 13 | Capacity: 64 surfaces, 32 agents, 4 sessions per credential, 8 streams per agent; beyond that E_BUSY. | CAP-1, CAP-2, CAP-3 |
 | HUB-3 | 13 | Without a live observe grant the SurfaceInfo is reduced; changed events go only to grant holders; hub.info counts only what the agent may see. | GR-15, GR-16, GR-19 |

@@ -498,6 +498,12 @@ class ReinsDriver implements Driver {
 
   connect(): Promise<void> {
     if (this.#connecting) return this.#connecting;
+    // Inside a frame the embedding page decides what the person sees: it can cover or overlay
+    // the consent prompt and the indicator, and the driver cannot tell. So a framed page stays
+    // off the hub altogether, before anything is sent or shown, unless the app's policy opts in.
+    if (!this.#policy.framed && this.#framed) {
+      return Promise.reject(new ReinsError('E_DENIED', 'this page is inside a frame, where the page around it could cover the consent prompt; open it in its own tab, or set policy.framed'));
+    }
     try {
       this.#manifest = this.#buildManifest();
     } catch (e) {
@@ -513,6 +519,15 @@ class ReinsDriver implements Driver {
     this.#connecting.catch(() => {});
     void this.#tryOpen();
     return this.#connecting;
+  }
+
+  /** The driver's document is not the top-level one of its tab. A window that cannot be asked counts as framed. */
+  get #framed(): boolean {
+    try {
+      return this.#win.top !== this.#win;
+    } catch {
+      return true;
+    }
   }
 
   get #ownsSocket(): boolean {

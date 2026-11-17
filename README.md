@@ -171,6 +171,11 @@ prove themselves to each other and the session is sealed. Without one the driver
 treats the hub as unverified: it always asks the person before an agent attaches, and
 the kiosk profile refuses to start.
 
+The driver connects only in a page that is the top-level document of its tab. Inside a
+frame, the page around it could cover the consent prompt and the indicator, so
+`connect()` fails there with `E_DENIED`. A page that is embedded on purpose, by pages
+you control, opts in with `policy: { profile: 'guarded', framed: true }`.
+
 Mark the elements an agent should see by name with `data-reins-id="cart.checkout"`.
 Use `data-reins="ignore"` to hide a subtree and `data-reins="private"` for anything an
 agent must never read. Password, card and one-time-code fields are private
@@ -314,6 +319,7 @@ The indicator stays reachable when the app opens a modal dialog:
 | scopes | all | all | observe, act, cursor, show |
 | what the tree exposes | interactive elements | interactive elements | annotated elements only |
 | navigation | same origin | same origin | off |
+| a page inside a frame | refused, unless `framed` | refused, unless `framed` | refused, unless `framed` |
 | person's controls | pause, stop | pause, stop | pause |
 
 The hub has a policy of its own. A request has to pass both.

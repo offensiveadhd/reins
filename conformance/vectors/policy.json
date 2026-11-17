@@ -3,7 +3,7 @@
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "Policy profiles and action decisions",
   "spec": "SPEC.md section 12 table and \"Action decisions\"; strictness allow < confirm < deny (section 12 \"Two enforcement points\": the stricter decision)",
-  "note": "\"navigation: same origin\" is checked as a non-empty nav prefix list that admits a same-origin path; \"off\" as an empty list. \"user controls\" maps to human.pause and human.stop. The kiosk attach entry \"allow, with a provisioned agent\" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.",
+  "note": "\"navigation: same origin\" is checked as a non-empty nav prefix list that admits a same-origin path; \"off\" as an empty list. \"user controls\" maps to human.pause and human.stop. \"a page inside a frame: refused\" is framed == false. The kiosk attach entry \"allow, with a provisioned agent\" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.",
   "profiles": {
     "open": {
       "attach": "allow",
@@ -22,6 +22,7 @@
       ],
       "exposure": "auto",
       "coordinates": true,
+      "framed": false,
       "navigation": "same origin",
       "controls": {
         "pause": true,
@@ -45,6 +46,7 @@
       ],
       "exposure": "auto",
       "coordinates": true,
+      "framed": false,
       "navigation": "same origin",
       "controls": {
         "pause": true,
@@ -66,6 +68,7 @@
       ],
       "exposure": "annotated",
       "coordinates": false,
+      "framed": false,
       "navigation": "off",
       "controls": {
         "pause": true,
