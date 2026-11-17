@@ -237,9 +237,27 @@ every method that takes `s`: `E_NO_SURFACE`, with the same message. Params that 
 put in canonical JSON (section 7), because they are nested more than 100 levels deep, are
 refused with `E_BAD_ARGS` and not forwarded.
 
-A request waits `reqTimeoutMs` for its answer, plus `consentTimeoutMs` when a consent
-prompt may be involved (`surface.attach`, `act`). On timeout the asker gets
-`E_TIMEOUT`. When a surface disconnects, its pending requests fail with `E_GONE`.
+A request waits `reqTimeoutMs` for its answer. Where a consent prompt may be involved
+the wait is longer: the hub gives the surface `consentTimeoutMs` more (`attach`,
+`act`), and an agent gives the hub one `reqTimeoutMs` more than that (`surface.attach`,
+`act`), which is 2 × `reqTimeoutMs` + `consentTimeoutMs`, 90 s with the default limits.
+The agent so outwaits the hub, and how a slow prompt ended is the hub's answer, not
+the agent's own timer. On timeout the asker gets `E_TIMEOUT`. When a surface
+disconnects, its pending requests fail with `E_GONE`.
+
+`E_TIMEOUT` on `surface.attach` or `act` says that the surface did not answer within
+the hub's wait. A prompt nobody answers ends as `E_CONSENT` after
+`consent.timeoutMs`, which is normally well inside that wait. It is not when the prompt
+first waited its turn behind another one (each prompt gets its full
+`consent.timeoutMs` from the moment it is shown), when the app set
+`consent.timeoutMs` above the hub's `consentTimeoutMs`, or when the page ran its
+timers late, as a browser may make a tab in the background do. In each case nobody
+approved the request. The prompt can still be on the page, though, and a request
+approved there later still takes effect: an action runs. An agent SHOULD treat this
+`E_TIMEOUT` as a prompt nobody answered: ask the person to bring the page to the
+front, then ask again. While the earlier prompt is up the new request is answered
+`E_BUSY`. Before repeating an action that is not safe to run twice, the agent SHOULD
+observe whether it ran.
 
 Events are `evt {topic, d}`. A surface addresses one agent with `ag`, or omits it to
 reach every attached agent. The hub adds `s` when it relays, and relays an event only to
