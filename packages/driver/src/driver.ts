@@ -1400,7 +1400,9 @@ class ReinsDriver implements Driver {
     const entry = this.#actions.get(a);
     if (!entry) bad('unknown action');
     const args = get(p, 'args');
-    const err = validate(entry.def.params, args);
+    // No `args` means no arguments. The handler is then given {}, so {} is what the schema
+    // is asked about: an action that requires nothing runs, a required property fails by name.
+    const err = validate(entry.def.params, args === undefined ? {} : args);
     if (err) bad(err);
     let d = decideAction(this.#policy, entry.def);
     if (f.c === 1) d = stricter(d, 'confirm');
@@ -1440,7 +1442,10 @@ class ReinsDriver implements Driver {
     const name = reqStr(p, 'view', 64);
     const entry = this.#views.get(name);
     if (!entry) bad('unknown view');
-    const data = get(p, 'data');
+    const given = get(p, 'data');
+    // No `data` for a view that takes an object is {}, as for `act`. A view without a
+    // schema, or one whose data is not an object, keeps the missing value.
+    const data = given === undefined && entry.def.params?.type === 'object' ? {} : given;
     const err = validate(entry.def.params, data);
     if (err) bad(err);
     return this.#queue.push(async () => {

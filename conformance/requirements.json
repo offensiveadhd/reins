@@ -509,11 +509,12 @@
   {
     "id": "M-2",
     "section": "9",
-    "text": "act: unknown action and schema failures are E_BAD_ARGS; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT.",
+    "text": "act: unknown action and schema failures are E_BAD_ARGS; a request without args is validated as {}; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT.",
     "tests": [
       "SF-ACT-1 an unknown action, args failing the schema and undeclared properties are E_BAD_ARGS; the handler does not run",
       "SF-ACT-2 decisions follow the risk tier of each profile: allow runs, confirm asks, deny is E_DENIED",
-      "SF-ACT-3 a request carrying c:1 shows a consent prompt even for an allowed action; a refusal is E_CONSENT"
+      "SF-ACT-3 a request carrying c:1 shows a consent prompt even for an allowed action; a refusal is E_CONSENT",
+      "SF-ACT-9 act without args is validated as {}: an action that requires nothing runs with {}, a missing required property is E_BAD_ARGS with its path"
     ]
   },
   {
@@ -555,9 +556,10 @@
   {
     "id": "M-6",
     "section": "9",
-    "text": "show.view validates data against the view schema before rendering.",
+    "text": "show.view validates data against the view schema before rendering; a request without data is validated as {} when the schema is an object.",
     "tests": [
-      "SF-SHOW-1 show.view validates data against the view schema before calling the renderer"
+      "SF-SHOW-1 show.view validates data against the view schema before calling the renderer",
+      "SF-SHOW-2 show.view without data is validated as {} when the view schema is an object, and the renderer gets {}"
     ]
   },
   {

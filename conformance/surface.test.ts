@@ -247,6 +247,23 @@ describe('SPEC 9: act', () => {
     expect(calls).toEqual([{ sku: 'latte', qty: 2 }]);
   });
 
+  it('SF-ACT-9 act without args is validated as {}: an action that requires nothing runs with {}, a missing required property is E_BAD_ARGS with its path', async () => {
+    const calls: unknown[] = [];
+    h = await connectSurface({}, (d) => {
+      shop(d, calls);
+      d.action({ name: 'lab.reset', description: 'Reset', risk: 'safe', params: { type: 'object', properties: { keep: { type: 'boolean' } } } }, (args) => {
+        calls.push(args);
+        return 'reset';
+      });
+    });
+    await h.attach();
+    expect(await h.ok('act', { a: 'lab.reset' })).toMatchObject({ result: 'reset' });
+    expect(calls).toEqual([{}]);
+    const r = await h.send('act', { a: 'cart.add' });
+    expect([r.e.code, r.e.msg]).toEqual(['E_BAD_ARGS', '$.sku: required']);
+    expect(calls.length).toBe(1);
+  });
+
   it('SF-ACT-2 decisions follow the risk tier of each profile: allow runs, confirm asks, deny is E_DENIED', async () => {
     const want: Record<string, Record<string, string>> = {
       open: { 'cart.add': 'run', 'order.submit': 'ask', 'admin.refund': 'ask' },
@@ -580,6 +597,21 @@ describe('SPEC 9: ui, cursor, show, nav and streams on the surface', () => {
     expect(await h.code('show.view', { view: 'chart', data: { title: 'T', extra: 1 } })).toBe('E_BAD_ARGS');
     expect(render).not.toHaveBeenCalled();
     expect(await h.ok('show.view', { view: 'chart', data: { title: 'T' } })).toEqual({ result: 'drawn' });
+  });
+
+  it('SF-SHOW-2 show.view without data is validated as {} when the view schema is an object, and the renderer gets {}', async () => {
+    const seen: unknown[] = [];
+    h = await connectSurface({}, (d) =>
+      d
+        .view({ name: 'chart', description: 'Chart', params: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] } }, (data) => void seen.push(data))
+        .view({ name: 'legend', description: 'Legend', params: { type: 'object', properties: { compact: { type: 'boolean' } } } }, (data) => void seen.push(data)),
+    );
+    await h.attach();
+    expect(await h.ok('show.view', { view: 'legend' })).toEqual({});
+    expect(seen).toEqual([{}]);
+    const r = await h.send('show.view', { view: 'chart' });
+    expect([r.e.code, r.e.msg]).toEqual(['E_BAD_ARGS', '$.title: required']);
+    expect(seen.length).toBe(1);
   });
 
   it('SF-NAV-1 nav.go must be same-origin http(s) under a policy.nav prefix, else E_DENIED', async () => {

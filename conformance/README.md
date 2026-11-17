@@ -157,11 +157,11 @@ says; each carries a `// SPEC MISMATCH:` comment.
 | GR-7 | 8 | A grant ends on detach, disconnect, expiry, idleMs or revocation, and each side is told as the section 8 table says. | GR-5, GR-6, GR-10, GR-11, GR-12, SF-CTL-2 |
 | GR-8 | 8 | Without a live grant: E_NOT_ATTACHED; outside the grant scopes: E_SCOPE. | GR-13, SF-SCOPE-1 |
 | M-1 | 9 | Each method needs the scope in the section 9 table. | VEC-SCOPE |
-| M-2 | 9 | act: unknown action and schema failures are E_BAD_ARGS; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT. | SF-ACT-1, SF-ACT-2, SF-ACT-3 |
+| M-2 | 9 | act: unknown action and schema failures are E_BAD_ARGS; a request without args is validated as {}; deny is E_DENIED; confirm or c:1 prompts, a refusal is E_CONSENT. | SF-ACT-1, SF-ACT-2, SF-ACT-3, SF-ACT-9 |
 | M-3 | 9 | An act result is JSON of at most 32 KiB, else E_TOO_LARGE; a value JSON cannot hold is E_INTERNAL; a throwing handler yields a generic E_INTERNAL unless it throws a ReinsError. | SF-ACT-4, SF-ACT-5, SF-ACT-7 |
 | M-4 | 9 | ui.click, ui.type, ui.select and ui.key behave as described; disabled, unknown, unexposed or read-only targets are E_NO_TARGET; Tab never focuses a private field; ui.* never takes coordinates. | SF-UI-1, SF-UI-2, SF-UI-3, SF-UI-4, SF-UI-5, SF-UI-6 |
 | M-5 | 9 | cursor.set label at most 40 characters, colour matches COLOR_PATTERN; raw coordinates and stream.open need policy.coordinates. | SF-CUR-1, SF-CUR-2, ST-6 |
-| M-6 | 9 | show.view validates data against the view schema before rendering. | SF-SHOW-1 |
+| M-6 | 9 | show.view validates data against the view schema before rendering; a request without data is validated as {} when the schema is an object. | SF-SHOW-1, SF-SHOW-2 |
 | M-7 | 9 | nav.go is same-origin http(s) under a policy.nav prefix, else E_DENIED. | SF-NAV-1, VEC-POLICY |
 | M-8 | 9 | read returns visible text, at most max characters (default 2000, cap 8000), without private or ignored subtrees. | SF-OBS-10, SF-OBS-11 |
 | M-9 | 9 | While paused every method outside READ_ONLY_METHODS fails with E_PAUSED. | SF-CTL-1, VEC-SCOPE |

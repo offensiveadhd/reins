@@ -403,7 +403,10 @@ Agent side. All but the first two and `stream.close` take `s`.
 Surface behaviour:
 
 - **act.** Unknown action: `E_BAD_ARGS`. Args are validated against the action's
-  schema (`E_BAD_ARGS` with the failing path). Policy decides by the action's risk and
+  schema (`E_BAD_ARGS` with the failing path). A request without `args` carries no
+  arguments: it is validated as `{}`, which is also what the handler is given, so an
+  action that requires no property runs and a missing required property is reported
+  by its path. Policy decides by the action's risk and
   overrides: `deny` is `E_DENIED`; `confirm`, or a request carrying `c:1`, shows a
   consent prompt and a refusal is `E_CONSENT`. Then the handler runs. Its result MUST
   be JSON and at most 32 KiB: a larger one is `E_TOO_LARGE`, a value JSON cannot hold
@@ -433,7 +436,9 @@ Surface behaviour:
 - **show.toast / show.highlight / show.clear.** Driver-rendered overlays. Text is
   always inserted as text.
 - **show.view.** Validates `data` against the view's schema and calls the app's
-  renderer. This is how data reaches the screen without passing through a model.
+  renderer. A request without `data`, for a view whose schema is an object, is
+  validated as `{}` and the renderer is given `{}`. This is how data reaches the
+  screen without passing through a model.
 - **nav.go.** Resolves `url` against the page. It MUST be same-origin, `http:` or
   `https:`, with a path under one of `policy.nav`. Otherwise `E_DENIED`. A navigation
   that reloads the page ends the surface session, and the agent attaches again.
