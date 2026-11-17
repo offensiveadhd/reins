@@ -558,7 +558,10 @@ changes nothing shows no line.
 
 **State.** An app exposes named state with a getter. `state.get` returns current
 values. A subscribed agent gets `evt state {name, patch}`, an RFC 7396 merge patch
-against the value that agent last received.
+against the value that agent last received. A merge patch cannot express a property
+whose value is null, so such a property reads as absent, in the value last sent as in
+the new one: a state that differs from the last one only in null properties, or not at
+all, produces no event.
 
 ## 11. Cursor and the pointer stream
 
@@ -844,7 +847,7 @@ renderOps(ops: TreeOp[], prev?: UiNode[]): string              // with `prev`, n
 renderObservation(o: Observation, prev?: UiNode[]): string     // header line plus tree or delta
 
 // state deltas (RFC 7396)
-mergeDiff(from: unknown, to: unknown): unknown                 // undefined when equal
+mergeDiff(from: unknown, to: unknown): unknown                 // undefined when equal; a null property counts as absent on both sides
 mergeApply(target: unknown, patch: unknown): unknown
 
 // flow control

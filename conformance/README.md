@@ -57,7 +57,7 @@ section 5).
 | `auth.json` | For each case compute `HMAC-SHA256(key, peerInput)` and `HMAC-SHA256(key, hubInput)` over UTF-8 bytes, base64url; compare with `peerProof` and `hubProof`. The third case has a non-ASCII kid. |
 | `seal.json` | Derive `th`, `kPeer` and `kHub` from `key`, `nonce`, `cnonce`, `challengeText`, `helloText`, `welcomeText`; seal the `peerToHub` messages in order from sequence 0 and compare with `wire` / `wireHex`; do the same with `hubToPeer`; open the wire messages and expect the payloads. `macOnly` gives MACs at large sequence numbers. `illFormed` must never be sealed or opened. |
 | `pointer.json` | Encode `frame` and compare with `hex`; decode `hex` and compare with `frame`; `clamp` and `rounding` cases check the encoding of fractions and `dt`; `invalid` must be refused. |
-| `merge-patch.json` | `apply`: RFC 7396 appendix A. `diff`: any patch P with apply(from, P) == to passes. |
+| `merge-patch.json` | `apply`: RFC 7396 appendix A. `diff`: any patch P with apply(from, P) == to passes. `equal`: no patch at all; some cases differ only in null properties, which read as absent. |
 | `ui-delta.json` | `apply`: apply `ops` to `nodes`, expect `expect`. `diff`: your diff, applied to `prev`, must give `next`, with every `del` first. `render`: the compact tree text and single node lines. `renderDelta`: delta text rendered against `prev`. |
 | `methods.json` | Method to scope table, `HUB_METHODS`, `READ_ONLY_METHODS`, scope intersection. |
 | `policy.json` | Profile table with its defaults, override precedence, strictness order. |
@@ -173,7 +173,7 @@ says; each carries a `// SPEC MISMATCH:` comment.
 | OBS-4 | 10 | Names follow the simplified accessible-name order; names cut to 120, values to 200. | SF-OBS-9 |
 | OBS-5 | 10 | Deltas apply in order with the set/del placement rule (del of an absent handle does nothing); a sender emits only set and del, deletes first; diffNodes and applyOps implement it. | VEC-DELTA |
 | OBS-6 | 10 | Compact text rendering: node lines as section 10 gives them, children indented; + ~ - for deltas, a move as one ~ line. | VEC-DELTA |
-| OBS-7 | 10 | Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch. | SF-OBS-12, SF-OBS-13, VEC-MERGE |
+| OBS-7 | 10 | Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch; a null property reads as absent, so a state that changed only in null properties produces no event. | SF-OBS-12, SF-OBS-13, SF-OBS-14, VEC-MERGE |
 | PTR-1 | 11 | Binary pointer frame layout of the section 11 table; fractions sent as round(f x 65535), halves up. | VEC-PTR |
 | PTR-2 | 11 | stream.open answers with initial credit; a sender never has more points outstanding than its credit; flow returns credit. | ST-1, ST-2, ST-7, VEC-LIMITS |
 | PTR-3 | 11 | The hub closes a stream that overruns its credit or the pointer rate, which is one budget per credential and surface across its sessions; the agent learns it from stream.close (E_RATE); empty frames without END are dropped. | ST-3, ST-4, ST-5, ST-8 |

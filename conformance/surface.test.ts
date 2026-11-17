@@ -229,6 +229,25 @@ describe('SPEC 10: observation', () => {
     expect(evt.d.patch.note).toBeNull();
     expect(evt.d.patch.total).toBe(4.5);
   });
+
+  it('SF-OBS-14 a state that differs from the last one sent only in null properties, or not at all, produces no state event', async () => {
+    cart = { items: [], coupon: null };
+    h = await connectSurface({}, (d) => shop(d));
+    await h.attach();
+    expect(await h.ok('state.get', { name: 'cart' })).toEqual({ state: { cart } });
+    await h.ok('sub', { topics: ['state'] });
+    const states = () => h!.frames.filter((f) => f.topic === 'state').map((f) => f.d);
+    h.d.notify('cart');
+    cart = { items: [] };
+    h.d.notify('cart');
+    cart = { items: [], coupon: null, gift: null };
+    h.d.notify('cart');
+    // A real change next to the nulls is the only thing told.
+    cart = { items: ['latte'], coupon: null, gift: null };
+    h.d.notify('cart');
+    await vi.waitFor(() => expect(states().length).toBeGreaterThan(0));
+    expect(states()).toEqual([{ name: 'cart', patch: { items: ['latte'] } }]);
+  });
 });
 
 describe('SPEC 9: act', () => {

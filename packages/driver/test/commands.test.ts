@@ -463,4 +463,30 @@ describe('state', () => {
       ['a2', { name: 'cart', patch: { items: ['latte', 'mocha'], total: 9.4 } }],
     ]);
   });
+
+  it('a field that holds null is not sent again while the state is unchanged', async () => {
+    let bench: Record<string, unknown> = { lab: null, runs: 1 };
+    h = await connectVerified({}, (d) => d.state('bench', () => bench));
+    await h.attach(['observe']);
+    await h.attach(['observe'], 'a2', 'Two');
+    // a1 has read the state; a2 learns it from its first event.
+    await h.req('state.get', { name: 'bench' });
+    await h.req('sub', { topics: ['state'] });
+    await h.req('sub', { topics: ['state'] }, { ag: 'a2' });
+    h.d.notify('bench');
+    await sleep(5);
+    expect(h.events.filter((e) => e.topic === 'state').map((e) => [e.ag, e.d])).toEqual([['a2', { name: 'bench', patch: { lab: null, runs: 1 } }]]);
+    h.events.length = 0;
+    h.d.notify('bench');
+    h.d.notify();
+    await sleep(5);
+    expect(h.events.filter((e) => e.topic === 'state')).toEqual([]);
+    bench = { lab: null, runs: 2 };
+    h.d.notify('bench');
+    await sleep(5);
+    expect(h.events.filter((e) => e.topic === 'state').map((e) => [e.ag, e.d])).toEqual([
+      ['a1', { name: 'bench', patch: { runs: 2 } }],
+      ['a2', { name: 'bench', patch: { runs: 2 } }],
+    ]);
+  });
 });

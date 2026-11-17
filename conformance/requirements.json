@@ -675,10 +675,11 @@
   {
     "id": "OBS-7",
     "section": "10",
-    "text": "Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch.",
+    "text": "Subscribed agents get evt ui {rev}; state events carry an RFC 7396 merge patch; a null property reads as absent, so a state that changed only in null properties produces no event.",
     "tests": [
       "SF-OBS-12 a subscribed agent gets evt ui {rev} when the tree changes",
       "SF-OBS-13 state.get returns values and a subscribed agent gets evt state with an RFC 7396 patch",
+      "SF-OBS-14 a state that differs from the last one sent only in null properties, or not at all, produces no state event",
       "VEC-MERGE mergeApply reproduces the RFC 7396 examples",
       "VEC-MERGE mergeDiff yields a patch that turns from into to",
       "VEC-MERGE mergeDiff of equal values is undefined"
