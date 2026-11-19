@@ -144,7 +144,13 @@ Sizes are unminified and uncompressed. The bundles have no dependencies and no
 | `@offensiveadhd/reins/mcp` | The MCP adapter, `createReinsMcpServer` | Node |
 | `@offensiveadhd/reins/core` | Wire types, codec, policy, crypto, links | browser, Node |
 
-The package also installs three commands: `reins-hub`, `reins` and `reins-mcp`.
+The package also installs three commands: `reins-hub`, `reins` and `reins-mcp`. Run
+them as `npx --no -- <command>` in the project that installed the package. The package
+is not on the npm registry, and `reins-mcp` there is the name of an unrelated package:
+in a folder that does not have this one, a plain `npx reins-mcp` offers to install
+that package instead, and installs it without asking when there is no terminal. With
+`--no`, npx runs what is installed or stops. The `--` has to follow it: without it npx
+keeps the options written after the command name for itself.
 
 ## Make an app drivable
 
@@ -233,11 +239,13 @@ script inside the app's own origin" in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Drive it from an agent
 
-Start a hub, then connect from Node. The SDK finds the hub's token in `REINS_TOKEN`,
-`REINS_TOKEN_FILE` or `.reins/token`.
+Start a hub in the project that installed the package, then connect from Node. The
+hub writes its token to `.reins/token` in the folder it was started in and prints the
+full path. The SDK finds the token in `REINS_TOKEN`, `REINS_TOKEN_FILE` or
+`.reins/token`.
 
 ```bash
-npx reins-hub --profile guarded --allow-origin http://localhost:5173
+npx --no -- reins-hub --profile guarded --allow-origin http://localhost:5173
 ```
 
 ```js
@@ -254,23 +262,51 @@ await kiosk.act('cart.add', { sku: 'latte', qty: 2 });
 console.log(await kiosk.observeText()); // only what changed
 ```
 
-The same from a shell: `npx reins surfaces`, `npx reins card`, `npx reins observe`,
-`npx reins act cart.add '{"sku":"latte"}'`.
+The same from a shell, in that folder: `npx --no -- reins surfaces`,
+`npx --no -- reins card`, `npx --no -- reins observe`,
+`npx --no -- reins act cart.add '{"sku":"latte"}'`.
 
 ## Use it from an MCP harness
 
 The adapter is a stdio MCP server with eight tools (`reins_surfaces`, `reins_attach`,
 `reins_observe`, `reins_act`, `reins_ui`, `reins_cursor`, `reins_show`, `reins_batch`).
-With Claude Code:
+With Claude Code, run this once, in the folder the hub was started in:
 
 ```bash
-claude mcp add reins -- npx reins-mcp --token-file .reins/token
+claude mcp add --scope user reins -- npx --no --prefix "$PWD" reins-mcp --token-file "$PWD/.reins/token"
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+claude mcp add --scope user reins '--' cmd /c npx --no --prefix "$PWD" reins-mcp --token-file "$PWD\.reins\token"
+```
+
+Then start a new agent session. A session that is already running does not get the
+tools.
+
+Each part of the command is there for a reason:
+
+- `--scope user` registers the adapter for every folder. Without it Claude Code
+  registers it only for the folder the command ran in, and a session opened anywhere
+  else has no Reins tools.
+- `"$PWD"` writes full paths into the registration. The harness starts the adapter in
+  whatever folder the session is in. From there npx does not find this package, so
+  `--prefix` names the project that has it, and a relative `.reins/token` is not found
+  either: the tools are listed and every call fails with `E_AUTH`.
+- `--no` makes npx run that project's adapter or nothing. A harness starts the command
+  without a terminal, and there npx downloads a missing package without asking. On the
+  npm registry `reins-mcp` is somebody else's package.
+- On Windows `npx` is a `.cmd` script, which not every harness can start directly, so
+  the command goes through `cmd /c`. The quotes around `--` are for PowerShell: when
+  `claude` was installed with npm, PowerShell drops a bare `--` and the command fails
+  with `unknown option '--no'`. In Git Bash use the first form, because Git Bash
+  rewrites `/c` into a path.
+
 A model calls `reins_attach` first: it is the only tool that attaches, it asks the
-person, and it returns the prompt card. Add `--data-dir <folder>` to let `reins_show`
-send JSON files from that folder to an app view without the model reading them, and
-`--scopes` to cap what the model may request.
+person, and it returns the prompt card. Add `--data-dir <folder>`, a full path for the
+same reason, to let `reins_show` send JSON files from that folder to an app view
+without the model reading them, and `--scopes` to cap what the model may request.
 
 ## Try the demo
 
