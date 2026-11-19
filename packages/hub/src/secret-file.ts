@@ -32,7 +32,7 @@ export function ensureOwnerDir(dir: string): void {
  * directory (next to `file`, made owner-only first), restricted again explicitly, written,
  * flushed, then moved into place. Refuses (throws) if `file` appears meanwhile.
  */
-function writeOwnerOnlyNew(file: string, text: string): void {
+export function writeOwnerOnlyNew(file: string, text: string): void {
   const dir = dirname(file);
   const tmpDir = mkdtempSync(join(dir, '.reins-new-'));
   try {

@@ -21,7 +21,7 @@ commands:
 options:
   --url <ws url>        hub URL (default ws://127.0.0.1:7346)
   --surface <id>        surface id (default: the only surface)
-  --token-file <path>   file holding the key
+  --token-file <path>   file holding the key (default: the one the running hub announced)
   --name <agent name>   name shown to the user`;
 
 interface Parsed {

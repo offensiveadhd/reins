@@ -928,6 +928,16 @@ clientHandshake(link, hello, opts?): Promise<WelcomeFrame>     // unauthenticate
 deriveSealKeys(key: string, t: { nonce; cnonce; challengeText; helloText; welcomeText }, side: 'peer' | 'hub'): Promise<SealKeys>   // directional keys from the secret and the transcript; E_AUTH on a text that is not well-formed
 sealLink(link: Link, keys: SealKeys): Link                     // a Link that seals what it sends and opens what it receives
 hubSeal(link: Link, handshake: { key; nonce; cnonce; challengeText; helloText; welcomeText }, opts?): Promise<Link>   // the hub's half, with key confirmation
+
+// the user's Reins folder: names and shapes only, no file access
+HOME_DIR                                                       // ".reins"
+LAUNCHER_FILE                                                  // "reins.mjs"
+SESSION_ID_PATTERN                                             // 1 to 32 letters, digits, "-" or "_"
+hubFileName(port: number): string                              // "hub-7346.json"
+sessionFileName(port: number, id: string): string              // "session-7346-default.json"
+parseHubFile(text: string): HubFile | undefined                // { v: 1, url, port, pid, started, profile, origins, tokenFile?, managed? }
+parseSessionFile(text: string): SessionFile | undefined        // { v: 1, port, pid, secret, hub, name, started }
+hubPort(url?: string): number | undefined                      // the port a ws URL names; the default port without a URL
 ```
 
 `clientConnect` runs the handshake and, when a key was used, returns the sealed link
@@ -975,6 +985,16 @@ verifyAuditChain(records: AuditRecord[], opts?: { key?: string; head?: { seq: nu
 interface HubOptions extends BrokerConfig { host?: string; port?: number; auditFile?: string }
 startHub(opts: HubOptions): Promise<{ broker: Broker; port: number; url: string; close(): Promise<void> }>
 fileAudit(path: string, opts?: { key?: string; head?: { seq: number; hash: string } }): AuditSink   // one JSON record per line; verifies an existing log first, throws if it is broken
+
+// the user's Reins folder: REINS_HOME, else .reins in the home folder
+reinsHome(env?: NodeJS.ProcessEnv): string
+announceHub(hub: Omit<HubFile, 'v'>, home?: string): string     // writes hub-<port>.json and returns its path
+withdrawHub(port: number, pid: number, home?: string): void     // only the announcement of that process
+readHubFile(port: number, home?: string): HubFile | undefined
+writeLauncher(target: string, home?: string): string            // writes reins.mjs, which runs the shell tools at `target`
+pidAlive(pid: number): boolean
+ensureOwnerDir(dir: string): void                               // creates missing directories owner-only
+writeOwnerOnlyNew(file: string, text: string): void             // a new owner-only file; refuses to replace one
 ```
 
 `fileAudit` treats an existing log like a secret file first: it is refused on POSIX if
@@ -984,7 +1004,7 @@ Windows. It then reads the log in chunks and refuses it when a line is longer th
 
 CLI: `reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
 [--config hub.json] [--token-file <path>] [--surface-key <appId>=<path>]... [--require-key]
-[--audit <path>] [--audit-key-file <path>]`. With no agent configured it creates one
+[--audit <path>] [--audit-key-file <path>] [--no-announce]`. With no agent configured it creates one
 credential (`kid` `default`) and writes the secret to the token file (default
 `.reins/token`). A malformed configuration stops it with "invalid configuration ...".
 Secret files that do not exist are created with a random key: written inside a new
@@ -1000,6 +1020,17 @@ included), then reads the ACL back and requires that only the current user's ent
 remains. A failure to restrict stops the hub. The hub prints file
 paths, never secrets. With `--audit` it keeps the chain's head in `<path>.head`, replaced
 through a temporary file and a rename.
+
+**The user's Reins folder.** Once it listens, the hub announces itself in the user's
+Reins folder (`REINS_HOME`, else `.reins` in the home folder; created owner-only when
+missing): `hub-<port>.json` holds the hub's URL, port, process id, start time, profile,
+the surface origins it admits and, when the hub made the default credential, the path of
+its token file. It holds no secret. The hub also writes `reins.mjs` there, a launcher that
+runs the shell tools (`@reins/mcp`) of the same installation, so an agent on the machine
+reaches the hub with `node "$HOME/.reins/reins.mjs" <tool>` from any folder. On an orderly
+shutdown the hub removes its announcement; a reader ignores the announcement of a process
+that is no longer running. A failure to write either file is a warning and does not stop
+the hub. `--no-announce` writes neither.
 
 ### `@reins/driver` (browser)
 
@@ -1079,7 +1110,10 @@ interface PointerStream { push(x: number, y: number, dt?: number): void; end(): 
 ```
 
 `connect` reads the key from `options.key`, else `REINS_TOKEN`, else the file named by
-`REINS_TOKEN_FILE`, else `.reins/token` (Node only). CLI: `reins surfaces | card |
+`REINS_TOKEN_FILE`, else the token file that the running hub at `options.url` announced in
+the user's Reins folder, else `.reins/token` in the working directory (Node only). The
+announcement comes before the working directory because it names the hub that is listening
+now. CLI: `reins surfaces | card |
 observe | act <name> [json] | click <h> | type <h> <text> | move <h> | toast <text>`.
 The CLI prints text from a page or the hub with every control character other than tab
 and line feed escaped as `\xNN`.
@@ -1110,6 +1144,34 @@ pass for a step result. An error from a handshake that did not finish is one lin
 to 200 characters and marked `[unverified hub data]`. The surface listing marks a
 surface `verified` and `attached` when that is true. The scopes the server was started with are
 a ceiling: a tool call cannot request more.
+
+**Shell tools.** `reins-tools <tool> [arguments]` gives the same eight tools to an agent
+that has a shell and no MCP registration; the launcher in the user's Reins folder runs it
+(`node "$HOME/.reins/reins.mjs" <tool>`). A tool is named in full or without `reins_`. Its
+arguments are one JSON object: one command-line argument, `@<file>`, or `-` for standard
+input, where a leading byte order mark is dropped. The answer is the tool's text on
+standard output and exit code 0, or the error text on standard error and exit code 1; a
+command line that is not understood is exit code 2. Control characters in the text are
+escaped as in the `reins` CLI.
+
+A grant ends with the agent's connection (section 8), so the first tool call starts a
+**session**: a background process that runs the adapter's tools over one hub connection
+and serves the commands that follow. It listens on a free port of `127.0.0.1` and writes
+`session-<hub port>-<id>.json` (owner-only) in the user's Reins folder with that port and
+a random bearer secret of 32 bytes. It answers only a request that names `127.0.0.1` and
+its port as `Host`, carries no `Origin` header and sends the secret. It ends on
+`reins-tools stop`, or when no command has reached it for 30 minutes (`--idle-ms`); it then
+closes the hub connection, which ends the grant, and removes its file. `--session <id>`
+names the session (default `default`), `--name` the agent name shown to the person,
+`--scopes` and `--data-dir` are those of the adapter.
+
+`reins-tools up --allow-origin <origin>...` starts a hub in the background unless one that
+admits those origins is running, with its token in the Reins folder, and returns once the
+hub has announced itself. A hub that `up` started is restarted to admit a further origin;
+a hub started any other way is left alone, and `up` then reports what it does not admit.
+`status` reports the hub, the session and the launcher, `down` stops a hub that `up`
+started, `setup` writes the launcher, and `mcp` runs the stdio adapter, so that a harness
+registration can name the launcher alone.
 
 ## 16. Versioning
 

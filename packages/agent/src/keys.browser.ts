@@ -8,6 +8,11 @@ export async function readTokenFile(_path: string): Promise<string> {
 }
 
 /** A page has no environment to look in: no key. */
-export async function findNodeKey(): Promise<string | undefined> {
+export async function findNodeKey(_url?: string): Promise<string | undefined> {
+  return undefined;
+}
+
+/** A page cannot see the user's Reins folder: no announcement. */
+export async function announcedHub(_url?: string): Promise<undefined> {
   return undefined;
 }

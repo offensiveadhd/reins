@@ -14,13 +14,15 @@
     }
   },
   "bin": {
-    "reins-mcp": "./dist/cli.js"
+    "reins-mcp": "./dist/cli.js",
+    "reins-tools": "./dist/shell-cli.js"
   },
   "files": ["dist"],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.17.0",
     "@reins/agent": "*",
     "@reins/core": "*",
+    "@reins/hub": "*",
     "zod": "^3.25.0"
   }
 }

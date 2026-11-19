@@ -116,10 +116,10 @@ async function resolveKey(options: ConnectOptions): Promise<string> {
   if (options.key) return options.key;
   if (isNode()) {
     const { findNodeKey } = await import('./keys.js');
-    const k = await findNodeKey();
+    const k = await findNodeKey(options.url);
     if (k) return k;
   }
-  throw new ReinsError('E_AUTH', 'no key: pass options.key' + (isNode() ? ', or set REINS_TOKEN, REINS_TOKEN_FILE, or create .reins/token' : ''));
+  throw new ReinsError('E_AUTH', 'no key: pass options.key' + (isNode() ? ', or set REINS_TOKEN or REINS_TOKEN_FILE; no running hub announced a token file for this URL, and there is no .reins/token here' : ''));
 }
 
 const HANDSHAKE_ERRORS = new WeakSet<object>();

@@ -241,8 +241,9 @@ script inside the app's own origin" in [docs/SECURITY.md](docs/SECURITY.md).
 
 Start a hub in the project that installed the package, then connect from Node. The
 hub writes its token to `.reins/token` in the folder it was started in and prints the
-full path. The SDK finds the token in `REINS_TOKEN`, `REINS_TOKEN_FILE` or
-`.reins/token`.
+full path. It also announces itself in your Reins folder (`~/.reins`), so the SDK finds
+the token from any folder: it looks in `REINS_TOKEN`, then `REINS_TOKEN_FILE`, then the
+token file the running hub announced, then `.reins/token` in the working directory.
 
 ```bash
 npx --no -- reins-hub --profile guarded --allow-origin http://localhost:5173
@@ -266,11 +267,69 @@ The same from a shell, in that folder: `npx --no -- reins surfaces`,
 `npx --no -- reins card`, `npx --no -- reins observe`,
 `npx --no -- reins act cart.add '{"sku":"latte"}'`.
 
+## Let an agent in with nothing to set up
+
+An agent harness that has a shell needs no registration, no restart and no path. A
+hub leaves a launcher in your Reins folder when it starts, and the launcher runs the
+same eight tools the MCP adapter has, by the same names, with the same arguments and
+the same answers:
+
+```bash
+node "$HOME/.reins/reins.mjs" reins_attach '{"reason":"order a coffee"}'
+node "$HOME/.reins/reins.mjs" reins_act '{"action":"cart.add","args":{"sku":"latte"}}'
+node "$HOME/.reins/reins.mjs" reins_observe
+```
+
+That line is the same in bash, zsh and PowerShell, on every system, from any folder.
+So a prompt can tell an agent how to reach a page without knowing anything about the
+machine, and the agent does the rest itself.
+
+- **The session.** A grant lasts as long as the agent's connection to the hub, and a
+  shell command ends when it has printed its answer. The first tool call therefore
+  starts a small process in the background that holds the connection, and the grant
+  the person approved, for the calls that follow. It ends on `stop`, or after 30
+  minutes without a call, and the page then shows that the agent has left.
+  `--session <id>` keeps two agents on one hub apart.
+- **The arguments** are one JSON object: one argument in single quotes, `@file`, or
+  `-` to read standard input. Windows PowerShell (5.1, and PowerShell before 7.3)
+  removes the double quotes inside an argument, so pipe the JSON there:
+  `'{"action":"cart.add"}' | node "$HOME/.reins/reins.mjs" reins_act -`. The command
+  says so when it sees JSON without its quotes.
+- **No hub running?** `node "$HOME/.reins/reins.mjs" up --allow-origin <origin of the page>`
+  starts one in the background and returns when it is listening. Run again with
+  another origin, it restarts the hub it started so that both are admitted. It never
+  touches a hub you started by hand. `status` says what is running, `down` stops a
+  hub that `up` started.
+- **No launcher yet?** A hub writes it when it starts, and so does `reins-tools setup`
+  (`npx --no -- reins-tools setup` in a project that has the package). A machine
+  where neither has run has no launcher.
+
+What the hub leaves in `~/.reins` (`REINS_HOME` names another folder): `reins.mjs`,
+the launcher; `hub-<port>.json`, where the hub is and which file holds its token,
+never the token; and, while a shell session runs, `session-<port>-<id>.json`, which
+only your account can read. Start the hub with `--no-announce` to leave nothing there.
+The person is still asked on the page before an agent may attach: this removes the
+setup, not the consent.
+
 ## Use it from an MCP harness
 
 The adapter is a stdio MCP server with eight tools (`reins_surfaces`, `reins_attach`,
 `reins_observe`, `reins_act`, `reins_ui`, `reins_cursor`, `reins_show`, `reins_batch`).
-With Claude Code, run this once, in the folder the hub was started in:
+With Claude Code, once a hub has run on the machine, register the launcher:
+
+```bash
+claude mcp add --scope user reins node "$HOME/.reins/reins.mjs" mcp
+```
+
+The same line works in bash, zsh and PowerShell: it has no option for the shell or for
+`claude` to trip over, the launcher's full path is written into the registration, and
+the adapter finds the token of whichever hub is running. Then start a new agent
+session; one that is already running does not get the tools. `--scope user` registers
+the adapter for every folder: without it, only sessions opened in the folder the
+command ran in have the tools.
+
+Without the launcher, name the project that has the package. Run this in the folder
+the hub was started in:
 
 ```bash
 claude mcp add --scope user reins -- npx --no --prefix "$PWD" reins-mcp --token-file "$PWD/.reins/token"

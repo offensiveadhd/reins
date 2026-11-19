@@ -66,6 +66,8 @@ app's guardrails hold even behind a misconfigured hub.
 | T33 | Hostile page content | Drive the operator's terminal with escape sequences printed by the agent CLI | Control characters in page text are printed escaped | 14 |
 | T34 | A web page using DNS rebinding | Read the demo page, and the surface key it serves, from a hostile name | The demo server refuses a `Host` that is not a loopback name with its port | 1 |
 | T35 | A web page that embeds the app in a frame | Cover or overlay the consent prompt and the indicator with its own content, or place the frame under a click the person is about to make, so that a request is approved, or an agent stays attached, without the person seeing it | The driver does not connect inside a frame: `connect()` fails with `E_DENIED` before anything is sent to the hub or shown, unless the app's policy sets `framed` | 10, 11 |
+| T36 | A web page, or a local process of another user, that finds a shell session's port | Use the grant the person approved for the agent | The session listens on loopback, on a port of its own, and answers only a caller that sends its bearer secret, compared in constant time; the secret is in a file only the user's account can read; a request that carries `Origin`, or names another host, is refused even with the secret | 1, 3 |
+| T37 | A web page | Learn where the hub's files are, or reach the token, through what the hub leaves in the user's Reins folder | The announcement and the launcher are files, not something the hub serves: the hub still answers plain HTTP with a bare status, and a page learns nothing a prompt did not tell it. The announcement names the token file and never holds the token | 3 |
 
 ## What Reins does not protect against
 
@@ -74,8 +76,14 @@ app's guardrails hold even behind a misconfigured hub.
   directly and can interfere with the driver. The driver's shadow root and trusted-event
   checks defend against the agent and against stray page styles, not against code
   running in the same JavaScript realm. Keep a strict Content Security Policy.
-- **A process running as the same OS user.** It can read the token file and the
-  browser's memory. On a kiosk, run the hub as a separate service account.
+- **A process running as the same OS user.** It can read the token file, the file of a
+  running shell session and the browser's memory, and it can replace the launcher that
+  agents run. On a kiosk, run the hub as a separate service account, and start it with
+  `--no-announce`: nobody there needs the launcher.
+- **A Reins folder that someone else can write.** The hub creates `~/.reins` for the
+  current user alone, but it does not take a folder back that already exists with wider
+  permissions. Whoever can write there can replace the launcher, which agents run with
+  the user's rights, or point agents at another token file.
 - **A surface key that the attacker can read.** A key served to a web page is readable
   by anyone who can fetch that page. It only authenticates the hub to the page, and
   the page to the hub, where the page's source is out of the attacker's reach: a
@@ -157,6 +165,11 @@ The MCP adapter follows the MCP security guidance for local servers:
 
 - It speaks **stdio**, the transport the guidance recommends for local servers, so it
   opens no listening socket of its own.
+- The shell tools give the same eight tools to an agent that has a shell and no
+  registration. A grant ends with the agent's connection, so one process holds the
+  connection between commands and listens on loopback for them (T36). It ends when
+  asked, or after 30 minutes without a call, and the hub then ends the grant and tells
+  the page.
 - The hub, which does listen, binds loopback only, validates `Origin` and `Host`, and
   authenticates every connection.
 - Session and surface ids are labels. Holding one authorises nothing.

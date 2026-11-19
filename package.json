@@ -43,7 +43,8 @@
   "bin": {
     "reins-hub": "./dist/hub/cli.js",
     "reins": "./dist/agent/cli.js",
-    "reins-mcp": "./dist/mcp/cli.js"
+    "reins-mcp": "./dist/mcp/cli.js",
+    "reins-tools": "./dist/mcp/shell-cli.js"
   },
   "browser": {
     "./dist/agent/keys.js": "./dist/agent/keys.browser.js"

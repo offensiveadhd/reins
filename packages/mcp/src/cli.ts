@@ -11,8 +11,9 @@ const USAGE = `usage: reins-mcp [options]
 
 options:
   --url <ws url>        hub URL (default ws://127.0.0.1:7346)
-  --token-file <path>   file holding the key; give the full path, because a harness
-                        starts this command in the folder its session is in
+  --token-file <path>   file holding the key (default: the one the running hub
+                        announced); give the full path, because a harness starts
+                        this command in the folder its session is in
   --name <agent name>   name shown to the user (default mcp-agent)
   --scopes <a,b,c>      scopes to request (${SCOPES.join(', ')})
   --data-dir <dir>      directory reins_show may read JSON files from`;

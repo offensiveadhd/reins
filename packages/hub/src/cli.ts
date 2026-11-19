@@ -2,19 +2,26 @@
 /**
  * reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
  *           [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
- *           [--surface-key <appId>=<path>]... [--require-key]
+ *           [--surface-key <appId>=<path>]... [--require-key] [--no-announce]
  */
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { PolicyProfile } from '@reins/core';
 import { MIN_KEY_CHARS } from './broker.js';
 import { headedFileAudit, loadConfig } from './cli-support.js';
+import { announceHub, shellEntry, withdrawHub, writeLauncher } from './home.js';
 import { loadOrCreateSecret as loadSecret } from './secret-file.js';
 import { startHub } from './server.js';
 import type { HubOptions } from './server.js';
 
 const USAGE = `usage: reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
                  [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
-                 [--surface-key <appId>=<path>]... [--require-key]`;
+                 [--surface-key <appId>=<path>]... [--require-key] [--no-announce]
+
+A running hub announces itself in the user's Reins folder (~/.reins, or REINS_HOME) and
+leaves a launcher there, so an agent on this machine can reach it from a shell:
+  node "$HOME/.reins/reins.mjs" reins_attach
+--no-announce writes neither.`;
 const PROFILES: readonly PolicyProfile[] = ['open', 'guarded', 'kiosk'];
 const OPEN_DEFAULT_ORIGINS = ['http://localhost:*', 'http://127.0.0.1:*'];
 
@@ -47,10 +54,13 @@ interface Args {
   auditKeyFile?: string;
   surfaceKeys: { app: string; file: string }[];
   requireKey: boolean;
+  announce: boolean;
+  /** Started by `reins-tools up`, which may restart this hub to admit another origin. */
+  managed: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
-  const out: Args = { origins: [], surfaceKeys: [], requireKey: false };
+  const out: Args = { origins: [], surfaceKeys: [], requireKey: false, announce: true, managed: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const eq = arg.indexOf('=');
@@ -104,6 +114,14 @@ function parseArgs(argv: string[]): Args {
         if (eq > 0) die(`--require-key takes no value\n${USAGE}`);
         out.requireKey = true;
         break;
+      case '--no-announce':
+        if (eq > 0) die(`--no-announce takes no value\n${USAGE}`);
+        out.announce = false;
+        break;
+      case '--managed':
+        if (eq > 0) die(`--managed takes no value\n${USAGE}`);
+        out.managed = true;
+        break;
       case '-h':
       case '--help':
         process.stdout.write(`${USAGE}\n`);
@@ -140,8 +158,10 @@ async function main(): Promise<void> {
   const lines: string[] = [];
 
   let tokenLine: string;
+  let tokenFile: string | undefined;
   if (opts.agents.length === 0) {
     const file = resolve(args.tokenFile ?? '.reins/token');
+    tokenFile = file;
     const { key, created } = loadOrCreateSecret(file, 'token');
     opts.agents = [{ kid: 'default', key }];
     tokenLine = `token file: ${file} (agent kid "default", ${created ? 'created' : 'reused'})`;
@@ -207,11 +227,37 @@ async function main(): Promise<void> {
   out.write(`${tokenLine}\n`);
   for (const l of lines) out.write(`${l}\n`);
 
+  // Announce the hub and leave the launcher. A hub that cannot do either still serves
+  // every agent that was told where it is, so a failure here is a warning.
+  if (args.announce) {
+    try {
+      const file = announceHub({
+        url: hub.url,
+        port: hub.port,
+        pid: process.pid,
+        started: new Date().toISOString(),
+        profile,
+        origins: [...opts.surfaces.origins],
+        ...(tokenFile !== undefined && { tokenFile }),
+        ...(args.managed && { managed: true }),
+      });
+      out.write(`announced in: ${file}\n`);
+      const entry = shellEntry(dirname(fileURLToPath(import.meta.url)));
+      if (entry !== undefined) out.write(`agent launcher: node "${writeLauncher(entry)}" <tool>\n`);
+    } catch (e) {
+      process.stderr.write(`reins-hub: warning: could not announce the hub in the user's Reins folder: ${e instanceof Error ? e.message : 'failed'}\n`);
+    }
+  }
+  const withdraw = (): void => {
+    if (args.announce) withdrawHub(hub.port, process.pid);
+  };
+
   let stopping = false;
   const stop = (): void => {
     if (stopping) return;
     stopping = true;
     out.write('reins-hub: shutting down\n');
+    withdraw();
     hub.close().then(
       () => {
         writeHead?.();

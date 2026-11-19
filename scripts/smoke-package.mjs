@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +51,18 @@ function npx(args, options = {}) {
   const wrapper = cli && /npm-cli\.c?js$/.test(cli) ? path.join(path.dirname(cli), 'npx-cli.js') : undefined;
   if (wrapper && existsSync(wrapper)) return spawnSync(process.execPath, [wrapper, ...args], base);
   return isWin ? spawnSync(`npx.cmd ${args.map(quote).join(' ')}`, { ...base, shell: true }) : spawnSync('npx', args, base);
+}
+
+/** A loopback port nothing listens on right now. */
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
 }
 
 async function removeDir(dir) {
@@ -128,6 +141,53 @@ try {
     if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 300)}`);
     if (!out(r).includes('usage: reins-mcp')) throw new Error(`not the adapter's usage text: ${out(r).slice(0, 200)}`);
   });
+
+  // ---- an agent with a shell and nothing registered ----
+  // The installed package starts a hub in the background, the hub leaves the launcher in the
+  // Reins folder, and the launcher runs a tool from a folder that knows nothing about Reins.
+  const reinsHome = path.join(tmp, 'reins-home');
+  const agentDir = path.join(tmp, 'agent-session');
+  await mkdir(agentDir);
+  const toolsEnv = { ...process.env, REINS_HOME: reinsHome };
+  for (const k of ['REINS_TOKEN', 'REINS_TOKEN_FILE']) delete toolsEnv[k];
+  const hubPort = String(await freePort());
+  const tools = (file, args) => run(process.execPath, [file, '--port', hubPort, ...args], { cwd: agentDir, env: toolsEnv, timeout: 60_000 });
+  const toolsCli = path.join(installed, 'dist', 'mcp', 'shell-cli.js');
+  const launcher = path.join(reinsHome, 'reins.mjs');
+  try {
+    await check('reins-tools up starts a hub in the background and the hub leaves the launcher', async () => {
+      const r = tools(toolsCli, ['up', '--allow-origin', 'http://localhost:5173']);
+      if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 400)}`);
+      if (!out(r).includes(`hub running at ws://127.0.0.1:${hubPort}/`)) throw new Error(out(r).slice(0, 300));
+      if (!existsSync(launcher)) throw new Error('no launcher in the Reins folder');
+      if (!existsSync(path.join(reinsHome, `hub-${hubPort}.json`))) throw new Error('the hub did not announce itself');
+    });
+    await check('the launcher runs a tool from another folder: no path, no token file, no registration', async () => {
+      const r = tools(launcher, ['reins_surfaces']);
+      if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 400)}`);
+      if (out(r) !== 'no surfaces') throw new Error(`expected "no surfaces", got: ${out(r).slice(0, 200)}`);
+    });
+    await check('the next call reuses the session the first one started', async () => {
+      const r = tools(launcher, ['reins_attach', '{"reason":"smoke"}']);
+      if (r.status !== 1 || !out(r).includes('error E_NO_SURFACE')) throw new Error(`exit ${r.status}: ${out(r).slice(0, 300)}`);
+      const s = tools(launcher, ['status']);
+      if (!out(s).includes('session "default": running')) throw new Error(out(s).slice(0, 300));
+    });
+    await check('up again restarts its own hub to admit one more origin', async () => {
+      const r = tools(launcher, ['up', '--allow-origin', 'https://app.example']);
+      if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 400)}`);
+      if (!out(r).includes('admits: http://localhost:5173, https://app.example')) throw new Error(out(r).slice(0, 300));
+    });
+  } finally {
+    // Nothing may be left running, or holding a file under the temporary folder.
+    await check('stop ends the session and down ends the hub', async () => {
+      const s = tools(toolsCli, ['stop']);
+      const d = tools(toolsCli, ['down']);
+      if (s.status !== 0 || d.status !== 0) throw new Error(`stop ${s.status}, down ${d.status}: ${out(s)} ${out(d)}`.slice(0, 400));
+      const after = tools(toolsCli, ['status']);
+      if (!out(after).includes('no hub is running') || !out(after).includes('session "default": none')) throw new Error(out(after).slice(0, 300));
+    });
+  }
 
   // ---- types ----
   const tsc = require.resolve('typescript/lib/tsc.js');

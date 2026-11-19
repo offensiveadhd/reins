@@ -13,3 +13,5 @@ export { Peer, clientHandshake, clientConnect } from './rpc.js';
 export { deriveSealKeys, sealLink, hubSeal } from './seal.js';
 export type { SealKeys, SealTranscript, HubSealInput } from './seal.js';
 export type { PeerHandlers } from './rpc.js';
+export { HOME_DIR, LAUNCHER_FILE, SESSION_ID_PATTERN, hubFileName, sessionFileName, parseHubFile, parseSessionFile, hubPort } from './home.js';
+export type { HubFile, SessionFile } from './home.js';
