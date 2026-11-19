@@ -43,6 +43,15 @@ function run(command, args, options = {}) {
 }
 const out = (r) => `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
 
+/** Run npx through its own wrapper, npx-cli.js: that wrapper decides where npx's options end and the command's begin. */
+function npx(args, options = {}) {
+  const base = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 60_000, ...options };
+  const cli = process.env.npm_execpath;
+  const wrapper = cli && /npm-cli\.c?js$/.test(cli) ? path.join(path.dirname(cli), 'npx-cli.js') : undefined;
+  if (wrapper && existsSync(wrapper)) return spawnSync(process.execPath, [wrapper, ...args], base);
+  return isWin ? spawnSync(`npx.cmd ${args.map(quote).join(' ')}`, { ...base, shell: true }) : spawnSync('npx', args, base);
+}
+
 async function removeDir(dir) {
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
 }
@@ -98,6 +107,27 @@ try {
       if (!existsSync(path.join(installed, rel))) throw new Error(`bin target ${rel} is missing`);
     });
   }
+
+  // ---- the commands the README hands out ----
+  // `--no`: npx runs the installed package or nothing, never one of the same name from the registry.
+  await check('npx --no -- reins-hub --help, in the project', async () => {
+    const r = npx(['--no', '--', 'reins-hub', '--help'], { cwd: app });
+    if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 300)}`);
+    if (!out(r).includes('usage: reins-hub')) throw new Error(`not the hub's usage text: ${out(r).slice(0, 200)}`);
+  });
+  await check('npx --no -- reins --help, in the project', async () => {
+    const r = npx(['--no', '--', 'reins', '--help'], { cwd: app });
+    if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 300)}`);
+    if (!out(r).includes('usage: reins <command>')) throw new Error(`not the CLI's usage text: ${out(r).slice(0, 200)}`);
+  });
+  // The MCP registration: a harness starts the adapter in some other folder, so the project is named with --prefix.
+  await check('npx --no --prefix <project> reins-mcp --help, from another folder', async () => {
+    const elsewhere = path.join(tmp, 'elsewhere');
+    await mkdir(elsewhere);
+    const r = npx(['--no', '--prefix', app, 'reins-mcp', '--help'], { cwd: elsewhere });
+    if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 300)}`);
+    if (!out(r).includes('usage: reins-mcp')) throw new Error(`not the adapter's usage text: ${out(r).slice(0, 200)}`);
+  });
 
   // ---- types ----
   const tsc = require.resolve('typescript/lib/tsc.js');
