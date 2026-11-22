@@ -88,6 +88,34 @@ function midTurn(session) {
   return undefined;
 }
 
+/**
+ * Is Hermes working in this conversation now, for an agent that waits for its reply there?
+ * Unlike `midTurn`, which errs towards "busy" before a prompt is sent, this is about that
+ * one conversation: another one being busy in front does not count. Undefined when this
+ * Hermes says nothing about it.
+ */
+function workingIn(session) {
+  const by = atom('busyBySession');
+  const inFront = focusedSession() === session;
+  const front = () => atom('busy') === true || atom('awaitingResponse') === true;
+  if (by !== null && typeof by === 'object') return by[session] === true || (inFront && front());
+  if (!inFront) return undefined;
+  if (typeof atom('busy') === 'boolean' || typeof atom('awaitingResponse') === 'boolean') return front();
+  return undefined;
+}
+
+/** How long after a prompt sent without a known session its turn may start and still be taken for it. */
+const CLAIM_MS = 30_000;
+
+/** Is any conversation mid-turn? True or false when the host says, undefined when it says nothing. */
+function anyTurn() {
+  const by = atom('busyBySession');
+  const front = atom('busy') === true || atom('awaitingResponse') === true;
+  if (by !== null && typeof by === 'object') return Object.values(by).some((v) => v === true) || front;
+  if (typeof atom('busy') === 'boolean' || typeof atom('awaitingResponse') === 'boolean') return front;
+  return undefined;
+}
+
 function sessionOf(event) {
   const id = event?.session_id ?? event?.sessionId ?? event?.payload?.session_id;
   return typeof id === 'string' && id !== '' ? id : null;
@@ -96,6 +124,12 @@ function sessionOf(event) {
 function textOf(event) {
   const t = event?.payload?.text;
   return typeof t === 'string' ? t : '';
+}
+
+/** How Hermes says a turn ended (`complete`, `error`, `interrupted`), or undefined when the event says nothing an agent should be handed. */
+function statusOf(event) {
+  const s = event?.payload?.status;
+  return typeof s === 'string' && /^[a-z_]{1,24}$/.test(s) ? s : undefined;
 }
 
 const NO_REPLY = Object.freeze({ session: null, text: '', complete: true, truncated: false, at: 0 });
@@ -111,8 +145,8 @@ export default {
      * The assistant reply now streaming, or the last one that finished, and whose it is:
      * the agent (by the id of its grant on this page) whose prompt it answers.
      */
-    const reply = { owner: null, session: null, text: '', complete: true, truncated: false, at: 0 };
-    const forget = () => Object.assign(reply, { owner: null, session: null, text: '', complete: true, truncated: false, at: 0 });
+    const reply = { owner: null, session: null, text: '', complete: true, truncated: false, at: 0, status: undefined };
+    const forget = () => Object.assign(reply, { owner: null, session: null, text: '', complete: true, truncated: false, at: 0, status: undefined });
 
     const driver = createDriver({
       app: {
@@ -142,19 +176,24 @@ export default {
           if (typeof submit !== 'function') throw new ReinsError('E_INTERNAL', 'this Hermes has no composer API (host.composer.submit)');
           // The reply is read from the events of one session. Without knowing which one the
           // prompt goes to, any conversation's text could be taken for the answer.
+          // Some Hermes builds name no live session for the chat in front although it answers
+          // (host.state.focusedSessionId stays null). Then the prompt still goes to the chat the
+          // app's focus routes to, and the reply's session is learned from the first turn that
+          // starts after it (message.start), within CLAIM_MS. To keep that unambiguous, no
+          // conversation may be mid-turn when it is sent.
           const session = focusedSession();
-          if (session === null) throw new ReinsError('E_NO_TARGET', 'Hermes does not say which conversation is in front: open one, then send');
           // And without knowing that no turn is under way there, the rest of an answer to
           // the person's own message could be taken for the answer to this prompt.
-          const busy = midTurn(session);
+          const busy = session === null ? anyTurn() : midTurn(session);
           if (busy === undefined) throw new ReinsError('E_INTERNAL', 'this Hermes does not say whether a conversation is in the middle of a turn (host.state.busyBySession, host.state.busy): the reply could not be told from the end of another answer');
           if (busy) throw new ReinsError('E_BUSY', 'Hermes is still answering; call reply.read until complete is true, or wait');
           const owner = typeof call?.agent?.id === 'string' && call.agent.id !== '' ? call.agent.id : null;
           if (owner === null) throw new ReinsError('E_INTERNAL', 'the call names no agent: the reply would be nobody\'s');
           // null: the composer the app's focus routes to. It refuses rather than guess a session.
           if (submit.call(host.composer, null, text) !== true) throw new ReinsError('E_NO_TARGET', 'no conversation is in front to send to: open one in Hermes');
-          Object.assign(reply, { owner, session, text: '', complete: false, truncated: false, at: Date.now() });
-          return { sent: true, session };
+          Object.assign(reply, { owner, session, text: '', complete: false, truncated: false, at: Date.now(), status: undefined });
+          // `learning`: the session is taken from the turn that starts next; reply.read names it then.
+          return { sent: true, session, ...(session === null && { learning: true }) };
         },
       )
       .action(
@@ -176,14 +215,17 @@ export default {
       .action(
         {
           name: 'reply.read',
-          description: 'The assistant reply to your last prompt.send: the text so far, and complete once Hermes has finished. Only the agent that sent the prompt reads it.',
+          description:
+            'The assistant reply to your last prompt.send. While Hermes works: the text of the part it is writing now, with complete false. Once the turn has ended: its final answer, with complete true and status (complete, error or interrupted) when Hermes says it. working tells whether Hermes is in the middle of a turn in that conversation. Only the agent that sent the prompt reads it.',
           risk: 'safe',
-          returns: '{session, text, complete, truncated, at}',
+          returns: '{session, text, complete, truncated, at, status?, working?}',
         },
         (_args, call) => {
           if (reply.owner === null || call?.agent?.id !== reply.owner) return { ...NO_REPLY };
-          const { owner: _owner, ...mine } = reply;
-          return mine;
+          const { owner: _owner, status, ...mine } = reply;
+          // Of the conversation the prompt went to, whichever one is in front now.
+          const working = reply.session === null ? anyTurn() : workingIn(reply.session);
+          return { ...mine, ...(status !== undefined && { status }), ...(typeof working === 'boolean' && { working }) };
         },
       )
       .state(
@@ -193,8 +235,9 @@ export default {
           busy: atom('busy') === true,
           awaitingResponse: atom('awaitingResponse') === true,
           model: typeof atom('model') === 'string' ? atom('model') : undefined,
+          profile: typeof atom('profile') === 'string' ? atom('profile') : undefined,
         }),
-        "Hermes's own conversation in front: its session id and whether Hermes is answering",
+        "Hermes's own conversation in front: its session id, whether Hermes is answering, and the model and profile it runs on",
       );
 
     // A reply does not outlive the grant it was given under: when its agent is detached,
@@ -215,6 +258,8 @@ export default {
     // conversation, is not the answer, whatever it says.
     const mine = (event) => reply.owner !== null && reply.session !== null && sessionOf(event) === reply.session;
     ctx.onEvent('message.start', (event) => {
+      // A prompt sent while Hermes named no session: the first turn to start soon after it is its answer.
+      if (reply.owner !== null && reply.session === null && !reply.complete && sessionOf(event) !== null && Date.now() - reply.at <= CLAIM_MS) reply.session = sessionOf(event);
       if (!mine(event) || reply.complete) return;
       reply.text = '';
     });
@@ -225,18 +270,31 @@ export default {
       if (add.length > room) reply.truncated = true;
       if (room > 0) reply.text += add.slice(0, room);
     });
+    // A turn with tool calls is written in parts: Hermes seals the commentary beside a tool
+    // call as its own part (message.interim) and goes on. What is kept is the part being
+    // written now, so that a long run's commentary cannot use up the room the answer needs.
+    ctx.onEvent('message.interim', (event) => {
+      if (!mine(event) || reply.complete) return;
+      reply.text = '';
+      reply.truncated = false;
+    });
     ctx.onEvent('message.complete', (event) => {
       if (!mine(event) || reply.complete) return;
-      // Some turns carry the whole text on the last event and stream nothing before it.
-      if (reply.text === '' && textOf(event) !== '') {
-        reply.truncated = textOf(event).length > MAX_REPLY_CHARS;
-        reply.text = textOf(event).slice(0, MAX_REPLY_CHARS);
+      // The last event of a turn carries its final text (Hermes's contract: "The turn ended:
+      // final text, usage and outcome"). That is the answer, whatever was streamed before
+      // it; a turn that says none there is left with what its last part streamed.
+      const final = textOf(event);
+      if (final !== '') {
+        reply.truncated = final.length > MAX_REPLY_CHARS;
+        reply.text = final.slice(0, MAX_REPLY_CHARS);
       }
+      reply.status = statusOf(event);
       reply.complete = true;
       reply.at = Date.now();
     });
     ctx.onEvent('message.error', (event) => {
       if (!mine(event) || reply.complete) return;
+      reply.status = 'error';
       reply.complete = true;
       reply.at = Date.now();
     });
