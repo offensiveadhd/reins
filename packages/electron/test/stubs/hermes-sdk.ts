@@ -9,7 +9,7 @@ export function reset(): void {
   sent.length = 0;
   drafted.length = 0;
   // busyBySession: this stand-in says only whether the conversation in front is busy, unless a test sets more.
-  Object.assign(atoms, { busy: false, awaitingResponse: false, busyBySession: undefined, focusedSessionId: 'sess-1', model: 'stub' });
+  Object.assign(atoms, { busy: false, awaitingResponse: false, busyBySession: undefined, focusedSessionId: 'sess-1', model: 'stub', profile: undefined });
 }
 
 export const host = {
