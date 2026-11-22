@@ -28,7 +28,7 @@ describe('resolvePolicy', () => {
     const p = resolvePolicy({ profile: 'kiosk', risk: { sensitive: 'confirm' }, human: { stop: true }, rates: { act: 1 }, nav: ['/menu'], scopes: ['show', 'observe'] });
     expect(p.profile).toBe('kiosk');
     expect(p.risk).toEqual({ safe: 'allow', sensitive: 'confirm', dangerous: 'deny' });
-    expect(p.human).toEqual({ yieldMs: 400, pause: true, stop: true, levels: [], panel: false });
+    expect(p.human).toEqual({ yieldMs: 400, pause: true, stop: true, levels: [], panel: false, offer: [], allowMs: 900_000, burst: false });
     expect(p.rates.act).toBe(1);
     expect(p.rates.observe).toBe(20);
     expect(p.nav).toEqual(['/menu']);

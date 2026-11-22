@@ -18,6 +18,11 @@ import {
   SUPPORTED_VERSIONS,
   TOPICS,
   TokenBucket,
+  V01,
+  WAIT_MAX_MS,
+  answerEvent,
+  isTicket,
+  waitingData,
   actionDecisions, keptSettings,
   allowRulePermitted,
   canonicalJson,
@@ -29,17 +34,23 @@ import {
   decodeFrame,
   decodePointer,
   encodeFrame,
+  errorIn,
+  eventIn,
+  fieldsIn,
   hmacSha256,
   hubProof,
   hubSeal,
   manifestDigest,
+  methodIn,
   methodScope,
   navAllowed,
   originAllowed,
   peerProof,
   randomToken,
   resolvePolicy,
+  scopesIn,
   sha256,
+  speaks01,
   timingSafeEqual,
   urlHasOrigin,
   validateManifest,
@@ -64,6 +75,7 @@ import type {
   Role,
   Scope,
   SurfaceInfo,
+  Topic,
   WelcomeFrame,
 } from '@reins/core';
 import { auditHash } from './audit.js';
@@ -73,7 +85,7 @@ export { auditHash, memoryAudit, verifyAuditChain } from './audit.js';
 export type { AuditHead, AuditKind, AuditRecord, AuditSink, VerifyOptions } from './audit.js';
 
 /** Version of this hub implementation, sent in `challenge.hub.ver` and `hub.info`. */
-export const HUB_VERSION = '0.1.0';
+export const HUB_VERSION = '0.2.0';
 
 /** Shortest agent, surface or audit key the broker accepts, in characters. */
 export const MIN_KEY_CHARS = 32;
@@ -125,6 +137,12 @@ export interface BrokerConfig {
   surfaceAdmission?: { rate?: number; burst?: number };
   /** Agent sessions admitted per credential, after a good proof: default 2 a second, burst 20. */
   agentAdmission?: { rate?: number; burst?: number };
+  /**
+   * The protocol versions this hub offers in `challenge.v`, newest first: some of
+   * SUPPORTED_VERSIONS, and at least one. Default: all of them. A hub that lists `0.1` alone
+   * keeps to 0.1 with every peer (SPEC 16).
+   */
+  versions?: string[];
   now?: () => number;
 }
 
@@ -222,6 +240,15 @@ function chatSayParams(p: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 const MAX_TIMER_MS = 2_147_483_647;
+/**
+ * Tickets of waiting requests the hub keeps for one agent session: at most this many on one
+ * surface (the surface's own cap on its list) and this many in all (SPEC 13). Over either, a
+ * request that waits is answered E_BUSY instead of a ticket: no ticket is forgotten unsaid.
+ */
+const TICKETS_PER_SURFACE = 3;
+const TICKETS_PER_AGENT = 16;
+/** Reports of what the person set that arrive for a grant before its attach answer has been taken in (SPEC 13): kept, per surface, up to this many. */
+const EARLY_REPORTS_MAX = 32;
 const MAX_REASON_CHARS = 500;
 const MAX_AGENT_NAME = 64;
 const MAX_TITLE_CHARS = 200;
@@ -359,6 +386,8 @@ class RefusalLimiter {
 
 interface Conn {
   readonly id: string;
+  /** The protocol version this link negotiated (`hello.v`). On `0.1` the hub keeps to 0.1 with it (SPEC 16). */
+  readonly v: string;
   peer: Peer;
   lastPing: number;
 }
@@ -373,7 +402,36 @@ interface AgentConn extends Conn {
   readonly streams: Map<number, StreamRec>;
   /** Surface ids this session's attach request was sent to and has no answer from yet. */
   readonly attaching: Set<string>;
+  /**
+   * Requests of this session that wait for the person at a surface (SPEC 6), by `surface id\n ticket`.
+   * A ticket the hub did not relay to this session is no ticket of its own (`#ticketParam`).
+   */
+  readonly tickets: Map<string, TicketRec>;
+  /** Surface ids where an attach of this session waits for the person: told `detach {why:"hub"}` when the session leaves. */
+  readonly waitingAttach: Set<string>;
+  /** Reports of what the person set for a grant whose attach answer is not yet taken in, by surface id (SPEC 13). */
+  readonly early: Map<string, EvtFrame[]>;
   readonly refusals: RefusalLimiter;
+}
+
+/** A request of one agent session that waits at one surface: what it was, and until when the hub knows its ticket. */
+interface TicketRec {
+  readonly surface: SurfaceConn;
+  readonly method: 'act' | 'surface.attach';
+  /** The action name of an `act` request. */
+  readonly action?: string;
+  /** What was asked, as canonical JSON: the action with its args (`{}` for none), or the scopes. The same again is the repeat. */
+  readonly req: string;
+  readonly until: number;
+}
+
+/** What an `act` or `surface.attach` asks for, as the surface compares it with a waiting entry (SPEC 12): canonical JSON. */
+function waitingReq(m: 'act' | 'surface.attach', p: Record<string, unknown>): string {
+  try {
+    return canonicalJson(m === 'act' ? { a: p.a, args: p.args ?? {} } : { scopes: p.scopes });
+  } catch {
+    return '';
+  }
 }
 
 interface SurfaceConn extends Conn {
@@ -411,6 +469,8 @@ interface GrantRec {
   /** Changes reported in the one-second window that began at `changesAt` (PERSON_CHANGES_PER_SEC). */
   changes: number;
   changesAt: number;
+  /** Reports kept from before the attach answer are being replayed: counted as one change (`#attach`). */
+  replaying?: boolean;
   /**
    * The surface reported that the person lets this agent hear, and be heard by, the other
    * agents they switched on in the chat. Read where this hub's `chatRelay` is `person`.
@@ -468,8 +528,11 @@ interface AuditInput {
   value?: string;
   chars?: number;
   ms?: number;
+  ticket?: string;
   ref?: number;
   count?: number;
+  /** `connect` records of an admitted peer: the protocol version its link speaks. */
+  v?: string;
 }
 
 interface QueuedRecord {
@@ -520,6 +583,8 @@ export class Broker {
   readonly #surfaceAdmit: { rate: number; burst: number };
   readonly #agentAdmit: { rate: number; burst: number };
   readonly #peerOpts: { limits: Limits; now: () => number; maxBuffered: number };
+  /** The versions offered in `challenge.v`, newest first. */
+  readonly #versions: readonly string[];
   #agentSeq = 0;
   #surfaceSeq = 0;
   #grantSeq = 0;
@@ -587,6 +652,11 @@ export class Broker {
       throw new TypeError(`auditKey must be a string of at least ${MIN_KEY_CHARS} characters`);
     }
     this.#auditKey = config.auditKey;
+    if (config.versions !== undefined && !(isStringArray(config.versions) && config.versions.length > 0 && config.versions.every((v) => SUPPORTED_VERSIONS.includes(v)))) {
+      throw new TypeError(`versions must be a list of at least one of ${SUPPORTED_VERSIONS.join(', ')}`);
+    }
+    // In this implementation's own order, newest first, whatever order they were given in.
+    this.#versions = config.versions === undefined ? [...SUPPORTED_VERSIONS] : SUPPORTED_VERSIONS.filter((v) => config.versions!.includes(v));
     this.#name = typeof config.name === 'string' && config.name ? config.name : 'reins-hub';
     this.#policy = resolvePolicy(config.policy);
     this.#limits = { ...DEFAULT_LIMITS, ...(config.limits ?? {}) };
@@ -625,7 +695,7 @@ export class Broker {
     return {
       name: this.#name,
       ver: HUB_VERSION,
-      v: [...SUPPORTED_VERSIONS],
+      v: [...this.#versions],
       profile: this.#policy.profile,
       surfaces: this.#surfaces.size,
       agents: this.#agents.size,
@@ -698,7 +768,7 @@ export class Broker {
     link.limitInbound?.(PREAUTH_MESSAGES, PREAUTH_BYTES);
     const nonce = randomToken(32);
     // Kept as sent: the seal keys are bound to these exact bytes.
-    const challengeText = encodeFrame({ t: 'challenge', v: [...SUPPORTED_VERSIONS], nonce, hub: { name: this.#name, ver: HUB_VERSION } });
+    const challengeText = encodeFrame({ t: 'challenge', v: [...this.#versions], nonce, hub: { name: this.#name, ver: HUB_VERSION } });
     let done = false;
     /** Give up the handshake slot and its timers, leaving the link's handlers alone. */
     const release = () => {
@@ -745,7 +815,8 @@ export class Broker {
       const kid = hello.role === 'agent' && hello.auth ? hello.auth.kid.slice(0, 64) : undefined;
       // Whoever accepted this link bound it to one role: where it comes from does not take the other.
       if (only !== undefined && hello.role !== only) return refuse('E_ORIGIN', `this connection does not take the ${hello.role === 'surface' ? 'surface' : 'agent'} role`, hello.role, kid);
-      if (!SUPPORTED_VERSIONS.includes(hello.v)) return refuse('E_VERSION', 'no common protocol version', hello.role, kid);
+      // The peer picks from what this hub listed: anything else is no version in common.
+      if (!this.#versions.includes(hello.v)) return refuse('E_VERSION', 'no common protocol version', hello.role, kid);
       // From here the answer may wait out a failure delay: give it room.
       clearTimeout(entry.timer);
       entry.timer = unref(setTimeout(() => refuse('E_TIMEOUT', 'handshake timed out'), HANDSHAKE_MS + FAIL_DELAY_MAX_MS));
@@ -771,7 +842,7 @@ export class Broker {
             link.limitInbound?.();
             const id = `s${++this.#surfaceSeq}`;
             this.#welcome(link, hello.v, id, 'surface', undefined);
-            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id, vouched);
+            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id, hello.v, vouched);
             return;
           }
           // Keyed: `welcome` in clear, then seal and confirm. Nothing from `hello` is acted on
@@ -801,7 +872,7 @@ export class Broker {
                 return;
               }
               if (r.role === 'agent') this.#addAgent(sealed, hello, r.cred, id, origin);
-              else this.#addSurface(sealed, r, id, vouched);
+              else this.#addSurface(sealed, r, id, hello.v, vouched);
             },
             () => {
               if (done) return;
@@ -970,12 +1041,16 @@ export class Broker {
   #addAgent(link: Link, hello: HelloFrame, cred: AgentCredential, id: string, origin: string | undefined): void {
     const a: AgentConn = {
       id,
+      v: hello.v,
       role: 'agent',
       name: this.#displayName(cred, hello.name),
       cred,
       grants: new Map(),
       streams: new Map(),
       attaching: new Set(),
+      tickets: new Map(),
+      waitingAttach: new Set(),
+      early: new Map(),
       refusals: new RefusalLimiter(this.#now, (count) => this.#audit({ kind: 'request', outcome: 'suppressed', agent: id, count })),
       lastPing: 0,
       peer: undefined as unknown as Peer,
@@ -990,13 +1065,14 @@ export class Broker {
       },
       this.#peerOpts,
     );
-    this.#audit({ kind: 'connect', outcome: 'ok', role: 'agent', agent: id, origin, kid: cred.kid.slice(0, 64) });
+    this.#audit({ kind: 'connect', outcome: 'ok', role: 'agent', agent: id, origin, kid: cred.kid.slice(0, 64), v: hello.v });
   }
 
   /** Register a surface session (confirmed when keyed); `welcome` (with session `id`) has been sent. */
-  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string, vouched = false): void {
+  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string, v: string, vouched = false): void {
     const s: SurfaceConn = {
       id,
+      v,
       role: 'surface',
       origin: r.origin,
       url: r.url,
@@ -1024,7 +1100,7 @@ export class Broker {
       },
       this.#peerOpts,
     );
-    this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin });
+    this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin, v });
     this.#broadcastSurface('added', s);
   }
 
@@ -1039,6 +1115,15 @@ export class Broker {
       if (s && !this.#closed && !s.peer.closed) s.peer.request('detach', { why: 'agent' }, { ag: a.id }).catch(noop);
     }
     a.attaching.clear();
+    // An attach of this session that waits for the person at a surface (E_WAITING, SPEC 6): the
+    // surface is told to drop it, as it drops a prompt. Where a grant is ending, its own detach says so.
+    for (const sid of a.waitingAttach) {
+      const s = this.#surfaces.get(sid);
+      if (s && !a.grants.has(sid) && !this.#closed && !s.peer.closed) s.peer.request('detach', { why: 'hub' }, { ag: a.id }).catch(noop);
+    }
+    a.waitingAttach.clear();
+    a.tickets.clear();
+    a.early.clear();
     for (const g of [...a.grants.values()]) this.#endGrant(g, 'agent');
     for (const st of [...a.streams.values()]) this.#dropStream(st, true);
     a.refusals.flush();
@@ -1050,6 +1135,12 @@ export class Broker {
     this.#surfaces.delete(s.id);
     for (const g of [...s.grants.values()]) this.#endGrant(g, 'surface');
     for (const st of [...this.#streams.values()]) if (st.surface === s) this.#dropStream(st, false);
+    // Its waiting list went with it: nothing of what waited there can be answered or repeated.
+    for (const a of this.#agents.values()) {
+      for (const [k, t] of a.tickets) if (t.surface === s) a.tickets.delete(k);
+      a.waitingAttach.delete(s.id);
+      a.early.delete(s.id);
+    }
     const mark = `\n${s.id}|`;
     for (const k of [...this.#buckets.keys()]) if (k.includes(mark)) this.#buckets.delete(k);
     s.person.flush();
@@ -1088,7 +1179,19 @@ export class Broker {
       digest: s.digest,
       attached: g !== undefined,
       verified: s.verified,
+      // Which version the surface speaks: told to an agent that speaks 0.2 itself.
+      ...(!speaks01(a.v) && { v: s.v }),
     };
+  }
+
+  /**
+   * Send an agent an event, if the version its link speaks has it (SPEC 16). On a 0.1 link
+   * a topic or a kind that 0.1 does not have is not sent: a 0.1 agent ends its handle on any
+   * `grant` event, and reads a `user` event as one of the three kinds it knows. Throws what
+   * `Peer.event` throws.
+   */
+  #tell(a: AgentConn, topic: Topic, d: unknown, extra: { s?: string } = {}): void {
+    if (eventIn(a.v, topic, d)) a.peer.event(topic, d, extra);
   }
 
   #broadcastSurface(kind: 'added' | 'gone' | 'changed', s: SurfaceConn): void {
@@ -1096,7 +1199,7 @@ export class Broker {
       if (!this.#mayAttachTo(a, s)) continue;
       if (kind === 'changed' && this.#currentGrant(a, s) === undefined) continue;
       try {
-        a.peer.event('surface', { kind, surface: this.#surfaceInfo(s, a) });
+        this.#tell(a, 'surface', { kind, surface: this.#surfaceInfo(s, a) });
       } catch {
         // a closed or oversize send must not stop the others
       }
@@ -1106,6 +1209,21 @@ export class Broker {
   #surfaceEvent(s: SurfaceConn, f: EvtFrame): void {
     if (this.#surfaces.get(s.id) !== s) return;
     const topic = f.topic as string;
+    // From a surface that speaks 0.1 only what 0.1 has is taken: no level, rule, scope switch or chat.
+    if (!eventIn(s.v, topic, f.d)) return;
+    // A report for a grant whose attach answer the hub has not taken in yet: a rule ticked on the
+    // attach card is reported right after that answer, and over an in-process link it can
+    // arrive first. Kept, bounded, and handled once the grant is recorded (`#attach`). A scope
+    // switch reported that early is kept the same way.
+    if (f.ag !== undefined && !s.grants.has(f.ag) && isObject(f.d) && ((topic === 'user' && (f.d.kind === 'relay' || f.d.kind === 'level' || f.d.kind === 'rule')) || (topic === 'grant' && f.d.kind === 'scopes'))) {
+      const a = this.#agents.get(f.ag);
+      if (a && a.attaching.has(s.id)) {
+        const list = a.early.get(s.id) ?? [];
+        if (list.length < EARLY_REPORTS_MAX) list.push(f);
+        a.early.set(s.id, list);
+        return;
+      }
+    }
     if (topic === 'grant') {
       // What a surface says about a grant is acted on by kind, and never relayed as it came.
       const d = f.d;
@@ -1120,6 +1238,10 @@ export class Broker {
         }
       } else if (d.kind === 'scopes') this.#personScopes(s, f.ag, d.scopes);
       // Any other kind is dropped.
+      return;
+    }
+    if (topic === 'user' && isObject(f.d) && f.d.kind === 'answer') {
+      this.#personAnswer(s, f.ag, f.d);
       return;
     }
     if (topic === 'user' && isObject(f.d) && f.d.kind === 'relay') {
@@ -1148,7 +1270,7 @@ export class Broker {
     }
     for (const a of targets) {
       try {
-        a.peer.event(f.topic, f.d, { s: s.id });
+        this.#tell(a, f.topic, f.d, { s: s.id });
       } catch {
         // oversize after adding `s`: drop for this agent
       }
@@ -1178,7 +1300,7 @@ export class Broker {
    * lets the agent do or hear more than before; such a change also ends the grant when the
    * audit log cannot be written.
    */
-  #personChange(g: GrantRec, method: 'level' | 'rule' | 'scopes' | 'relay', value: string, loosens: boolean, action?: string): boolean {
+  #personChange(g: GrantRec, method: 'level' | 'rule' | 'scopes' | 'relay', value: string, loosens: boolean, action?: string, ms?: number): boolean {
     // Fail closed. A change that lets the agent do or hear more is in force on the surface
     // already; a hub that cannot put it on record does not let the grant go on under it. A
     // change that only tightens is taken: its record waits with the others.
@@ -1187,13 +1309,19 @@ export class Broker {
       this.#endGrant(g, 'audit');
       return false;
     }
+    // Reports that waited for the attach answer are one change of the person's, however many
+    // frames they came in; the bound below is for what a surface reports live.
+    if (g.replaying) {
+      this.#audit({ kind: 'person', outcome: 'ok', agent: g.agent.id, surface: g.surface.id, method, value, action, ms });
+      return true;
+    }
     const t = this.#now();
     if (t - g.changesAt >= 1000 || t < g.changesAt) {
       g.changesAt = t;
       g.changes = 0;
     }
     const ok = g.changes < PERSON_CHANGES_PER_SEC;
-    this.#audit({ kind: 'person', outcome: ok ? 'ok' : 'refused', agent: g.agent.id, surface: g.surface.id, method, value, action });
+    this.#audit({ kind: 'person', outcome: ok ? 'ok' : 'refused', agent: g.agent.id, surface: g.surface.id, method, value, action, ms });
     if (ok) g.changes++;
     else this.#endGrant(g, 'reports');
     return ok;
@@ -1239,16 +1367,21 @@ export class Broker {
         const mine = decideAction(this.#policy, def);
         if (mine === 'deny' || (mine === 'confirm' && !allowRulePermitted(def.risk, offered))) return this.#personNoted(g, 'refused', 'rule', 'allow', def.name);
       }
-      if ((g.rules.get(def.name) ?? null) === rule) return this.#personNoted(g, 'ok', 'rule', rule ?? 'none', def.name);
+      // A rule `allow` set for a time carries how long it lasts from now (SPEC 12). It is a rule
+      // like any other here: the surface reports its end as a rule removed. A repeat with another
+      // time is a change, told and recorded with the time.
+      const ms = rule === 'allow' && d.ms !== undefined ? d.ms : undefined;
+      if (ms !== undefined && !(typeof ms === 'number' && Number.isInteger(ms) && ms > 0 && ms <= WAIT_MAX_MS)) return;
+      if ((g.rules.get(def.name) ?? null) === rule && ms === undefined) return this.#personNoted(g, 'ok', 'rule', rule ?? 'none', def.name);
       // How much a rule holds an action back: `deny` most, then `confirm`, none, `allow`.
       const holds = (r: unknown): number => (r === 'deny' ? 2 : r === 'confirm' ? 1 : r === 'allow' ? -1 : 0);
-      if (!this.#personChange(g, 'rule', rule ?? 'none', holds(rule) < holds(g.rules.get(def.name)), def.name)) return;
+      if (!this.#personChange(g, 'rule', rule ?? 'none', holds(rule) < holds(g.rules.get(def.name)), def.name, ms)) return;
       if (rule === null) g.rules.delete(def.name);
       else g.rules.set(def.name, rule);
-      payload = { kind: 'rule', a: def.name, d: rule };
+      payload = ms === undefined ? { kind: 'rule', a: def.name, d: rule } : { kind: 'rule', a: def.name, d: rule, ms };
     }
     try {
-      g.agent.peer.event('user', payload, { s: s.id });
+      this.#tell(g.agent, 'user', payload, { s: s.id });
     } catch {
       // ignore
     }
@@ -1275,7 +1408,41 @@ export class Broker {
     if (!this.#personChange(g, 'relay', on ? 'on' : 'off', on)) return;
     g.relay = on;
     try {
-      g.agent.peer.event('user', { kind: 'relay', on }, { s: s.id });
+      this.#tell(g.agent, 'user', { kind: 'relay', on }, { s: s.id });
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * A surface reports that the person answered a request that waited for them, or that it ran
+   * out of time (`evt user {kind:"answer", tk, answer, a?}` with `ag`, SPEC 6 and 13). The
+   * agent it names may hold no grant on the surface: an attach request waits before any grant
+   * exists. The hub takes an answer only for a ticket it relayed to that agent session for that
+   * surface, and for the request it was given for (`a` names the action of an `act` request and
+   * is absent for an attach): any other is recorded as refused, bounded, and dropped. A taken
+   * answer is recorded with the ticket and told to that agent alone, in an event built from the
+   * checked fields; an agent on 0.1 is told nothing (SPEC 16). A ticket answered with anything
+   * but `allow` is forgotten; an allowed one stays until the request is repeated with it or its
+   * time is up.
+   */
+  #personAnswer(s: SurfaceConn, ag: string | undefined, d: Record<string, unknown>): void {
+    const ev = answerEvent(d);
+    if (!ev || ag === undefined) return;
+    const a = this.#agents.get(ag);
+    const key = `${s.id}\n${ev.tk}`;
+    const t = a?.tickets.get(key);
+    if (!a || !t || t.until < this.#now() || (t.method === 'act' ? ev.a !== t.action : ev.a !== undefined)) {
+      if (s.person.allow()) this.#audit({ kind: 'person', outcome: 'refused', surface: s.id, agent: ag.slice(0, 64), method: 'answer', value: ev.answer, action: ev.a, ticket: ev.tk });
+      return;
+    }
+    if (ev.answer !== 'allow') {
+      a.tickets.delete(key);
+      if (t.method === 'surface.attach' && ![...a.tickets.values()].some((x) => x.surface === s && x.method === 'surface.attach')) a.waitingAttach.delete(s.id);
+    }
+    this.#audit({ kind: 'person', outcome: 'ok', surface: s.id, agent: a.id, method: 'answer', value: ev.answer, action: ev.a, ticket: ev.tk });
+    try {
+      this.#tell(a, 'user', ev, { s: s.id });
     } catch {
       // ignore
     }
@@ -1375,7 +1542,7 @@ export class Broker {
       this.#audit({ kind: 'person', outcome: 'ok', agent: g.agent.id, surface: s.id, method: 'chat', chars: m.text.length }, canonicalJson(said));
     }
     try {
-      g.agent.peer.event('chat', d, { s: s.id });
+      this.#tell(g.agent, 'chat', d, { s: s.id });
     } catch {
       // Too large once `s` was added: not sent. The person's message is shown as not delivered.
       if (d.from.kind === 'person') this.#chatUndelivered(s, g, m, 'E_TOO_LARGE');
@@ -1402,9 +1569,11 @@ export class Broker {
     if (!scopes.includes('chat')) g.relay = false;
     if (!scopes.includes('cursor')) for (const st of [...a.streams.values()]) if (st.surface === s) this.#dropStream(st, true);
     try {
-      a.peer.event('grant', { kind: 'scopes', scopes: [...scopes] }, { s: s.id });
+      // Not to an agent that speaks 0.1: it would end its handle. Its requests for a scope
+      // that is off are answered `E_SCOPE`, and the `surface` event below is one it knows.
+      this.#tell(a, 'grant', { kind: 'scopes', scopes: [...scopes] }, { s: s.id });
       // What the agent may know about the surface follows its `observe` scope.
-      a.peer.event('surface', { kind: 'changed', surface: this.#surfaceInfo(s, a) });
+      this.#tell(a, 'surface', { kind: 'changed', surface: this.#surfaceInfo(s, a) });
     } catch {
       // ignore
     }
@@ -1498,9 +1667,9 @@ export class Broker {
         const reason = why === 'idle' ? 'expired' : why === 'level' || why === 'reports' || why === 'audit' ? 'hub' : why;
         if (!s.peer.closed) s.peer.request('detach', { why: reason }, { ag: a.id }).catch(noop);
       }
-      if (why === 'expired' || why === 'idle' || why === 'revoked' || why === 'level' || why === 'reports' || why === 'audit') {
+      if (why === 'expired' || why === 'idle' || why === 'revoked' || why === 'hub' || why === 'level' || why === 'reports' || why === 'audit') {
         try {
-          a.peer.event('grant', { kind: why === 'expired' || why === 'idle' ? 'expired' : 'revoked' }, { s: s.id });
+          this.#tell(a, 'grant', { kind: why === 'expired' || why === 'idle' ? 'expired' : 'revoked' }, { s: s.id });
         } catch {
           // ignore
         }
@@ -1543,7 +1712,60 @@ export class Broker {
     if (m === 'act' && typeof p.a === 'string') rec.action = p.a.slice(0, 64);
     // A chat message is on record by its length and, in `args`, its digest: never its text.
     if (m === 'chat.say' && typeof p.text === 'string') rec.chars = p.text.length;
+    // A request repeated with the ticket of a waiting one is on record with it.
+    if ((m === 'act' || m === 'surface.attach') && isTicket(p.tk)) rec.ticket = p.tk;
     return rec;
+  }
+
+  /**
+   * The surface answered a forwarded `act` or `attach` with `E_WAITING` (SPEC 6): the request
+   * waits for the person in its list. The hub keeps the ticket for this agent session and
+   * surface, so that the repeated request and the answer are recognised as this agent's, and
+   * relays the code with `{tk, ms}` and nothing else of the data. An `E_WAITING` that names no
+   * usable ticket, or on a method that cannot wait, is a bad answer from the surface.
+   */
+  #waits(a: AgentConn, m: string, p: Record<string, unknown>, err: ReinsError): { err: ReinsError; ticket?: string } {
+    const data = waitingData(err.data);
+    const s = typeof p.s === 'string' ? this.#surfaces.get(p.s) : undefined;
+    // A surface on 0.1 gives no ticket (SPEC 16): an E_WAITING from it is a bad answer like any other.
+    if (!data || !s || speaks01(s.v) || (m !== 'act' && m !== 'surface.attach')) return { err: new ReinsError('E_INTERNAL', 'bad answer from surface') };
+    // An agent on 0.1 can never repeat the request with the ticket: nothing is kept for it, it is
+    // told E_CONSENT (SPEC 16), and a waiting attach of its is withdrawn at the surface at once.
+    if (speaks01(a.v)) {
+      if (m === 'surface.attach' && !a.grants.has(s.id) && !s.peer.closed) s.peer.request('detach', { why: 'hub' }, { ag: a.id }).catch(noop);
+      return { err, ticket: data.tk };
+    }
+    const key = `${s.id}\n${data.tk}`;
+    const now = this.#now();
+    for (const [k, t] of a.tickets) if (t.until < now) a.tickets.delete(k);
+    // Over the cap the agent is told so, and no ticket is forgotten unsaid: the surface's own list
+    // holds three of one agent, so this is reached only by a surface that keeps more, or across pages.
+    if (!a.tickets.has(key) && ([...a.tickets.values()].filter((x) => x.surface === s).length >= TICKETS_PER_SURFACE || a.tickets.size >= TICKETS_PER_AGENT)) {
+      return { err: new ReinsError('E_BUSY', `too many requests of yours wait for the person already (at most ${TICKETS_PER_SURFACE} on one page, ${TICKETS_PER_AGENT} in all): wait for an answer before asking more`), ticket: data.tk };
+    }
+    const rec: TicketRec = { surface: s, method: m, req: waitingReq(m, p), until: now + data.ms + this.#limits.reqTimeoutMs, ...(m === 'act' && typeof p.a === 'string' && { action: p.a }) };
+    a.tickets.set(key, rec);
+    if (m === 'surface.attach') a.waitingAttach.add(s.id);
+    return { err: new ReinsError('E_WAITING', err.message, data), ticket: data.tk };
+  }
+
+  /**
+   * `tk` on an `act` or `surface.attach`: the ticket of a waiting request the person allowed,
+   * forwarded unchanged (SPEC 6). It is validated, and it must be a ticket the surface gave this
+   * agent session for this surface and this kind of request, that the hub still knows: another
+   * agent's ticket, one read in a log or a chat message, or a used or lapsed one is refused, in
+   * the same words for each, before anything reaches the surface. Returns the ticket. The caller
+   * uses it up, before it awaits anything: an approval is used once, whatever the timing.
+   */
+  #ticketParam(a: AgentConn, s: SurfaceConn, m: 'act' | 'surface.attach', p: Record<string, unknown>): string | undefined {
+    if (p.tk === undefined) return undefined;
+    if (!isTicket(p.tk)) fail('E_BAD_ARGS', 'tk must be a ticket: 1 to 32 letters, digits, "_" or "-"');
+    const key = `${s.id}\n${p.tk}`;
+    const t = a.tickets.get(key);
+    if (t && t.until < this.#now()) a.tickets.delete(key);
+    // A ticket of the agent's own used for another request is refused but kept: a slip of the agent's loses it nothing.
+    if (!t || t.until < this.#now() || t.method !== m || (m === 'act' && t.action !== p.a) || t.req !== waitingReq(m, p)) fail('E_BAD_ARGS', 'tk is not a ticket of yours for this request');
+    return p.tk;
   }
 
   async #agentRequest(a: AgentConn, m: string, p: Record<string, unknown>): Promise<unknown> {
@@ -1560,25 +1782,33 @@ export class Broker {
       canonical = undefined;
     }
     const ctx: ReqCtx = { args: canonical ?? '' };
-    const record = (outcome: string): void => {
+    const record = (outcome: string, ticket?: string): void => {
       const rec = this.#requestRecord(a, kind, m, p, outcome);
       rec.ms = Math.max(0, this.#now() - started);
       if (ctx.accepted !== undefined) rec.ref = ctx.accepted;
+      if (ticket !== undefined) rec.ticket = ticket;
       this.#audit(rec, canonical);
     };
     try {
       // First of all, so the answer depends neither on the params nor on the state of the audit log.
-      if (!HUB_METHOD_NAMES.has(m) && methodScope(m) === undefined) fail('E_UNKNOWN_METHOD', `unknown method ${m.slice(0, 64)}`);
+      // A method that the version of the agent's link does not have is unknown on it (SPEC 16).
+      if ((!HUB_METHOD_NAMES.has(m) && methodScope(m) === undefined) || !methodIn(a.v, m)) fail('E_UNKNOWN_METHOD', `unknown method ${m.slice(0, 64)}`);
       if (canonical === undefined) fail('E_BAD_ARGS', 'params are nested too deeply');
       if ((audited(m) || m === 'surface.attach') && this.#auditUnavailable()) fail('E_INTERNAL', 'audit unavailable');
       const r = await this.#dispatch(a, m, p, ctx);
       if (ctx.accepted !== undefined || kind !== 'request' || audited(m)) record('ok');
       return r;
     } catch (e) {
-      const err = e instanceof ReinsError ? e : new ReinsError('E_INTERNAL', 'internal error');
+      let err = e instanceof ReinsError ? e : new ReinsError('E_INTERNAL', 'internal error');
+      // The request waits for the person at the surface: its ticket is checked, kept and recorded.
+      let ticket: string | undefined;
+      if (err.code === 'E_WAITING') ({ err, ticket } = this.#waits(a, m, p, err));
       // The outcome of an accepted request is always recorded; refusals by the hub are bounded.
-      if (ctx.accepted !== undefined || a.refusals.allow()) record(err.code);
-      throw err;
+      if (ctx.accepted !== undefined || a.refusals.allow()) record(err.code, ticket);
+      // On record as it ended. The agent is sent it as the version of its link has it: one
+      // that speaks 0.1 gets `E_CONSENT` for a request that waits (SPEC 16). A surface's
+      // error goes on with its `data` unchanged.
+      throw errorIn(a.v, err);
     }
   }
 
@@ -1645,7 +1875,10 @@ export class Broker {
     if (!Array.isArray(p.scopes) || !p.scopes.every((x) => typeof x === 'string')) fail('E_BAD_ARGS', 'scopes must be a list of scopes');
     const reason = p.reason;
     if (reason !== undefined && (typeof reason !== 'string' || reason.length > MAX_REASON_CHARS)) fail('E_BAD_ARGS', 'reason must be a short string');
-    const scopes = capScopes(p.scopes as Scope[], a.cred.scopes, this.#policy.scopes);
+    const tk = this.#ticketParam(a, s, 'surface.attach', p);
+    // A scope that either end's version does not have is asked of nobody: a 0.1 agent or a
+    // 0.1 surface gets no `chat`, like any scope it does not know.
+    const scopes = capScopes(scopesIn(s.v, scopesIn(a.v, p.scopes as Scope[])), a.cred.scopes, this.#policy.scopes);
     if (scopes.length === 0) fail('E_SCOPE', 'none of the requested scopes is permitted');
     const decision = this.#policy.attach;
     if (decision === 'deny') fail('E_DENIED', 'attach denied by hub policy');
@@ -1657,7 +1890,13 @@ export class Broker {
     this.#attaching.add(guard);
     let sent = false;
     let r: unknown;
+    let early: EvtFrame[] | undefined;
     try {
+      // The ticket is used up here, before anything is awaited: two repeats with one ticket cannot both pass.
+      if (tk !== undefined) {
+        a.tickets.delete(`${s.id}\n${tk}`);
+        if (![...a.tickets.values()].some((x) => x.surface === s && x.method === 'surface.attach')) a.waitingAttach.delete(s.id);
+      }
       await this.#acceptRecord(a, 'surface.attach', p, ctx);
       if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
       if (this.#agents.get(a.id) !== a) fail('E_GONE', 'agent gone');
@@ -1667,17 +1906,34 @@ export class Broker {
       // `cred`: the id of the agent's credential. It is what stays the same when an agent
       // attaches again under another session id or name, so the surface can keep what the
       // person tightened for it.
-      const params: Record<string, unknown> = { agent: { id: a.id, name: a.name }, scopes, levels: [...this.#policy.human.levels], decisions: actionDecisions(this.#policy, s.manifest.actions), chatRelay: this.#policy.chatRelay, cred: a.cred.kid.slice(0, 64) };
+      // `v`: the protocol version the agent's link speaks, so that the surface keeps a request of
+      // an agent on 0.1, which can never repeat it with a ticket, out of its waiting list (SPEC 16).
+      const params: Record<string, unknown> = { agent: { id: a.id, name: a.name }, scopes, levels: [...this.#policy.human.levels], decisions: actionDecisions(this.#policy, s.manifest.actions), chatRelay: this.#policy.chatRelay, cred: a.cred.kid.slice(0, 64), v: a.v };
       if (typeof reason === 'string') params.reason = reason;
+      if (tk !== undefined) params.tk = tk;
+      // A surface that speaks 0.1 is asked as 0.1 asks: the agent, the scopes, the reason, and
+      // `v`, which it ignores as it ignores every field it does not know.
+      const asked = speaks01(s.v) ? { ...fieldsIn(params, V01.attachParams), v: a.v } : params;
       const opts: { ag: string; timeoutMs: number; c?: 1 } = { ag: a.id, timeoutMs: this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs };
       if (decision === 'confirm') opts.c = 1;
       // From here until the answer, a disconnect of this session withdraws the attach (#agentGone).
       a.attaching.add(s.id);
       sent = true;
-      r = await s.peer.request<unknown>('attach', params, opts);
+      try {
+        r = await s.peer.request<unknown>('attach', asked, opts);
+      } catch (e) {
+        // The hub gave up waiting: the request must not stay open at the surface (#withdrawAttach).
+        if (e instanceof ReinsError && e.code === 'E_TIMEOUT') this.#withdrawAttach(a, s);
+        throw e;
+      }
     } finally {
       this.#attaching.delete(guard);
       if (sent) a.attaching.delete(s.id);
+      // Reports that came in for the grant before its answer are handled below, once it is recorded; with no grant they are dropped.
+      if (sent) {
+        early = a.early.get(s.id);
+        a.early.delete(s.id);
+      }
     }
 
     if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
@@ -1705,7 +1961,8 @@ export class Broker {
     // tightened for this agent before (`kept`): the level `strict`, rules `confirm` and
     // `deny` for actions the surface declares, scopes switched off. Nothing else is read from
     // it: no surface loosens a grant with its attach answer.
-    const kept = keptSettings(r.kept, granted, s.actions.keys());
+    // A surface that speaks 0.1 keeps nothing: `kept` is not read from its answer.
+    const kept = keptSettings(speaks01(s.v) ? undefined : r.kept, granted, s.actions.keys());
     const inForce = granted.filter((x) => !kept.off.includes(x));
     const g: GrantRec = {
       id: `g${++this.#grantSeq}`,
@@ -1730,14 +1987,45 @@ export class Broker {
     if (kept.level) this.#audit({ kind: 'person', outcome: 'kept', agent: a.id, surface: s.id, method: 'level', value: kept.level });
     for (const [name, d] of kept.rules) this.#audit({ kind: 'person', outcome: 'kept', agent: a.id, surface: s.id, method: 'rule', value: d, action: name });
     if (kept.off.length) this.#audit({ kind: 'person', outcome: 'kept', agent: a.id, surface: s.id, method: 'scopes', value: inForce.length ? inForce.join(' ') : 'none' });
-    const result: Record<string, unknown> = { grant: { id: g.id, s: s.id, scopes: [...inForce], exp: g.exp }, surface: this.#surfaceInfo(s, a), manifest: s.manifest };
-    if (kept.level || kept.rules.size) {
+    // What the surface reported for this grant before the hub had its answer: rules ticked on
+    // the attach card, sent right after it. Handled now, as if they had come after, and counted
+    // as one change of the person's: what they set on the card is one act, however many frames.
+    if (early !== undefined && early.length > 0) {
+      g.replaying = true;
+      try {
+        for (const f of early) this.#surfaceEvent(s, f);
+      } finally {
+        g.replaying = false;
+      }
+      g.changesAt = this.#now();
+      g.changes = 1;
+    }
+    const result: Record<string, unknown> = { grant: { id: g.id, s: s.id, scopes: [...g.scopes], exp: g.exp }, surface: this.#surfaceInfo(s, a), manifest: s.manifest };
+    // Told to an agent that speaks 0.2. For one that speaks 0.1 they hold all the same, at the surface and here.
+    if (!speaks01(a.v) && (kept.level || kept.rules.size)) {
       const k: { level?: 'strict'; rules?: Record<string, 'confirm' | 'deny'> } = {};
       if (kept.level) k.level = kept.level;
       if (kept.rules.size) k.rules = Object.fromEntries(kept.rules);
       result.kept = k;
     }
     return result;
+  }
+
+  /**
+   * The surface did not answer an attach within the hub's wait, and the agent is told
+   * `E_TIMEOUT`. The request must not stay open at the surface: a prompt still showing there
+   * could be approved later, for an agent that has no grant here. `detach {why:"hub"}` withdraws
+   * the prompt and drops whatever session the surface holds for this agent, so a grant the agent
+   * already held on the surface ends with it and both sides agree that there is none (SPEC 8).
+   */
+  #withdrawAttach(a: AgentConn, s: SurfaceConn): void {
+    if (this.#closed || this.#surfaces.get(s.id) !== s) return;
+    // The session is gone: #agentGone has already withdrawn the attach and ended its grants.
+    if (this.#agents.get(a.id) !== a) return;
+    const old = a.grants.get(s.id);
+    // Ending the grant sends the `detach {why:"hub"}` itself.
+    if (old) this.#endGrant(old, 'hub');
+    else if (!s.peer.closed) s.peer.request('detach', { why: 'hub' }, { ag: a.id }).catch(noop);
   }
 
   #detach(a: AgentConn, p: Record<string, unknown>): unknown {
@@ -1757,10 +2045,12 @@ export class Broker {
     if (!g.scopes.includes(scope)) fail('E_SCOPE', `grant lacks scope ${scope}`);
     if (!this.#bucket(a, s, scope).take()) fail('E_RATE', 'rate limit exceeded');
     let c: 1 | undefined;
+    let tk: string | undefined;
     if (m === 'act') {
       if (typeof p.a !== 'string') fail('E_BAD_ARGS', 'a must be an action name');
       const def = s.actions.get(p.a);
       if (!def) fail('E_BAD_ARGS', 'unknown action');
+      tk = this.#ticketParam(a, s, 'act', p);
       const d = decideAction(this.#policy, def);
       if (d === 'deny') fail('E_DENIED', 'action denied by hub policy');
       if (d === 'confirm') c = 1;
@@ -1782,6 +2072,8 @@ export class Broker {
     const timeoutMs = m === 'act' ? this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs : this.#limits.reqTimeoutMs;
     const opts: { ag: string; timeoutMs: number; c?: 1 } = { ag: a.id, timeoutMs };
     if (c === 1) opts.c = 1;
+    // The ticket is used up here, before anything is awaited: two repeats with one ticket cannot both pass.
+    if (tk !== undefined) a.tickets.delete(`${s.id}\n${tk}`);
     if (audited(m)) {
       // On record before it can happen: a crash from here on leaves an `accepted` record.
       await this.#acceptRecord(a, m, p, ctx);

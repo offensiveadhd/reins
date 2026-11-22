@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { printable } from './printable.js';
-import { ReinsError } from '@reins/core';
+import { ReinsError, WaitingError, waitWords } from '@reins/core';
 import type { Scope } from '@reins/core';
 import { connect } from './client.js';
 import type { ReinsClient, SurfaceHandle } from './client.js';
@@ -24,7 +24,11 @@ options:
   --token-file <path>   file holding the key (default: the one the running hub announced)
   --name <agent name>   name shown to the user
   --kid <id>            the credential to authenticate as (default "default"); its key
-                        is the one in --token-file`;
+                        is the one in --token-file
+  --wait <ms>           when the person puts the request off and it waits in their window,
+                        wait at most this long for their answer (default: 10 minutes, or as
+                        long as it waits if that is shorter)
+  --no-wait             report a waiting request at once instead`;
 
 interface Parsed {
   cmd: string | undefined;
@@ -34,6 +38,8 @@ interface Parsed {
   tokenFile?: string;
   name?: string;
   kid?: string;
+  /** How long to wait for the person's answer to a request that waits; false: not at all. */
+  wait?: number | false;
   help: boolean;
 }
 
@@ -55,6 +61,11 @@ function parse(argv: string[]): Parsed {
     else if (a === '--surface') out.surface = opt(a);
     else if (a === '--token-file') out.tokenFile = opt(a);
     else if (a === '--name') out.name = opt(a);
+    else if (a === '--wait') {
+      const ms = Number(opt(a));
+      if (!Number.isInteger(ms) || ms < 0) bad('--wait takes a number of milliseconds');
+      out.wait = ms;
+    } else if (a === '--no-wait') out.wait = false;
     else if (a === '--kid') {
       out.kid = opt(a);
       if (!/^[A-Za-z0-9._-]{1,64}$/.test(out.kid)) bad('--kid is 1 to 64 letters, digits, ".", "_" or "-"');
@@ -113,7 +124,8 @@ async function run(p: Parsed, client: ReinsClient): Promise<string | undefined> 
   const cmd = p.cmd!;
   if (cmd === 'surfaces') return json(await client.surfaces(), 2);
   const s = await pickSurface(client, p.surface);
-  const h: SurfaceHandle = await client.attach(s, { scopes: SCOPES_FOR[cmd]!, reason: `reins ${cmd}` });
+  const wait = p.wait === undefined ? {} : { wait: p.wait };
+  const h: SurfaceHandle = await client.attach(s, { scopes: SCOPES_FOR[cmd]!, reason: `reins ${cmd}`, ...wait });
   try {
     switch (cmd) {
       case 'card':
@@ -130,7 +142,7 @@ async function run(p: Parsed, client: ReinsClient): Promise<string | undefined> 
           }
           if (args === null || typeof args !== 'object' || Array.isArray(args)) bad('args must be a JSON object');
         }
-        return json((await h.act(p.args[0]!, args)) ?? null);
+        return json((await h.act(p.args[0]!, args, wait)) ?? null);
       }
       case 'click':
         await h.click(p.args[0]!);
@@ -187,6 +199,11 @@ async function main(): Promise<number> {
     if (out !== undefined) process.stdout.write(printable(out) + '\n');
     return 0;
   } catch (e) {
+    if (e instanceof WaitingError) {
+      // The ticket belongs to this connection, which ends with the command: a later run asks anew.
+      process.stderr.write(`error E_WAITING: the request ${e.action === undefined ? 'to connect' : `to run ${printable(e.action)}`} waits in the person's window for their answer; nothing ran. It stays there about ${waitWords(e.ms)}. This command's connection ends now, and the waiting request with it: run the command again, and let it wait for the answer (--wait <ms>, or no --no-wait).\n`);
+      return 1;
+    }
     const err = e instanceof ReinsError ? e : new ReinsError('E_INTERNAL', 'internal error');
     process.stderr.write(`error ${err.code}: ${printable(err.message).replace(/\n/g, ' ')}\n`);
     return 1;

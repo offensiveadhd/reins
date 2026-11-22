@@ -49,10 +49,10 @@ describe('SPEC 7: manifest', () => {
   it('SF-MAN-1 hello carries the manifest: reins, app, actions, views, state, exposure, profile', async () => {
     h = await connectSurface({ policy: 'guarded', consent: async () => true }, (d) => shop(d));
     const { hello } = h;
-    expect(hello).toMatchObject({ t: 'hello', v: '0.1', role: 'surface' });
+    expect(hello).toMatchObject({ t: 'hello', v: '0.2', role: 'surface' });
     expect(hello.surface.url).toBe(window.location.href);
     const m = hello.surface.manifest;
-    expect(m.reins).toBe('0.1');
+    expect(m.reins).toBe('0.2');
     expect(m.app).toMatchObject({ id: 'test-app', name: 'Test App', version: '1.0.0' });
     expect(m.actions.find((a: any) => a.name === 'cart.add')).toMatchObject({ description: 'Add an item', risk: 'safe', returns: 'cart totals', params: { type: 'object' } });
     expect(m.views.map((v: any) => v.name)).toEqual(['chart']);

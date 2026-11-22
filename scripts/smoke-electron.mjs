@@ -14,6 +14,10 @@
 //   builtin         the example as a surface over a MessagePort, from app://: actions, the panel,
 //                   a level raised through its confirm step, the chat
 //   builtin-file    the same app loaded from file://
+//   waiting         the example app with a person who is somewhere else: the offer on the card
+//                   that lets an agent connect, a card nobody answers that waits in the panel,
+//                   Review and Allow there, the agent's repeat that runs it once; and the
+//                   taskbar button and badge while the window is not in front
 //   adopt-pipe      the same app with no Reins in it, adopted by `reins-electron` over a debugging
 //                   pipe: the panel, a scope switched off and on, the chat, a reload, a second window
 //   adopt-levels    adopted with `--levels auto`: a level raised through its confirm step
@@ -138,6 +142,15 @@ function start(command, args, env) {
   };
   child.stdout.setEncoding('utf8').on('data', take);
   child.stderr.setEncoding('utf8').on('data', take);
+  // REINS_SMOKE_VERBOSE: echo what the scripted person says as it happens, for a run that goes wrong.
+  if (process.env.REINS_SMOKE_VERBOSE) {
+    let shown = 0;
+    const echo = setInterval(() => {
+      for (; shown < lines.length; shown++) if (lines[shown].startsWith('PERSON')) console.log(`      ${lines[shown].slice(0, 300)}`);
+    }, 200);
+    echo.unref();
+    child.once('exit', () => clearInterval(echo));
+  }
   const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
   const p = {
     child,
@@ -333,7 +346,15 @@ async function builtIn(mode) {
     if (!s) return;
     let page;
     await check(`built in (${origin}): attach asks the person in the window, who allows it`, async () => {
-      page = await client.attach(s.s, { scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'chat'], reason: 'smoke run' });
+      const before = app.lines.length;
+      // The person is there and presses Allow within seconds. A request nobody answered would wait ten minutes: say what the person saw instead.
+      page = await Promise.race([
+        client.attach(s.s, { scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'chat'], reason: 'smoke run' }),
+        sleep(20_000).then(() => {
+          const person = app.lines.slice(before).filter((l) => l.startsWith('PERSON'));
+          throw new Error(`not attached within 20 s. The person: ${person.length ? person.slice(-12).join('\n').slice(0, 2500) : 'saw no prompt'}`);
+        }),
+      ]);
       const saw = await app.line(/PERSON sees: .*wants to control this page/);
       if (/unverified/i.test(saw)) throw new Error('the prompt called the app-built link unverified');
       return 'prompt shown, not marked unverified';
@@ -436,6 +457,156 @@ async function builtIn(mode) {
   }
 }
 
+// ───────────────────────────── a person who is somewhere else ─────────────────────────────
+
+/**
+ * The person drives the agent from another window and is not looking at this one: what
+ * the card offers at the one moment they are here, what becomes of a card nobody answers,
+ * and what draws their eye back without taking the focus.
+ */
+async function waiting() {
+  const box = await sandbox('waiting');
+  const port = await freePort();
+  const app = start(electron, ['-r', person, example, `--hub-port=${port}`, box.profile], box.env);
+  const tell = box.person(app);
+  const clients = [];
+  try {
+    await app.line(/reins: hub for agents on/);
+    const url = `ws://127.0.0.1:${port}`;
+    const key = token(path.join(box.dir, 'profile', 'reins-token'));
+    const agent = async (name) => {
+      const c = await connect({ url, key, name });
+      clients.push(c);
+      return c;
+    };
+    const published = async (page) => (await page.state('notes')).notes.published;
+
+    // ── the offer on the card that lets an agent connect ──
+    const one = await agent('First agent');
+    const s = await surface(one, (x) => x.app.id === 'notes');
+    await tell('allow off');
+    let page;
+    /** An attach the person answers by hand: settled before the next one, since the hub takes one attach at a time for one credential and surface. */
+    const settled = (p) => Promise.race([p.then(() => 'ok', (e) => e), sleep(20_000).then(() => 'no answer in 20 s')]);
+    let first;
+    await check('waiting: the card that lets an agent connect offers to run notes.publish without asking each time; ticked, Allow becomes a second step that names it, and the action then runs with no card', async () => {
+      first = one.attach(s.s, { scopes: ['observe', 'act', 'chat'], reason: 'smoke run' });
+      first.catch(() => {});
+      let said;
+      try {
+        await tell('tick notes.publish');
+        said = await tell('allow-now');
+      } catch (e) {
+        throw new Error(`${e.message}\nthe attach: ${JSON.stringify(await settled(first))}`);
+      }
+      if (!/"Allow with these" on the second step/.test(said) || !/notes\.publish/.test(said) || !/without asking you/.test(said)) throw new Error(said.slice(0, 400));
+      page = await first;
+      await waitFor(() => page.rules['notes.publish'] === 'allow', 'the agent to be told of the rule');
+      await page.act('note.add', { text: 'One' });
+      // Nobody presses anything now: with the rule the action runs, without it this call would wait for a card.
+      const r = await Promise.race([page.act('notes.publish', {}, { wait: false }), sleep(6000).then(() => 'no answer in 6 s')]);
+      if (r?.published !== 1) throw new Error(JSON.stringify(r));
+      return `the second step said: ${said.slice(said.indexOf('second step:') + 13, said.indexOf('second step:') + 190)}`;
+    });
+
+    // ── a card nobody answers ──
+    if (first) await settled(first);
+    const two = await agent('Second agent');
+    let other;
+    let waits;
+    await check('waiting: a card the person puts off is not a refusal: the agent is told that the request waits, with a ticket, and nothing ran', async () => {
+      const attach = two.attach(s.s, { scopes: ['observe', 'act'], reason: 'smoke run' });
+      attach.catch(() => {});
+      try {
+        await tell('allow-now');
+      } catch (e) {
+        throw new Error(`${e.message}\nthe attach: ${JSON.stringify(await settled(attach))}`);
+      }
+      other = await attach;
+      await other.act('note.add', { text: 'Two' });
+      const before = await published(other);
+      const call = other.act('notes.publish', {}, { wait: false }).then(
+        (r) => ({ ok: r }),
+        (e) => e,
+      );
+      await tell('press Later');
+      waits = await call;
+      if (waits?.code !== 'E_WAITING' || typeof waits.ticket !== 'string' || !(waits.ms > 0)) throw new Error(JSON.stringify(waits));
+      if ((await published(other)) !== before) throw new Error('the action ran');
+      return `E_WAITING, a ticket of ${waits.ticket.length} characters, for ${Math.round(waits.ms / 60000)} minutes`;
+    });
+    if (!waits?.ticket) return;
+    await check('waiting: the indicator says that something waits, and the panel lists it under "Waiting for your answer" without its arguments', async () => {
+      const pill = await tell('indicator');
+      if (!/1 waiting/.test(pill)) throw new Error(`the indicator reads: ${pill}`);
+      await tell('open-panel');
+      const text = await tell('panel-text');
+      // The panel's headings read in capitals in the accessibility tree.
+      if (!/Waiting for your answer/i.test(text) || !/notes\.publish/.test(text) || !/Second agent/.test(text)) throw new Error(text.slice(0, 400));
+      return `the indicator reads "${pill.slice(0, 90)}"`;
+    });
+    await check('waiting: Review opens the card again as it was asked; Allow there approves it, the agent is told, and its repeat runs the action once', async () => {
+      const answers = [];
+      const off = other.on('answer', (a) => answers.push(a));
+      try {
+        const before = await published(other);
+        await tell('press Review');
+        const card = await tell('allow-now');
+        if (!/notes\.publish/.test(card)) throw new Error(`the card says: ${card.slice(0, 200)}`);
+        await waitFor(() => answers.length > 0, 'the agent to hear the answer');
+        if (answers[0].answer !== 'allow') throw new Error(JSON.stringify(answers[0]));
+        if ((await published(other)) !== before) throw new Error('the approval alone ran the action');
+        // The same call again is the repeat: it carries the ticket, and no card comes up for it.
+        const r = await Promise.race([other.act('notes.publish', {}, { wait: false }), sleep(6000).then(() => 'no answer in 6 s')]);
+        if (typeof r?.published !== 'number' || r.published <= before) throw new Error(JSON.stringify(r));
+        // Used up: the next call asks again.
+        const again = other.act('notes.publish', {}, { wait: false }).then(
+          () => 'ran',
+          (e) => e.code,
+        );
+        await tell('deny');
+        const next = await again;
+        if (next !== 'E_CONSENT') throw new Error(`the same request again: ${next}`);
+        return `the agent heard "${answers[0].answer}"; the repeat published ${r.published}; asked again, it is ${next}`;
+      } finally {
+        off();
+      }
+    });
+
+    // ── what draws the person's eye, and what it leaves alone ──
+    await check('waiting: while the window is not in front, a card makes the app flash its taskbar button once and takes no focus; coming back to the window stops it', async () => {
+      await sleep(2300);
+      const blurred = await tell('blur');
+      const before = JSON.parse(await tell('flashes'));
+      const call = other.act('notes.publish', {}, { wait: false }).then(
+        () => 'ran',
+        (e) => e.code,
+      );
+      await waitFor(async () => JSON.parse(await tell('flashes')).flashes.length > before.flashes.length, 'the taskbar button to be flashed', 8000);
+      const during = JSON.parse(await tell('flashes'));
+      const added = during.flashes.slice(before.flashes.length);
+      if (added.join() !== 'true') throw new Error(`flashFrame was called with ${JSON.stringify(added)}`);
+      if (blurred === 'false' && during.focused) throw new Error('the window took the focus');
+      const focused = await tell('focus');
+      await sleep(600);
+      const after = JSON.parse(await tell('flashes'));
+      await tell('deny');
+      await call;
+      await sleep(800);
+      const end = JSON.parse(await tell('flashes'));
+      if (end.flashes.at(-1) !== false) throw new Error(`the flashing was not stopped: ${JSON.stringify(end.flashes)}`);
+      const stoppedBy = after.flashes.at(-1) === false ? 'when the person came back to the window' : 'when the card was answered (the system did not give the window the focus)';
+      return `flashFrame(true) once while out of front (focus after blur: ${blurred}; badge count ${during.badge}, which this platform ${process.platform === 'win32' ? 'does not show' : 'shows on the icon'}); stopped ${stoppedBy}; focus(): ${focused}`;
+    });
+  } finally {
+    await tell('allow on').catch(() => {});
+    for (const c of clients) c.close();
+    await app.stop();
+    await killFor(box.dir);
+    await box.remove();
+  }
+}
+
 // ───────────────────────────── adopted ─────────────────────────────
 
 /** Attach to an adopted page, type a note through the UI tree, and see it. */
@@ -450,7 +621,11 @@ async function driveAdopted(label, client, proc, expectUnverified) {
   await check(`${label}: attach asks the person in the app's own window`, async () => {
     const before = proc.lines.length;
     try {
-      page = await client.attach(s.s, { scopes: ['observe', 'ui', 'cursor', 'show', 'chat'], reason: 'smoke run' });
+      // The person is there and presses Allow within seconds. A request nobody answered would wait ten minutes: say what the person saw instead.
+      page = await Promise.race([
+        client.attach(s.s, { scopes: ['observe', 'ui', 'cursor', 'show', 'chat'], reason: 'smoke run' }),
+        sleep(20_000).then(() => Promise.reject(new Error('not attached within 20 s'))),
+      ]);
     } catch (e) {
       // What the person at the window saw and did, for whoever reads the failure.
       const person = proc.lines.slice(before).filter((l) => l.startsWith('PERSON'));
@@ -1249,6 +1424,7 @@ const steps = [
   ['origins', origins],
   ['builtin', () => builtIn('app')],
   ['builtin-file', () => builtIn('file')],
+  ['waiting', waiting],
   ['adopt-pipe', adoptedPipe],
   ['adopt-levels', adoptedLevels],
   ['adopt-relay', adoptedRelay],

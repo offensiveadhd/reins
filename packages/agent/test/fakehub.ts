@@ -40,6 +40,8 @@ export interface FakeOptions {
   key?: string;
   hubKey?: string; // key used for the hub proof (wrong value simulates a squatter)
   limits?: Partial<Limits>;
+  /** The versions listed in `challenge.v`. Default `['0.2', '0.1']`; `['0.1']` plays a hub that speaks 0.1. */
+  versions?: string[];
   /** Answer requests. Throw ReinsError to send an error. Default: `{}`. */
   respond?: (m: string, p: Record<string, any>) => unknown | Promise<unknown>;
 }
@@ -78,7 +80,7 @@ export class FakeHub {
     const key = this.#o.key ?? KEY;
     const hub = this.#hub;
     const nonce = randomToken(32);
-    const challengeText = encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } });
+    const challengeText = encodeFrame({ t: 'challenge', v: this.#o.versions ?? ['0.2', '0.1'], nonce, hub: { name: 'fake', ver: '0' } });
     const [hello, helloText] = await new Promise<[HelloFrame, string]>((resolve) => {
       hub.onmessage = (d) => {
         const f = decodeFrame(d as string);
@@ -145,7 +147,7 @@ export class FakeHub {
 export function defaultRespond(m: string, p: Record<string, any>): unknown {
   switch (m) {
     case 'hub.info':
-      return { name: 'fake', ver: '0', v: ['0.1'], profile: 'open', surfaces: 1, agents: 1 };
+      return { name: 'fake', ver: '0', v: ['0.2', '0.1'], profile: 'open', surfaces: 1, agents: 1 };
     case 'surfaces.list':
       return { surfaces: [surfaceInfo('s1'), surfaceInfo('s2')] };
     case 'surface.attach':

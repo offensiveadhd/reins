@@ -8,6 +8,13 @@ A small note pad, in three files that matter:
 | the package's preload (`preloadPath`) | the window's isolated world | passes the port from the main process to the page |
 | [`renderer/app.js`](renderer/app.js) | the page | the app, and `createDriver({ link: await electronLink() })` |
 
+Two more lines in those files are for a person who is working in another window while an
+agent asks for something here: `attention: { app }` in `main.mjs` and
+`electronAttention(driver)` in `renderer/app.js` flash the taskbar button and count on
+the app's icon while a request waits and the window is not in front, without taking the
+focus. And the page's policy offers `notes.publish` on the card that lets an agent
+connect (`human.offer`), as a box to tick.
+
 The guide is [docs/ELECTRON.md](../../docs/ELECTRON.md). Inside this repository the
 example imports the workspace packages by their internal names (`@reins/hub`,
 `@reins/electron`); an app that installed the package writes

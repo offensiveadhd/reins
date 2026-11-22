@@ -152,8 +152,9 @@
     (() => {
       const tl = gsap.timeline({ paused: true });
 
-      // The pointer starts where it pressed Stop (1772, 932 on screen), travels to where the badge will be, and clicks.
-      tl.set("#end-ptr-pos", { x: 1772, y: 932 }, 0);
+      // The pointer starts where it pressed Stop (1781, 942 on screen: the click at CSS 1232,763 seen through the
+      // "side" camera state of stage.html), travels to where the badge will be, and clicks.
+      tl.set("#end-ptr-pos", { x: 1781, y: 942 }, 0);
       tl.to("#end-ptr-pos", { x: 748, y: 402, duration: 0.72, ease: "power2.inOut" }, 0.12);
       tl.to("#end-ptr-arrow", { scale: 0.82, duration: 0.07, ease: "power2.out" }, 0.83);
       tl.to("#end-ptr-arrow", { scale: 1, duration: 0.16, ease: "power2.out" }, 0.92);

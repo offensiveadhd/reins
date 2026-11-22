@@ -52,11 +52,30 @@ await check('the Electron preload script is one CommonJS file that requires only
   assert(!/^\s*(import|export)\s/m.test(text), 'has ES module syntax');
   // Run it as a preload would be run, with a stand-in for electron.
   const calls = [];
-  const electron = { ipcRenderer: { on: (c) => calls.push(`on ${c}`), send() {} }, contextBridge: { exposeInMainWorld: (n, api) => calls.push(`expose ${n} ${Object.keys(api)}`) } };
+  let exposed;
+  const electron = {
+    ipcRenderer: { on: (c) => calls.push(`on ${c}`), send: (c, msg) => calls.push(`send ${c} ${JSON.stringify(msg)}`) },
+    contextBridge: {
+      exposeInMainWorld: (n, api) => {
+        exposed = api;
+        calls.push(`expose ${n} ${Object.keys(api)}`);
+      },
+    },
+  };
   const win = { location: { origin: 'app://notes' } };
   win.top = win;
   new Function('require', 'globalThis', text)((id) => (id === 'electron' ? electron : undefined), win);
-  assert(calls.join('; ') === 'on reins; expose reinsElectron connect', calls.join('; '));
+  // What the page gets: a way to ask for a link, and a way to report two counts. Nothing else.
+  assert(calls.join('; ') === 'on reins; expose reinsElectron connect,attention', calls.join('; '));
+  // And what each of the two sends to the main process, as a page would call them.
+  calls.length = 0;
+  exposed.connect('tokentoken12345678');
+  exposed.connect('bad token!');
+  exposed.attention(1, 2);
+  exposed.attention(1e9, 0);
+  exposed.attention('one', 2);
+  exposed.attention(1.5, -2);
+  assert(calls.join('; ') === 'send reins {"token":"tokentoken12345678"}; send reins:attention {"asking":1,"waiting":2}; send reins:attention {"asking":99,"waiting":0}', calls.join('; '));
   return `${text.length} bytes`;
 });
 

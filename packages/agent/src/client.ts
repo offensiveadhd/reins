@@ -1,4 +1,5 @@
-import { DEFAULT_LEVEL, DEFAULT_LIMITS, DEFAULT_PORT, LEVELS, Peer, ReinsError, WS_SUBPROTOCOL, applyOps, capScopes, chatMessage, clientConnect, renderCard, renderObservation, wsLink } from '@reins/core';
+import { DEFAULT_LEVEL, DEFAULT_LIMITS, DEFAULT_PORT, LEVELS, Peer, ReinsError, WS_SUBPROTOCOL, answerEvent, applyOps, capScopes, chatMessage, clientConnect, eventIn, methodIn, renderCard, renderObservation, scopesIn, wsLink } from '@reins/core';
+import type { AnswerEvent } from '@reins/core';
 import type {
   AttachResult,
   ChatMessage,
@@ -26,6 +27,8 @@ import type {
 import { Emitter, unref } from './emitter.js';
 import { PointerStreamImpl } from './pointer.js';
 import type { PointerHost, PointerStream } from './pointer.js';
+import { Waits, actKey, attachKey } from './waiting.js';
+import type { WaitOptions, WaitingRequest } from './waiting.js';
 
 export type { PointerStream } from './pointer.js';
 
@@ -42,15 +45,36 @@ export interface ConnectOptions {
   name?: string;
   /** Handshake timeout. Default 10 s. */
   handshakeTimeoutMs?: number;
+  /**
+   * The protocol versions to speak, when not all that this SDK speaks: the hub's first one
+   * among them is taken. `['0.1']` keeps to 0.1 with a hub that would speak 0.2.
+   */
+  versions?: readonly string[];
 }
 
 export interface ReinsClient {
   readonly session: string;
+  /**
+   * The protocol version this connection speaks: the first one in the hub's list that this
+   * SDK speaks. On `0.1` there is no chat, a grant's level and rules are not told, and
+   * `grant.scopes` does not follow the person's scope switches (SPEC 16).
+   */
+  readonly version: string;
   info(): Promise<HubInfo>;
   surfaces(): Promise<SurfaceInfo[]>;
-  attach(s: string, opts?: { scopes?: Scope[]; reason?: string }): Promise<SurfaceHandle>;
+  /**
+   * Attach to a surface. The person may put the request off: it then waits in their window
+   * (SPEC 6), and `wait` says how long to wait for their answer (the default: ten minutes, or
+   * as long as it stays there if that is shorter), after which an allowed request is repeated
+   * with its ticket. With `wait: false` a request that waits throws its `WaitingError` at once,
+   * and so does the default once its time is up; the same call later is the repeat.
+   */
+  attach(s: string, opts?: { scopes?: Scope[]; reason?: string } & WaitOptions): Promise<SurfaceHandle>;
+  /** Attach requests of this connection that wait for the person, by surface id. */
+  waiting(): Array<WaitingRequest & { s: string }>;
   ping(): Promise<number>;
-  on(event: 'surface' | 'close', fn: (e: any) => void): () => void;
+  /** `answer`: the person answered a waiting attach request of this connection, or it ran out of time: `{ s, tk, answer }`. */
+  on(event: 'surface' | 'close' | 'answer', fn: (e: any) => void): () => void;
   close(): void;
 }
 
@@ -85,7 +109,17 @@ export interface SurfaceHandle {
   /** `read`, with whether the text was cut at `max`. */
   readText(h?: Target, max?: number): Promise<{ text: string; truncated: boolean }>;
   state(name?: string): Promise<Record<string, unknown>>;
-  act<R = unknown>(action: string, args?: object): Promise<R>;
+  /**
+   * Call an action. The person may put the request off: it then waits in their window (SPEC 6)
+   * and nothing ran; `wait` says how long to wait for their answer (the default: ten minutes, or
+   * as long as it stays there if that is shorter), after which an allowed request runs. A
+   * refusal, or no answer in time, is `E_CONSENT`. With `wait: false`, or a time that runs out
+   * first, the `WaitingError` is thrown:
+   * its `ticket` and `ms` say what waits and for how long; the same call later is the repeat.
+   */
+  act<R = unknown>(action: string, args?: object, opts?: WaitOptions): Promise<R>;
+  /** The requests of this grant that wait for the person, with the answer where it came. */
+  waiting(): WaitingRequest[];
   click(h: Target): Promise<void>;
   type(h: Target, text: string, opts?: { clear?: boolean; enter?: boolean }): Promise<void>;
   select(h: Target, value: string): Promise<void>;
@@ -125,8 +159,11 @@ export interface SurfaceHandle {
     status(state: ChatState, note?: string): Promise<void>;
   };
   subscribe(topics: Topic[]): Promise<void>;
-  /** `on('chat', fn)` gets each `ChatMessage` of the room as it comes, without a subscription. */
-  on(event: Topic, fn: (d: any) => void): () => void;
+  /**
+   * `on('chat', fn)` gets each `ChatMessage` of the room as it comes, without a subscription.
+   * `on('answer', fn)` gets each answer to a waiting request of this grant (`AnswerEvent`).
+   */
+  on(event: Topic | 'answer', fn: (d: any) => void): () => void;
   detach(): Promise<void>;
 }
 
@@ -186,7 +223,7 @@ export async function connect(options: ConnectOptions = {}): Promise<ReinsClient
     conn = await clientConnect(
       link,
       { role: 'agent', name: options.name ?? 'reins-agent', kid: options.kid ?? 'default', key },
-      options.handshakeTimeoutMs === undefined ? {} : { timeoutMs: options.handshakeTimeoutMs },
+      { ...(options.handshakeTimeoutMs !== undefined && { timeoutMs: options.handshakeTimeoutMs }), ...(options.versions !== undefined && { versions: options.versions }) },
     );
   } catch (e) {
     link.close();
@@ -194,21 +231,25 @@ export async function connect(options: ConnectOptions = {}): Promise<ReinsClient
     throw e;
   }
   // Every request and event after this travels on the sealed link.
-  return new Client(conn.link, conn.welcome.session, conn.welcome.limits);
+  return new Client(conn.link, conn.welcome.session, conn.welcome.limits, conn.welcome.v);
 }
 
 class Client implements ReinsClient {
   readonly session: string;
+  readonly version: string;
   #peer: Peer;
   #limits: Limits;
-  #events = new Emitter<'surface' | 'close'>();
+  #events = new Emitter<'surface' | 'close' | 'answer'>();
+  /** Attach requests that wait for the person, by surface id. */
+  #attachWaits = new Map<string, Waits>();
   #handles = new Map<string, Set<Handle>>();
   #streams = new Map<number, PointerStreamImpl>();
   #hb: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
-  constructor(link: Link, session: string, limits: Limits) {
+  constructor(link: Link, session: string, limits: Limits, version: string) {
     this.session = session;
+    this.version = version;
     this.#limits = { ...DEFAULT_LIMITS, ...limits };
     this.#peer = new Peer(
       link,
@@ -246,9 +287,18 @@ class Client implements ReinsClient {
     return r.surfaces;
   }
 
-  async attach(s: string, opts: { scopes?: Scope[]; reason?: string } = {}): Promise<SurfaceHandle> {
-    const scopes = capScopes(opts.scopes ?? DEFAULT_SCOPES);
-    const r = await this.request<AttachResult>('surface.attach', clean({ s, scopes, reason: opts.reason }), this.consentTimeoutMs);
+  async attach(s: string, opts: { scopes?: Scope[]; reason?: string } & WaitOptions = {}): Promise<SurfaceHandle> {
+    // A scope the hub's version does not have is not asked for: a hub that speaks 0.1 has no `chat`.
+    const scopes = scopesIn(this.version, capScopes(opts.scopes ?? DEFAULT_SCOPES));
+    let waits = this.#attachWaits.get(s);
+    if (!waits) this.#attachWaits.set(s, (waits = new Waits()));
+    const r = await waits.request<AttachResult>(
+      attachKey(scopes),
+      undefined,
+      (tk) => this.request<AttachResult>('surface.attach', clean({ s, scopes, reason: opts.reason, tk }), this.consentTimeoutMs),
+      opts,
+      () => (this.#closed ? 'connection closed' : undefined),
+    );
     const h = new Handle(this, r);
     let set = this.#handles.get(h.info.s);
     if (!set) this.#handles.set(h.info.s, (set = new Set()));
@@ -260,7 +310,13 @@ class Client implements ReinsClient {
     return this.#peer.ping();
   }
 
-  on(event: 'surface' | 'close', fn: (e: any) => void): () => void {
+  waiting(): Array<WaitingRequest & { s: string }> {
+    const out: Array<WaitingRequest & { s: string }> = [];
+    for (const [s, w] of this.#attachWaits) for (const r of w.list()) out.push({ s, ...r });
+    return out;
+  }
+
+  on(event: 'surface' | 'close' | 'answer', fn: (e: any) => void): () => void {
     return this.#events.on(event, fn);
   }
 
@@ -294,10 +350,18 @@ class Client implements ReinsClient {
   }
 
   #onEvent(f: EvtFrame): void {
+    // On a link that speaks 0.1, what 0.1 does not have is not taken: a 0.1 hub relays a
+    // surface's `user` events as they came, and what they say of a level or a rule is unchecked.
+    if (!eventIn(this.version, f.topic, f.d)) return;
     const d = f.d as { kind?: string; surface?: SurfaceInfo } | undefined;
     if (f.topic === 'surface') this.#events.emit('surface', d);
     const s = f.s ?? d?.surface?.s;
     if (s === undefined) return;
+    // The answer to an attach request that waited: there is no handle yet to take it.
+    if (f.topic === 'user' && d?.kind === 'answer') {
+      const ev = answerEvent(d);
+      if (ev !== undefined && this.#attachWaits.get(s)?.answer(ev) !== undefined) this.#events.emit('answer', { s, ...ev });
+    }
     const set = this.#handles.get(s);
     if (!set) return;
     for (const h of [...set]) h.deliver(f.topic, d);
@@ -306,6 +370,8 @@ class Client implements ReinsClient {
   #onClose(code: ErrorCode | 'OK' | 'E_GONE', msg?: string): void {
     this.#closed = true;
     this.#clearHeartbeat();
+    for (const w of this.#attachWaits.values()) w.clear();
+    this.#attachWaits.clear();
     for (const st of this.#streams.values()) st.fail(new ReinsError('E_GONE', 'connection closed'));
     this.#streams.clear();
     this.#events.emit('close', msg === undefined ? { code } : { code, msg });
@@ -342,7 +408,9 @@ class Handle implements SurfaceHandle {
   readonly grant: Grant;
   #info: SurfaceInfo;
   #c: Client;
-  #events = new Emitter<Topic>();
+  #events = new Emitter<Topic | 'answer'>();
+  /** Requests of this grant that wait for the person. */
+  #waits = new Waits();
   #level: Level = DEFAULT_LEVEL;
   #rules = new Map<string, Decision>();
   #chatRelay = false;
@@ -403,7 +471,11 @@ class Handle implements SurfaceHandle {
       // A kind this SDK does not know ends nothing.
     } else if (topic === 'user') {
       const u = d as { level?: unknown; a?: unknown; d?: unknown; on?: unknown } | undefined;
-      if (k === 'relay') {
+      if (k === 'answer') {
+        // The person answered a request of this grant that waited, or it ran out of time.
+        const ev = answerEvent(d);
+        if (ev !== undefined && this.#waits.answer(ev) !== undefined) this.#events.emit('answer', ev);
+      } else if (k === 'relay') {
         if (typeof u?.on === 'boolean') this.#chatRelay = u.on;
       } else if (k === 'level') {
         const level = LEVELS.find((l) => l === u?.level);
@@ -428,11 +500,18 @@ class Handle implements SurfaceHandle {
   #end(why: string): void {
     if (this.#gone !== undefined) return;
     this.#gone = why;
+    this.#waits.clear();
     this.#c.forget(this);
+  }
+
+  waiting(): WaitingRequest[] {
+    return this.#waits.list();
   }
 
   async #call<R>(m: string, p: object = {}, timeoutMs?: number): Promise<R> {
     if (this.#gone !== undefined) throw new ReinsError('E_NOT_ATTACHED', `surface ${this.#info.s} is not attached`);
+    // What a hub of this version would answer, said without asking it.
+    if (!methodIn(this.#c.version, m)) throw new ReinsError('E_UNKNOWN_METHOD', `the hub speaks protocol ${this.#c.version}, which has no ${m}`);
     try {
       return await this.#c.request<R>(m, { s: this.#info.s, ...clean({ ...p }) }, timeoutMs);
     } catch (e) {
@@ -494,8 +573,14 @@ class Handle implements SurfaceHandle {
 
   // ── commands ──
 
-  async act<R = unknown>(action: string, args?: object): Promise<R> {
-    const r = await this.#call<{ result?: unknown }>('act', { a: action, args }, this.#c.consentTimeoutMs);
+  async act<R = unknown>(action: string, args?: object, opts: WaitOptions = {}): Promise<R> {
+    const r = await this.#waits.request<{ result?: unknown }>(
+      actKey(action, args),
+      action,
+      (tk) => this.#call<{ result?: unknown }>('act', { a: action, args, tk }, this.#c.consentTimeoutMs),
+      opts,
+      () => this.#gone,
+    );
     return r.result as R;
   }
 
@@ -559,7 +644,7 @@ class Handle implements SurfaceHandle {
     await this.#call('sub', { topics });
   }
 
-  on(event: Topic, fn: (d: any) => void): () => void {
+  on(event: Topic | 'answer', fn: (d: any) => void): () => void {
     return this.#events.on(event, fn);
   }
 

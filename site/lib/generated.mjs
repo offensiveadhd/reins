@@ -166,6 +166,24 @@ export function directiveHandlers(repoRoot, facts) {
   return {
     /** `<!-- @table file="docs/SPEC.md" under="9. Methods" n="1" -->`: a table, as it is in the file. */
     table: (a, where) => checked(a, where, rebase(nthTable(part(a, where), Number(a.n ?? 1), `${a.file}${a.under ? `, under "${a.under}"` : ''}`), a.file)),
+    /**
+     * `<!-- @section file="CHANGELOG.md" under="0.2.0" level="2" -->`: the whole text under a heading,
+     * as it is in the file. With `level`, its headings are moved so that the highest of them
+     * becomes that level; the heading itself is not included.
+     */
+    section: (a, where) => {
+      const text = rebase(checked(a, where, part(a, where)), a.file).trim();
+      if (a.level === undefined) return text;
+      const hs = headings(text);
+      if (!hs.length) return text;
+      const shift = Number(a.level) - Math.min(...hs.map((h) => h.level));
+      if (!shift) return text;
+      const at = new Set(hs.map((h) => h.index));
+      return text
+        .split('\n')
+        .map((l, i) => (at.has(i) ? (shift > 0 ? '#'.repeat(shift) + l : l.slice(-shift)) : l))
+        .join('\n');
+    },
     /** `<!-- @code file="README.md" under="Make an app drivable" n="1" -->`: a code block, as it is in the file. */
     code: (a, where) => {
       const c = nthCode(part(a, where), Number(a.n ?? 1), `${a.file}${a.under ? `, under "${a.under}"` : ''}`);

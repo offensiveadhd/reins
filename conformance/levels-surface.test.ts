@@ -285,7 +285,7 @@ describe('SPEC 12: levels', () => {
       await allowRule('order.submit');
       expect(state()).toMatchObject({ level: 'bypass', rules: { 'order.submit': 'allow' } });
     };
-    const clean = { agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act', 'ui', 'show'], granted: ['observe', 'act', 'ui', 'show'], rules: {} };
+    const clean = { agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act', 'ui', 'show'], granted: ['observe', 'act', 'ui', 'show'], rules: {}, timed: {} };
     await attach(h);
     // An approval the surface remembers: it lets the action run without asking, like a rule.
     expect(await h.code('act', { a: 'order.submit' })).toBe('ok');
@@ -352,9 +352,9 @@ describe('SPEC 12: levels', () => {
     press(key('rule:a6:order.submit:reset')!);
     await armed();
     press(key('scope:a6:ui')!);
-    expect(state('a6')).toEqual({ agent: { id: 'a6', name: 'Third time' }, level: 'ask', rules: {}, scopes: all, granted: all });
+    expect(state('a6')).toEqual({ agent: { id: 'a6', name: 'Third time' }, level: 'ask', rules: {}, timed: {}, scopes: all, granted: all });
     expect(await attach(h, { ag: 'a6', name: 'Third time', cred: 'cred-a1' })).toEqual({ scopes: all, ttlMs: expect.any(Number) });
-    expect(state('a6')).toEqual({ agent: { id: 'a6', name: 'Third time' }, level: 'ask', rules: {}, scopes: all, granted: all });
+    expect(state('a6')).toEqual({ agent: { id: 'a6', name: 'Third time' }, level: 'ask', rules: {}, timed: {}, scopes: all, granted: all });
   });
 
   it('LV-28 where the hub does not say which credential an agent holds, an attach that follows a tightening asks even where the policy allows attach, the prompt says what stays, and it stays', async () => {
@@ -497,7 +497,7 @@ describe('SPEC 12: the panel', () => {
     press(key('level:a1:bypass')!);
     await armed();
     poke(key('confirm:go'));
-    expect(h.d.agents()).toEqual([{ agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act', 'ui', 'show'], granted: ['observe', 'act', 'ui', 'show'], rules: {} }]);
+    expect(h.d.agents()).toEqual([{ agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act', 'ui', 'show'], granted: ['observe', 'act', 'ui', 'show'], rules: {}, timed: {} }]);
     expect(reports()).toEqual([]);
     // Escape closes it, from the person only.
     q('.panel')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

@@ -46,7 +46,8 @@
     </style>
   </head>
   <body>
-    <div id="root" data-composition-id="main" data-start="0" data-duration="29.5" data-width="1920" data-height="1080">
+    <!-- The durations and the end card's start follow the take of 22 Nov 2026 (README, "Make it again"). -->
+    <div id="root" data-composition-id="main" data-start="0" data-duration="44.7" data-width="1920" data-height="1080">
       <div id="ground"></div>
 
       <!-- The real recording of Brew Kiosk, its camera and the person's pointer. -->
@@ -55,20 +56,20 @@
         data-composition-id="stage"
         data-composition-src="compositions/stage.html"
         data-start="0"
-        data-duration="25.1"
+        data-duration="40.05"
         data-track-index="1"
         data-track-kind="graphics"
         data-width="1920"
         data-height="1080"
       ></div>
 
-      <!-- The agent's own terminal output, beside the page, for the two moments the person takes control. -->
+      <!-- The agent's own terminal output, beside the page, for the three moments the person's window and the agent's are read together. -->
       <div
         id="agent"
         data-composition-id="agent"
         data-composition-src="compositions/agent.html"
         data-start="0"
-        data-duration="25.1"
+        data-duration="40.05"
         data-track-index="2"
         data-track-kind="graphics"
         data-width="1920"
@@ -81,7 +82,7 @@
         data-composition-id="lines"
         data-composition-src="compositions/lines.html"
         data-start="0"
-        data-duration="24.7"
+        data-duration="39.6"
         data-track-index="3"
         data-track-kind="graphics"
         data-width="1920"
@@ -93,7 +94,7 @@
         id="end"
         data-composition-id="end"
         data-composition-src="compositions/end.html"
-        data-start="24.4"
+        data-start="39.6"
         data-duration="5.1"
         data-track-index="4"
         data-track-kind="graphics"
@@ -103,7 +104,7 @@
     </div>
     <script>
       const tl = gsap.timeline({ paused: true });
-      tl.set({}, {}, 29.5);
+      tl.set({}, {}, 44.7);
       window.__timelines["main"] = tl;
     </script>
   </body>

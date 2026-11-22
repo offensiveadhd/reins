@@ -4,8 +4,8 @@
 // WebSocket (a stand-in whose far end is a linkPair link). Without `key` that is an
 // unverified hub, as anything listening on the port would be. With `key` the fake hub
 // proves the key in `welcome`, like the real one. `connectVerified` is the usual choice.
-import { DEFAULT_LIMITS, Peer, SCOPES, decodeFrame, encodeFrame, hubProof, hubSeal, linkPair, randomToken } from '@reins/core';
-import type { EvtFrame, FlowFrame, HelloFrame, Link, Scope } from '@reins/core';
+import { DEFAULT_LIMITS, Peer, SCOPES, SUPPORTED_VERSIONS, decodeFrame, encodeFrame, hubProof, hubSeal, linkPair, randomToken } from '@reins/core';
+import type { EvtFrame, FlowFrame, HelloFrame, Limits, Link, Scope } from '@reins/core';
 import { createDriver } from '../src/index.js';
 import type { Driver, DriverOptions } from '../src/index.js';
 import { shadowOf } from '../src/overlay.js';
@@ -77,6 +77,10 @@ export interface ConnectOptions {
    * (after it arms). Default true.
    */
   autoAllow?: boolean;
+  /** The versions the fake hub lists in `challenge.v`. Default: all the driver speaks; `['0.1']` plays a hub that speaks 0.1. */
+  versions?: string[];
+  /** Limits the fake hub announces in `welcome`, over the defaults (how long it waits for a consent prompt, say). */
+  limits?: Partial<Limits>;
 }
 
 export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void, co: ConnectOptions = {}): Promise<FakeHub> {
@@ -104,11 +108,11 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
       };
     });
     const nonce = randomToken(32);
-    const challengeText = encodeFrame({ t: 'challenge', v: ['0.1'], nonce, hub: { name: 'fake', ver: '0' } });
+    const challengeText = encodeFrame({ t: 'challenge', v: co.versions ?? [...SUPPORTED_VERSIONS], nonce, hub: { name: 'fake', ver: '0' } });
     raw.send(challengeText);
     let helloText: string;
     [hello, helloText] = await helloP;
-    const welcome: Record<string, unknown> = { t: 'welcome', v: '0.1', session: 's1', role: 'surface', limits: DEFAULT_LIMITS };
+    const welcome: Record<string, unknown> = { t: 'welcome', v: hello.v, session: 's1', role: 'surface', limits: { ...DEFAULT_LIMITS, ...co.limits } };
     const keyed = hello.auth !== undefined && opts.key !== undefined;
     if (keyed) welcome.proof = await hubProof(opts.key!, { role: 'surface', kid: hello.auth!.kid, nonce, cnonce: hello.cnonce });
     const welcomeText = encodeFrame(welcome as any);
@@ -125,7 +129,8 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
   const req = <R = any>(m: string, p: object = {}, o: { ag?: string; c?: 1 } = {}) => hub.request<R>(m, p, { ag: o.ag ?? 'a1', ...(o.c ? { c: 1 as const } : {}) });
   const attach = (scopes: Scope[] = [...SCOPES], ag = 'a1', name = 'Claude', c?: 1) => {
     // `cred`: the id of the agent's credential, as a hub sends it. One credential for each agent id here.
-    const p = req<{ scopes: Scope[]; ttlMs: number }>('attach', { agent: { id: ag, name }, scopes, reason: 'help with the order', cred: `cred-${ag}` }, c ? { ag, c } : { ag });
+    // `v`: the version the agent's own link speaks, which a 0.2 hub sends with every attach. Here: the hub's own.
+    const p = req<{ scopes: Scope[]; ttlMs: number }>('attach', { agent: { id: ag, name }, scopes, reason: 'help with the order', cred: `cred-${ag}`, v: hello.v }, c ? { ag, c } : { ag });
     // The card names the agent as the overlay does everywhere: quoted, with its session id.
     if (!d.hubVerified && co.autoAllow !== false && !opts.consent) void allowWhenArmed(p, `${agentLabel(name, ag)} wants to control this page`);
     return p;

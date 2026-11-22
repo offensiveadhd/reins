@@ -24,7 +24,10 @@ try {
     hub: hubUrl,
     key: surfaceKey || undefined,
     // One page, so no agent navigation at all: that also keeps `?profile=` out of an agent's reach.
-    policy: { profile, nav: [] },
+    // `offer`: when an agent asks to connect, the prompt offers to let it place orders without
+    // asking each time. The box is not ticked for the person, and the kiosk profile, which
+    // refuses that action outright, offers nothing.
+    policy: { profile, nav: [], human: { offer: ['order.submit'] } },
   });
 } catch (err) {
   if (hud) hud.textContent = `Reins is off: ${String(err?.message ?? err)}`;
@@ -54,6 +57,8 @@ let commands = 0;
 let refused = 0;
 let chats = 0;
 let last = '';
+// Requests that need the person: prompts on screen, and requests waiting in the panel's list.
+let attention = { asking: 0, waiting: 0 };
 
 function node(tag, className, text) {
   const el = document.createElement(tag);
@@ -75,6 +80,9 @@ function renderHud() {
   if (status !== 'idle' && status !== 'connecting' && status !== 'offline' && driver.hubVerified === false) {
     head.append(node('span', 'hud-warn', 'hub unverified'));
   }
+  // What `attention` reports: two counts. An app could flash its taskbar entry on them.
+  if (attention.asking > 0) head.append(node('span', 'hud-warn', attention.asking === 1 ? 'a request asks you' : `${attention.asking} requests ask you`));
+  if (attention.waiting > 0) head.append(node('span', 'hud-warn', `${attention.waiting} waiting`));
 
   const detail = node('p', 'hud-line hud-detail');
   detail.append(node('span', '', `${commands} commands, ${refused} held${chats ? `, ${chats} chat messages` : ''}${last ? `, last ${last}` : ''}`));
@@ -114,6 +122,10 @@ for (const event of ['level', 'rule', 'scopes']) driver.on(event, renderHud);
 // and it cannot post one: the transcript lives in the driver's panel.
 driver.on('chat', () => {
   chats += 1;
+  renderHud();
+});
+driver.on('attention', (counts) => {
+  attention = counts;
   renderHud();
 });
 renderHud();

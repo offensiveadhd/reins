@@ -1,7 +1,7 @@
 {
   "name": "@reins/example-kiosk",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Brew Kiosk: a demo web app driven live by an agent through Reins.",
   "type": "module",
   "dependencies": {

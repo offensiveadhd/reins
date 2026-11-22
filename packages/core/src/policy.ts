@@ -1,5 +1,5 @@
-import { CHAT_RELAY, LEVELS, METHOD_SCOPE, NAME_PATTERN, POLICY_PRESETS, ReinsError, SCOPES } from './protocol.js';
-import type { ChatRelay, Decision, Exposure, Level, Policy, PolicyInput, PolicyProfile, Risk, Scope } from './protocol.js';
+import { CHAT_RELAY, LEVELS, MAX_OFFERS, METHOD_SCOPE, NAME_PATTERN, POLICY_PRESETS, ReinsError, SCOPES } from './protocol.js';
+import type { BurstCap, ChatRelay, Decision, Exposure, Level, Policy, PolicyInput, PolicyProfile, Risk, Scope } from './protocol.js';
 import { hasOwn, isPlainObject } from './util.js';
 
 const DECISIONS: readonly Decision[] = ['allow', 'confirm', 'deny'];
@@ -22,7 +22,7 @@ function clonePolicy(p: Policy): Policy {
     actions: { ...p.actions },
     nav: [...p.nav],
     rates: { ...p.rates },
-    human: { ...p.human, levels: [...p.human.levels] },
+    human: { ...p.human, levels: [...p.human.levels], offer: [...p.human.offer], burst: p.human.burst === false ? false : { ...p.human.burst } },
     consent: { ...p.consent },
   };
 }
@@ -111,7 +111,7 @@ export function resolvePolicy(input?: PolicyInput): Policy {
   if (o.ttlMs !== undefined) p.ttlMs = positive(o.ttlMs, 'ttlMs');
   if (o.idleMs !== undefined) p.idleMs = positive(o.idleMs, 'idleMs');
   if (o.human !== undefined) {
-    const h = subObject(o.human, 'human', ['yieldMs', 'pause', 'stop', 'levels', 'panel']);
+    const h = subObject(o.human, 'human', ['yieldMs', 'pause', 'stop', 'levels', 'panel', 'offer', 'allowMs', 'burst']);
     if (h.yieldMs !== undefined) p.human.yieldMs = nonNeg(h.yieldMs, 'human.yieldMs');
     if (h.pause !== undefined) p.human.pause = bool(h.pause, 'human.pause');
     if (h.stop !== undefined) p.human.stop = bool(h.stop, 'human.stop');
@@ -121,14 +121,31 @@ export function resolvePolicy(input?: PolicyInput): Policy {
       p.human.levels = LEVELS.filter((x) => l.includes(x));
     }
     if (h.panel !== undefined) p.human.panel = bool(h.panel, 'human.panel');
+    if (h.offer !== undefined) {
+      const l = h.offer;
+      if (!Array.isArray(l) || !l.every((x) => typeof x === 'string' && x.length <= 64 && NAME_PATTERN.test(x))) fail('human.offer', 'must list action names');
+      const names = [...new Set(l as string[])];
+      if (names.length > MAX_OFFERS) fail('human.offer', `must list at most ${MAX_OFFERS} actions`);
+      p.human.offer = names;
+    }
+    if (h.allowMs !== undefined) p.human.allowMs = nonNeg(h.allowMs, 'human.allowMs');
+    if (h.burst !== undefined) {
+      if (h.burst === false) p.human.burst = false;
+      else {
+        const b = subObject(h.burst, 'human.burst', ['max', 'perMs']);
+        if (typeof b.max !== 'number' || !Number.isInteger(b.max) || b.max < 1) fail('human.burst.max', 'must be a positive integer');
+        p.human.burst = { max: b.max, perMs: positive(b.perMs, 'human.burst.perMs') };
+      }
+    }
   }
   if (o.consent !== undefined) {
-    const c = subObject(o.consent, 'consent', ['timeoutMs', 'remember']);
+    const c = subObject(o.consent, 'consent', ['timeoutMs', 'remember', 'waitMs']);
     if (c.timeoutMs !== undefined) p.consent.timeoutMs = positive(c.timeoutMs, 'consent.timeoutMs');
     if (c.remember !== undefined) {
       if (c.remember !== 'never' && c.remember !== 'session') fail('consent.remember', 'must be never or session');
       p.consent.remember = c.remember;
     }
+    if (c.waitMs !== undefined) p.consent.waitMs = nonNeg(c.waitMs, 'consent.waitMs');
   }
   return p;
 }
@@ -219,6 +236,65 @@ export function hubDecision(decisions: unknown, name: string): Decision {
 export function allowRulePermitted(risk: Risk, offered: readonly Level[]): boolean {
   if (offered.includes('bypass')) return true;
   return (risk === 'safe' || risk === 'sensitive') && offered.includes('auto');
+}
+
+export interface OfferQuery {
+  /** The names the policy offers (`human.offer`). */
+  offer: readonly string[];
+  /**
+   * The surface's actions, each with the decision a request for it meets before anything the
+   * person set: the stricter of the app's policy and the hub's.
+   */
+  actions: readonly { name: string; risk: Risk; base: Decision }[];
+  /** The levels on offer for the grant (`capLevels`). */
+  offered: readonly Level[];
+  /** What the person tightened for this agent before and that stays (`keptSettings`). */
+  kept?: { level?: 'strict' | undefined; rules?: { has(name: string): boolean } | undefined };
+}
+
+/**
+ * The actions an attach prompt may offer to allow without asking each time, in the order the
+ * policy names them (SPEC section 12, "Offers at attach"). An action is offered only where the
+ * person could set the rule `allow` for it in the panel and the rule would change something:
+ * the app declares it, a request for it asks (`confirm`; one that runs anyway needs no rule,
+ * and no rule runs what is denied), and a level on offer would waive that prompt
+ * (`allowRulePermitted`). What the person tightened before wins: nothing is offered for a
+ * grant that stays at `strict`, nor for an action that keeps their rule. At most
+ * `MAX_OFFERS`. Anything malformed offers nothing.
+ */
+export function offeredActions(q: OfferQuery): string[] {
+  if (!q || !Array.isArray(q.offer) || !Array.isArray(q.actions)) return [];
+  if (q.kept?.level === 'strict') return [];
+  const offered = Array.isArray(q.offered) ? q.offered : [];
+  const out: string[] = [];
+  for (const name of q.offer) {
+    if (typeof name !== 'string' || out.includes(name) || out.length >= MAX_OFFERS) continue;
+    const a = q.actions.find((x) => x.name === name);
+    if (!a || DECISIONS[rank(a.base)] !== 'confirm') continue;
+    if (!allowRulePermitted(a.risk === 'safe' || a.risk === 'sensitive' ? a.risk : 'dangerous', offered)) continue;
+    if (q.kept?.rules?.has(name)) continue;
+    out.push(name);
+  }
+  return out;
+}
+
+/**
+ * The rate cap on runs whose prompt was waived (`human.burst`; SPEC section 12, "Rate cap").
+ * `runs` are the times, in milliseconds, of the waived runs of one action by one agent that
+ * count so far, and `now` is the time of a further call that would be waived too.
+ *
+ * Runs older than `perMs` no longer count. When `max` runs are left in the window the call
+ * asks (`ask`), with `n` the number of runs in the window; otherwise it runs and is counted.
+ * `runs` in the answer is what to keep. After the person allows the call that asked, the
+ * count starts again: keep nothing. A time later than `now` (a clock that was set back)
+ * counts as inside the window. Without a cap nothing is counted and nothing asks.
+ */
+export function burstStep(runs: readonly number[], now: number, cap: BurstCap | false): { ask: boolean; n: number; runs: number[] } {
+  if (cap === false || !cap || !(cap.max >= 1) || !(cap.perMs > 0) || !Number.isFinite(now)) return { ask: false, n: 0, runs: [] };
+  const kept = (Array.isArray(runs) ? runs : []).filter((t) => typeof t === 'number' && now - t < cap.perMs);
+  if (kept.length >= cap.max) return { ask: true, n: kept.length, runs: kept };
+  kept.push(now);
+  return { ask: false, n: kept.length, runs: kept };
 }
 
 export interface ActQuery {

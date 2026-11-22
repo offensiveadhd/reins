@@ -65,3 +65,36 @@ export function electronLink(options: ElectronLinkOptions = {}): Promise<Link> {
     bridge.connect(token);
   });
 }
+
+/** The part of a driver `electronAttention` uses. */
+export interface AttentionSource {
+  on(event: 'attention', fn: (counts: { asking: number; waiting: number }) => void): () => void;
+}
+
+/**
+ * Pass the driver's attention counts on to the main process, where `reinsMain({ attention })`
+ * turns them into a flashing taskbar button or a badge while the window is not in front:
+ * `electronAttention(driver)`. Two numbers travel, how many consent prompts are up and how
+ * many requests wait, and nothing an agent wrote. Does nothing in a window whose preload
+ * has no such function. Returns a function that stops it.
+ */
+export function electronAttention(driver: AttentionSource, options: { window?: Window } = {}): () => void {
+  const win = options.window ?? window;
+  const bridge = (win as unknown as Record<string, ReinsElectronBridge | undefined>)[BRIDGE_NAME];
+  if (!bridge || typeof bridge.attention !== 'function') return () => {};
+  const off = driver.on('attention', (n) => {
+    try {
+      bridge.attention!(n.asking, n.waiting);
+    } catch {
+      // the main process is gone: so is the window
+    }
+  });
+  return () => {
+    off();
+    try {
+      bridge.attention!(0, 0);
+    } catch {
+      // nothing to take back
+    }
+  };
+}

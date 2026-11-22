@@ -27,7 +27,7 @@ import { createReinsMcpServer } from '@offensiveadhd/reins/mcp';
 import type { ReinsMcpOptions } from '@offensiveadhd/reins/mcp';
 import { mainPortLink, preloadPath, reinsMain } from '@offensiveadhd/reins/electron';
 import type { ReinsMain, ReinsMainOptions } from '@offensiveadhd/reins/electron';
-import { electronLink } from '@offensiveadhd/reins/electron/renderer';
+import { electronAttention, electronLink } from '@offensiveadhd/reins/electron/renderer';
 import { exposeReins } from '@offensiveadhd/reins/electron/bridge';
 import { Cdp, adopt, debugEndpoint } from '@offensiveadhd/reins/electron/adopt';
 import type { AdoptOptions, Adoption } from '@offensiveadhd/reins/electron/adopt';
@@ -84,7 +84,7 @@ function electronApp(ipcMain: ReinsMainOptions['ipcMain'], Channel: ReinsMainOpt
   const main: ReinsMain = reinsMain({ ipcMain, MessageChannelMain: Channel, accept: (link, meta) => broker2.accept(link, meta) });
   const preload: string = preloadPath;
   const end: { host: string; port: number } = debugEndpoint('9222');
-  void [preload, end, mainPortLink, electronLink, exposeReins];
+  void [preload, end, mainPortLink, electronLink, electronAttention, exposeReins];
   return main;
 }
 async function adopted(cdp: Cdp, pageSource: string): Promise<Adoption> {

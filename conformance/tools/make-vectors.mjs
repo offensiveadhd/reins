@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const OUT = new URL('../vectors/', import.meta.url);
-const SPEC_VERSION = '0.1';
+const SPEC_VERSION = '0.2';
 
 // ───────────────────────────── primitives (SPEC 5) ─────────────────────────────
 
@@ -739,6 +739,7 @@ const errors = {
     { code: 'E_SCOPE', where: '8 empty scope intersection, grant lacks scope, scope switched off by the person' },
     { code: 'E_DENIED', where: '5 manifest pin; 8 attach deny; 9 act deny, private target, nav, stream.open without coordinates; 12 a chat `to` from an agent that no other agent hears' },
     { code: 'E_CONSENT', where: '8 attach refused; 9 act refused; 12 third refusal revokes, the person\'s rule deny' },
+    { code: 'E_WAITING', where: '6 a request that waits for the person\'s answer (0.2); 16 sent to an agent on 0.1 as E_CONSENT' },
     { code: 'E_PAUSED', where: '9 pause; 12 indicator not usable, the person keeps using the page' },
     { code: 'E_RATE', where: '8 attach burst; 11 pointer rate; 12 cool-off; 13 token buckets and admission' },
     { code: 'E_NO_TARGET', where: '9 disabled, unknown, detached, unexposed or read-only target' },
@@ -771,7 +772,7 @@ const limits = {
   stickyPrivacy: { remembered: 32, sameParentMs: 1000 },
   defaultPort: 7346,
   subprotocol: 'reins.v1',
-  versions: ['0.1'],
+  versions: ['0.2', '0.1'],
   manifest: { maxBytes: 64 * KiB, maxActions: 256, maxViews: 64 },
   maxResultBytes: 32 * KiB,
   maxNameChars: 120,
@@ -1125,6 +1126,227 @@ const origins = {
   ],
 };
 
+// ───────────────────────────── consent in 0.2 (SPEC 12) ─────────────────────────────
+//
+// Requests that wait, offers at attach, a rule for a time and the rate cap, written from the
+// text of SPEC section 12.
+
+/**
+ * "At most `max` such runs within `perMs` go unasked ... A run no longer counts `perMs` after
+ * it happened ... a further call asks" (SPEC 12, "Rate cap"). `runs` are the times of the
+ * runs counted so far; the answer says whether the call at `now` asks, how many runs are in
+ * the window, and what is counted afterwards.
+ */
+function capStep(runs, now, cap) {
+  if (cap === false) return { ask: false, n: 0, runs: [] };
+  const inWindow = runs.filter((t) => now - t < cap.perMs);
+  if (inWindow.length >= cap.max) return { ask: true, n: inWindow.length, runs: inWindow };
+  return { ask: false, n: inWindow.length + 1, runs: [...inWindow, now] };
+}
+const capCase = (name, runs, now, cap) => ({ name, runs, now, cap, expect: capStep(runs, now, cap) });
+
+/**
+ * "An action is offered only where the person could set the rule `allow` for it in the panel
+ * and the rule would change something ... What the person tightened before for the agent
+ * wins" (SPEC 12, "Offers at attach").
+ */
+function offersFor(offer, actions, levels, kept) {
+  if (kept.level === 'strict') return [];
+  const out = [];
+  for (const name of offer) {
+    if (out.includes(name) || out.length >= 8) continue;
+    const a = actions.find((x) => x.name === name);
+    if (!a || a.base !== 'confirm') continue;
+    if (!allowCouldBeSet(a.risk, levels)) continue;
+    if ((kept.rules ?? []).includes(name)) continue;
+    out.push(name);
+  }
+  return out;
+}
+const SHOP = [
+  { name: 'cart.add', risk: 'safe', base: 'allow' },
+  { name: 'order.submit', risk: 'sensitive', base: 'confirm' },
+  { name: 'pay.send', risk: 'dangerous', base: 'confirm' },
+  { name: 'staff.only', risk: 'sensitive', base: 'deny' },
+  { name: 'note.add', risk: 'safe', base: 'confirm' },
+];
+const SHOP_OFFER = ['order.submit', 'cart.add', 'staff.only', 'not.declared', 'pay.send', 'note.add', 'order.submit'];
+const offerCase = (name, levels, kept = {}) => ({ name, offer: SHOP_OFFER, actions: SHOP, levels, kept, expect: offersFor(SHOP_OFFER, SHOP, levels, kept) });
+
+/** "the same action with arguments that are equal as canonical JSON (section 7), no `args` being `{}`" (SPEC 12). */
+const sameAct = (x, y) => canonicalJson({ a: x.a, args: x.args === undefined ? {} : x.args }) === canonicalJson({ a: y.a, args: y.args === undefined ? {} : y.args });
+const sameCase = (name, x, y) => ({ name, x, y, same: sameAct(x, y) });
+
+const consent = {
+  title: 'Consent in protocol 0.2: requests that wait, offers at attach, a rule for a time, the rate cap',
+  spec: 'SPEC.md section 12 ("Requests that wait", "Offers at attach", "Levels and rules": a rule for a time and the rate cap) and the section 12 table',
+  note: 'Times are milliseconds. `kept.rules` lists the actions for which the person\'s `confirm` or `deny` rule stays for the agent. In `sameRequest` an absent `args` is written by leaving the key out.',
+  defaults: {
+    open: { waitMs: 600000, allowMs: 900000, burst: { max: 60, perMs: 600000 }, offer: [] },
+    guarded: { waitMs: 600000, allowMs: 900000, burst: { max: 20, perMs: 600000 }, offer: [] },
+    kiosk: { waitMs: 0, allowMs: 900000, burst: false, offer: [] },
+  },
+  list: { perAgent: 3, total: 12 },
+  maxOffers: 8,
+  ticket: {
+    pattern: '^[A-Za-z0-9_-]{1,32}$',
+    minRandomBits: 96,
+    valid: ['A', 'q7Zt-0_aB3xY9LmN2pQr5w', 'abcdefghijklmnopqrstuvwxyzABCDEF'],
+    invalid: ['', 'abcdefghijklmnopqrstuvwxyzABCDEFG', 'has space', 'tick/et', 'tick.et', 'ticket\n', 'tické'],
+  },
+  answers: ['allow', 'deny', 'expired'],
+  sameRequest: [
+    sameCase('the same arguments', { a: 'order.submit', args: { n: 1 } }, { a: 'order.submit', args: { n: 1 } }),
+    sameCase('keys in another order', { a: 'pay.send', args: { to: 'x', amount: 2 } }, { a: 'pay.send', args: { amount: 2, to: 'x' } }),
+    sameCase('no args and empty args', { a: 'order.submit' }, { a: 'order.submit', args: {} }),
+    sameCase('another value', { a: 'order.submit', args: { n: 1 } }, { a: 'order.submit', args: { n: 2 } }),
+    sameCase('a number and its text', { a: 'order.submit', args: { n: 1 } }, { a: 'order.submit', args: { n: '1' } }),
+    sameCase('one argument more', { a: 'order.submit', args: { n: 1 } }, { a: 'order.submit', args: { n: 1, m: null } }),
+    sameCase('another action', { a: 'order.submit', args: {} }, { a: 'order.cancel', args: {} }),
+    sameCase('nested, in another order', { a: 'x.y', args: { o: { b: [1, 2], a: 'z' } } }, { a: 'x.y', args: { o: { a: 'z', b: [1, 2] } } }),
+    sameCase('array items in another order', { a: 'x.y', args: { l: [1, 2] } }, { a: 'x.y', args: { l: [2, 1] } }),
+  ],
+  burst: [
+    capCase('the first run is counted', [], 1000, { max: 3, perMs: 1000 }),
+    capCase('below the cap', [0, 100], 200, { max: 3, perMs: 1000 }),
+    capCase('at the cap the call asks, and is not counted', [0, 100, 200], 300, { max: 3, perMs: 1000 }),
+    capCase('it asks until the window has moved on', [0, 100, 200], 999, { max: 3, perMs: 1000 }),
+    capCase('a run leaves the window perMs after it happened', [0, 100, 200], 1000, { max: 3, perMs: 1000 }),
+    capCase('every run has left', [0, 100, 200], 5000, { max: 3, perMs: 1000 }),
+    capCase('after an approval the count starts from nothing', [], 300, { max: 3, perMs: 1000 }),
+    capCase('a cap of one', [50], 60, { max: 1, perMs: 100 }),
+    capCase('no cap: nothing is counted', [0, 1, 2, 3, 4], 5, false),
+    capCase('a clock that was set back keeps the runs', [5000, 5100, 5200], 10, { max: 3, perMs: 1000 }),
+  ],
+  offers: [
+    offerCase('every level on offer', ['strict', 'ask', 'auto', 'bypass']),
+    offerCase('auto but not bypass: nothing dangerous', ['strict', 'ask', 'auto']),
+    offerCase('bypass alone', ['strict', 'ask', 'bypass']),
+    offerCase('no level that waives a prompt', ['strict', 'ask']),
+    offerCase('the grant stays at strict', ['strict', 'ask', 'auto', 'bypass'], { level: 'strict' }),
+    offerCase('the person blocked one before', ['strict', 'ask', 'auto', 'bypass'], { rules: ['order.submit'] }),
+    offerCase('two of their rules stay', ['strict', 'ask', 'auto', 'bypass'], { rules: ['note.add', 'pay.send'] }),
+  ],
+};
+
+// ───────────────────────────── protocol versions (SPEC 16) ─────────────────────────────
+
+/** What protocol 0.1 has where 0.2 has more, as SPEC 16 tabulates it. */
+const V01 = {
+  scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'],
+  methods: [
+    'hub.info',
+    'surfaces.list',
+    'surface.attach',
+    'surface.detach',
+    'stream.open',
+    'stream.close',
+    'observe',
+    'read',
+    'state.get',
+    'sub',
+    'unsub',
+    'act',
+    'ui.click',
+    'ui.type',
+    'ui.select',
+    'ui.scroll',
+    'ui.key',
+    'cursor.move',
+    'cursor.set',
+    'show.toast',
+    'show.highlight',
+    'show.view',
+    'show.clear',
+    'nav.go',
+  ],
+  surfaceMethods: ['attach', 'detach', 'stream.open', 'stream.close'],
+  events: { ui: null, state: null, nav: null, user: ['override', 'pause', 'resume'], grant: ['revoked', 'expired'], surface: ['added', 'gone', 'changed'] },
+  attachParams: ['agent', 'scopes', 'reason'],
+  attachAnswer: ['scopes', 'ttlMs'],
+  attachResult: ['grant', 'surface', 'manifest'],
+  errors: errors.codes.map((c) => c.code).filter((c) => c !== 'E_WAITING'),
+};
+
+/** The version a peer names in hello: the first one in the hub's list that it speaks; null when there is none (E_VERSION). */
+const pick = (offered, speaks) => offered.find((v) => speaks.includes(v)) ?? null;
+const pickCase = (offered, speaks) => ({ offered, speaks, expect: pick(offered, speaks) });
+
+/** Does an event exist on a link that negotiated `v`: on 0.1, only the topics of 0.1 and, where a topic has kinds, only its kinds of 0.1. */
+function eventOn(v, topic, d) {
+  if (v !== '0.1') return true;
+  if (!Object.prototype.hasOwnProperty.call(V01.events, topic)) return false;
+  const kinds = V01.events[topic];
+  if (kinds === null) return true;
+  return d !== null && typeof d === 'object' && !Array.isArray(d) && typeof d.kind === 'string' && kinds.includes(d.kind);
+}
+const eventCase = (topic, d) => ({ topic, d, on: { 0.1: eventOn('0.1', topic, d), 0.2: eventOn('0.2', topic, d) } });
+/** The error an agent is sent on a link that negotiated 0.1: E_WAITING as E_CONSENT, any other code 0.1 lacks as E_INTERNAL; data only with a code 0.1 has. */
+const errorOn01 = (code) => (V01.errors.includes(code) ? { code, data: true } : { code: code === 'E_WAITING' ? 'E_CONSENT' : 'E_INTERNAL', data: false });
+
+const versions = {
+  title: 'Protocol versions and what a link on 0.1 leaves out',
+  spec: 'SPEC.md section 16',
+  note: '`versions` is what an implementation of this document lists in challenge.v, newest first. `pick`: the version a peer names in hello, null where the handshake ends with E_VERSION. `v01` is what 0.1 has, `added` what 0.2 added to it. `events`, `methods`, `scopes` and `errors` say what exists on a link by the version it negotiated: an implementation of 0.2 neither sends nor takes the rest on a 0.1 link.',
+  versions: ['0.2', '0.1'],
+  pick: [
+    pickCase(['0.2', '0.1'], ['0.2', '0.1']),
+    pickCase(['0.2', '0.1'], ['0.1']),
+    pickCase(['0.2', '0.1'], ['0.1', '0.2']),
+    pickCase(['0.1'], ['0.2', '0.1']),
+    pickCase(['0.1', '0.2'], ['0.2', '0.1']),
+    pickCase(['0.3', '0.2', '0.1'], ['0.2', '0.1']),
+    pickCase(['0.2'], ['0.2', '0.1']),
+    pickCase(['0.3'], ['0.2', '0.1']),
+    pickCase(['0.2'], ['0.1']),
+    pickCase([], ['0.2', '0.1']),
+  ],
+  v01: V01,
+  added: {
+    scopes: ['chat'],
+    methods: ['chat.say', 'chat.read', 'chat.status'],
+    surfaceMethods: ['chat.undelivered'],
+    topics: ['chat'],
+    userKinds: ['level', 'rule', 'relay'],
+    grantKinds: ['scopes'],
+    attachParams: ['levels', 'decisions', 'chatRelay', 'cred'],
+    attachAnswer: ['kept'],
+    attachResult: ['kept'],
+    surfaceInfo: ['v'],
+    errors: ['E_WAITING'],
+  },
+  events: [
+    eventCase('ui', { rev: 3 }),
+    eventCase('state', { name: 'cart', patch: { total: 4.5 } }),
+    eventCase('nav', { url: 'https://shop.example/cart', title: 'Cart' }),
+    eventCase('user', { kind: 'override' }),
+    eventCase('user', { kind: 'pause' }),
+    eventCase('user', { kind: 'resume' }),
+    eventCase('user', { kind: 'level', level: 'strict' }),
+    eventCase('user', { kind: 'rule', a: 'cart.add', d: 'deny' }),
+    eventCase('user', { kind: 'relay', on: true }),
+    eventCase('user', { kind: 'later' }),
+    eventCase('user', {}),
+    eventCase('user', 'pause'),
+    eventCase('grant', { kind: 'revoked' }),
+    eventCase('grant', { kind: 'expired' }),
+    eventCase('grant', { kind: 'scopes', scopes: ['observe'] }),
+    eventCase('grant', { kind: 7 }),
+    eventCase('surface', { kind: 'added' }),
+    eventCase('surface', { kind: 'gone' }),
+    eventCase('surface', { kind: 'changed' }),
+    eventCase('chat', { id: 1, from: { kind: 'person' }, text: 'add a latte', ts: 1 }),
+    eventCase('toString', {}),
+  ],
+  methods: [...V01.methods, 'chat.say', 'chat.read', 'chat.status'].map((m) => ({ m, on: { 0.1: V01.methods.includes(m), 0.2: true } })),
+  scopes: [
+    { asked: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'], on: { 0.1: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], 0.2: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'] } },
+    { asked: ['chat', 'observe'], on: { 0.1: ['observe'], 0.2: ['chat', 'observe'] } },
+    { asked: ['chat'], on: { 0.1: [], 0.2: ['chat'] } },
+  ],
+  errors: errors.codes.map((c) => ({ code: c.code, on: { 0.1: errorOn01(c.code), 0.2: { code: c.code, data: true } } })),
+};
+
 // ───────────────────────────── write ─────────────────────────────
 
 const files = {
@@ -1136,12 +1358,14 @@ const files = {
   'methods.json': methods,
   'policy.json': policy,
   'levels.json': levels,
+  'consent.json': consent,
   'chat.json': chat,
   'errors.json': errors,
   'limits.json': limits,
   'manifest.json': manifest,
   'audit.json': audit,
   'origins.json': origins,
+  'versions.json': versions,
 };
 
 const check = process.argv.includes('--check');

@@ -15,7 +15,9 @@ function duration(ms) {
 function show(field, v) {
   if (Array.isArray(v)) return v.length === 0 ? 'none' : v.map(tick).join(', ');
   if (v !== null && typeof v === 'object') return 'none';
-  if (typeof v === 'number') return /Ms$/.test(field) ? duration(v) : String(v);
+  // a profile that has `false` where another has an object (human.burst in kiosk) has it off, and so has a time of 0
+  if (v === undefined || v === false) return 'off';
+  if (typeof v === 'number') return /Ms$/.test(field) ? (v === 0 ? 'off' : duration(v)) : String(v);
   return tick(v);
 }
 

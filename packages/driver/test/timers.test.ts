@@ -16,6 +16,8 @@ const realSetTimeout = globalThis.setTimeout;
 const realSetInterval = globalThis.setInterval;
 const sleep = (ms: number) => new Promise<void>((r) => realSetTimeout(r, ms));
 const handles = new Set<unknown>();
+/** While set, a timer of 0 ms is cleared the moment it is made: for a timer that cannot be reached in time otherwise. */
+let killZero = false;
 /** Clear every timer set since the modules loaded: what a script outside the driver's world can do. */
 function killTimers(): number {
   const n = handles.size;
@@ -30,12 +32,14 @@ function killTimers(): number {
 let hub: typeof import('./fake-hub.js');
 let ALLOW_ARM_MS = 500;
 let WITHDRAWN_MS = 1500;
+let FOLLOW_MS = 8000;
 
 beforeAll(async () => {
   const wrap = <F extends (...a: never[]) => unknown>(f: F): F =>
     function (this: unknown, ...args: never[]) {
       const t = f.apply(this, args);
       handles.add(t);
+      if (killZero && (args as unknown[])[1] === 0) clearTimeout(t as never);
       return t;
     } as unknown as F;
   globalThis.setTimeout = wrap(realSetTimeout);
@@ -46,6 +50,7 @@ beforeAll(async () => {
   const ov = await import('../src/overlay.js');
   ALLOW_ARM_MS = ov.ALLOW_ARM_MS;
   WITHDRAWN_MS = ov.WITHDRAWN_MS;
+  FOLLOW_MS = ov.FOLLOW_MS;
 });
 afterAll(() => {
   globalThis.setTimeout = realSetTimeout;
@@ -90,7 +95,7 @@ describe('no timer has to fire: with every timer cleared, nothing gets looser', 
 
   it('a prompt past its deadline is a refusal: a click on Allow does not approve it', async () => {
     const ran: string[] = [];
-    h = await hub.connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 400 } } }, shop(ran));
+    h = await hub.connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 400, waitMs: 0 } } }, shop(ran));
     await h.attach(['observe', 'act']);
     const p = code(h.req('act', { a: 'order.submit' }));
     await sleep(40);
@@ -106,7 +111,7 @@ describe('no timer has to fire: with every timer cleared, nothing gets looser', 
 
   it('and it ends as soon as anything asks whether a prompt is up: the next command finds none', async () => {
     const ran: string[] = [];
-    h = await hub.connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 400 } } }, shop(ran));
+    h = await hub.connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 400, waitMs: 0 } } }, shop(ran));
     await h.attach(['observe', 'act']);
     const p = code(h.req('act', { a: 'order.submit' }));
     await sleep(40);
@@ -246,4 +251,129 @@ describe('no timer has to fire: with every timer cleared, nothing gets looser', 
     expect(await Promise.race([p, sleep(900).then(() => 'still waiting')])).toBe('still waiting');
     expect(clicks).toBe(0);
   });
+});
+
+describe('no timer has to fire: what protocol 0.2 adds', () => {
+  const answers = () => h!.events.filter((e) => e.topic === 'user' && (e.d as { kind?: string }).kind === 'answer').map((e) => (e.d as { answer: string }).answer);
+  const data = (p: Promise<unknown>) =>
+    p.then(
+      () => ({ code: 'ok', tk: '' }),
+      (e: { code: string; data?: { tk: string } }) => ({ code: e.code, tk: e.data?.tk ?? '' }),
+    );
+  const ids = () =>
+    Array.from(root().querySelectorAll<HTMLElement>('[data-k]'))
+      .map((e) => /^wait:(\d+):discard$/.exec(e.getAttribute('data-k') ?? '')?.[1])
+      .filter((x): x is string => x !== undefined);
+
+  it('a prompt past its time joins the waiting list when the person clicks it, and Allow there approves nothing', async () => {
+    const ran: string[] = [];
+    h = await hub.connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 400 } } }, shop(ran));
+    await h.attach(['observe', 'act']);
+    const p = data(h.req('act', { a: 'order.submit' }));
+    await sleep(40);
+    killTimers();
+    await sleep(700);
+    expect(card()).not.toBeNull();
+    press(cardBtn('Allow')!);
+    expect((await p).code).toBe('E_WAITING');
+    expect(ran).toEqual([]);
+    expect(q('.pill .wt')!.textContent).toBe('1 waiting');
+  });
+
+  it('an entry of the waiting list ends by the clock, also an approved one: after its time the ticket runs nothing and the agent is told expired', async () => {
+    const ran: string[] = [];
+    h = await hub.connectVerified({ policy: { profile: 'open', consent: { remember: 'never', waitMs: 1500 } } }, shop(ran));
+    await h.attach(['observe', 'act']);
+    const p = data(h.req('act', { a: 'order.submit' }));
+    await sleep(30);
+    press(cardBtn('Later')!);
+    const { tk } = await p;
+    press(q('.pill .open')!);
+    press(key(`wait:${ids()[0]}:review`)!);
+    await sleep(ALLOW_ARM_MS + 60);
+    press(cardBtn('Allow')!);
+    await sleep(60);
+    expect(answers()).toEqual(['allow']);
+    // No timer is left to take the entry out of the list.
+    killTimers();
+    await sleep(1000);
+    // Past its time: the list still shows it (that much is only left on screen), and the ticket names nothing.
+    expect(q('.panel .waiting')).not.toBeNull();
+    const late = data(h.req('act', { a: 'order.submit', tk }));
+    await sleep(60);
+    expect(ran).toEqual([]);
+    expect(answers()).toEqual(['allow', 'expired']);
+    expect(q('.panel .waiting')).toBeNull();
+    // It asks again, like a request without a ticket.
+    expect(card()).not.toBeNull();
+    press(cardBtn('Deny')!);
+    expect((await late).code).toBe('E_CONSENT');
+  }, 15_000);
+
+  it('a rule for a time ends by the clock: with its timer gone the action still asks again, and the hub is told', async () => {
+    const ran: string[] = [];
+    h = await hub.connectVerified({ policy: { profile: 'open', consent: { remember: 'never' }, human: { allowMs: 800 } } }, shop(ran));
+    await h.req('attach', { agent: { id: 'a1', name: 'Claude' }, scopes: ['observe', 'act'], levels: ['strict', 'ask', 'auto', 'bypass'], decisions: { 'cart.add': 'allow', 'order.submit': 'allow' }, cred: 'c1', v: '0.2' });
+    const p = code(h.req('act', { a: 'order.submit' }));
+    await sleep(ALLOW_ARM_MS + 60);
+    press(cardBtn('Always allow')!);
+    press(key('dur:timed')!);
+    await sleep(ALLOW_ARM_MS + 60);
+    press(cardBtn('Allow for 1 second')!);
+    expect(await p).toBe('ok');
+    killTimers();
+    expect(await code(h.req('act', { a: 'order.submit' }))).toBe('ok');
+    await sleep(850);
+    const late = code(h.req('act', { a: 'order.submit' }));
+    await sleep(60);
+    expect(card()).not.toBeNull();
+    expect(h.d.agents()[0]!.rules).toEqual({});
+    expect(h.events.filter((e) => e.topic === 'user' && (e.d as { kind?: string }).kind === 'rule').map((e) => (e.d as { d: unknown }).d)).toEqual(['allow', null]);
+    press(cardBtn('Deny')!);
+    expect(await late).toBe('E_CONSENT');
+    expect(ran).toEqual(['order.submit', 'order.submit']);
+  });
+
+  it('offers ticked at attach are set when the agent\'s first request arrives, though the timer that would set them never fired; no action runs under them unreported', async () => {
+    const ran: string[] = [];
+    h = await hub.connectVerified({ policy: { profile: 'guarded', human: { offer: ['order.submit'] } } }, shop(ran));
+    const p = h.req('attach', { agent: { id: 'a1', name: 'Claude' }, scopes: ['observe', 'act'], levels: ['strict', 'ask', 'auto', 'bypass'], decisions: { 'cart.add': 'allow', 'order.submit': 'allow' }, cred: 'c1', v: '0.2' });
+    await sleep(ALLOW_ARM_MS + 60);
+    press(key('offer:order.submit')!);
+    press(cardBtn('Allow')!);
+    await sleep(ALLOW_ARM_MS + 60);
+    // The timer that would set the rules right after the answer is cleared the moment it is made.
+    killZero = true;
+    try {
+      press(cardBtn('Allow with these')!);
+      await p;
+    } finally {
+      killZero = false;
+    }
+    killTimers();
+    await sleep(60);
+    expect(h.d.agents()[0]!.rules).toEqual({});
+    const before = h.events.length;
+    expect(await code(h.req('act', { a: 'order.submit' }))).toBe('ok');
+    // The rule was set, and reported, before the action ran under it.
+    expect(h.d.agents()[0]!.rules).toEqual({ 'order.submit': 'allow' });
+    await sleep(60);
+    expect(h.events.slice(before).filter((e) => e.topic === 'user').map((e) => e.d)).toEqual([{ kind: 'rule', a: 'order.submit', d: 'allow' }]);
+    expect(ran).toEqual(['order.submit']);
+  });
+
+  it('a notice after a refusal whose timer is gone stays on screen until something looks, and then goes', async () => {
+    h = await hub.connectVerified({ policy: OPEN }, shop());
+    await h.attach(['observe', 'act']);
+    const p = code(h.req('act', { a: 'order.submit' }));
+    await sleep(30);
+    press(cardBtn('Deny')!);
+    expect(await p).toBe('E_CONSENT');
+    expect(q('.follow')).not.toBeNull();
+    killTimers();
+    await sleep(FOLLOW_MS + 300);
+    expect(q('.follow')).not.toBeNull();
+    expect(await code(h.req('act', { a: 'cart.add' }))).toBe('ok');
+    expect(q('.follow')).toBeNull();
+  }, 15_000);
 });

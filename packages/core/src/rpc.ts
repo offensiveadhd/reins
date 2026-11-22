@@ -18,6 +18,7 @@ import { decodeFrame, encodeFrame, utf8Length } from './codec.js';
 import { hubProof, peerProof, randomToken, timingSafeEqual } from './crypto.js';
 import { deriveSealKeys, peerConfirm } from './seal.js';
 import type { SealKeys } from './seal.js';
+import { pickVersion } from './versions.js';
 
 export interface PeerHandlers {
   /** Answer a request. Throw a ReinsError to refuse; anything else thrown becomes `E_INTERNAL`. */
@@ -303,7 +304,7 @@ export class Peer {
 export function clientHandshake(
   link: Link,
   hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; versions?: readonly string[] } = {},
 ): Promise<WelcomeFrame> {
   if (hello.key !== undefined) {
     return Promise.reject(new ReinsError('E_BAD_ARGS', 'clientHandshake does not seal an authenticated session: use clientConnect with a key'));
@@ -321,11 +322,15 @@ export function clientHandshake(
  * SEAL_CONFIRM_MS) fails with `E_AUTH` and the link is closed. Without a key it returns
  * the same link, unsealed. Build the Peer on the returned `link`: frames the hub sends
  * after its pong stay queued on it.
+ *
+ * `welcome.v` is the version the link speaks from here on: the first one in the hub's list
+ * that is among `versions` (default SUPPORTED_VERSIONS). A caller that speaks 0.2 keeps to
+ * 0.1 on a link that negotiated 0.1 (versions.ts).
  */
 export async function clientConnect(
   link: Link,
   hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
-  opts: { timeoutMs?: number; confirmTimeoutMs?: number } = {},
+  opts: { timeoutMs?: number; confirmTimeoutMs?: number; versions?: readonly string[] } = {},
 ): Promise<{ welcome: WelcomeFrame; link: Link; sealed: boolean }> {
   const r = await runHandshake(link, hello, opts);
   if (hello.key === undefined) return { welcome: r.welcome, link, sealed: false };
@@ -352,7 +357,7 @@ interface HandshakeResult {
 function runHandshake(
   link: Link,
   hello: { role: Role; name: string; kid?: string; key?: string; surface?: SurfaceHello },
-  opts: { timeoutMs?: number },
+  opts: { timeoutMs?: number; versions?: readonly string[] },
 ): Promise<HandshakeResult> {
   const timeoutMs = opts.timeoutMs ?? 10_000;
   return new Promise<HandshakeResult>((resolve, reject) => {
@@ -396,7 +401,8 @@ function runHandshake(
       }
       if (stage === 'challenge') {
         if (f.t !== 'challenge') return fail('E_BAD_FRAME', 'expected challenge', true);
-        const v = f.v.find((x) => SUPPORTED_VERSIONS.includes(x));
+        // The first one in the hub's list that this side speaks: the hub lists newest first.
+        const v = pickVersion(f.v, opts.versions ?? SUPPORTED_VERSIONS);
         if (v === undefined) return fail('E_VERSION', 'no common protocol version', true);
         const cnonce = randomToken(32);
         const kid = hello.kid ?? 'default';

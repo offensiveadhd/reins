@@ -32,7 +32,8 @@ describe('attach', () => {
     // `chatRelay` is the hub policy's too (open: on): the stricter of it and the page's applies.
     // `cred` is the id of the agent's credential: what stays the same when it attaches again
     // under another session id or name, so that the surface can keep what the person tightened.
-    expect(rest).toEqual({ agent: { id: 'a1', name: 'default' }, scopes: ['observe', 'act'], reason: 'help', levels: ['strict', 'ask', 'auto', 'bypass'], chatRelay: 'on', cred: 'default' });
+    // `v` is the protocol version the agent's link speaks (SPEC 13, 16).
+    expect(rest).toEqual({ agent: { id: 'a1', name: 'default' }, scopes: ['observe', 'act'], reason: 'help', levels: ['strict', 'ask', 'auto', 'bypass'], chatRelay: 'on', cred: 'default', v: '0.2' });
     expect(fwd.frame.ag).toBe('a1');
     expect(fwd.frame.c).toBeUndefined();
   });

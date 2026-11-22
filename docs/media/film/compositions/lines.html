@@ -28,6 +28,8 @@
     }
   </style>
 
+  <!-- Six lines, one per beat. Every line says only what the recording shows at that moment. -->
+  <!-- The times follow the take of 22 Nov 2026 (assets/take.json); a new take: set them again (README). -->
   <div
     id="root"
     data-composition-id="lines"
@@ -36,25 +38,29 @@
     data-composition-variables='[
       {"id":"line1","type":"string","label":"Line 1: the agent asks","default":"An AI agent asks to drive your app"},
       {"id":"line2","type":"string","label":"Line 2: it drives","default":"You say yes. It drives."},
-      {"id":"line3","type":"string","label":"Line 3: pause","default":"Pause. Its actions are held."},
-      {"id":"line4","type":"string","label":"Line 4: the order asks","default":"Placing the order waits for you"},
-      {"id":"line5","type":"string","label":"Line 5: stop","default":"Stop. Its access is gone."}
+      {"id":"line3","type":"string","label":"Line 3: the order asks, Later","default":"Placing the order asks. Not now: Later."},
+      {"id":"line4","type":"string","label":"Line 4: the panel","default":"Your panel: how much it asks, what waits"},
+      {"id":"line5","type":"string","label":"Line 5: review and allow","default":"Review it, allow it: it runs once"},
+      {"id":"line6","type":"string","label":"Line 6: stop","default":"Stop. Its access is gone."}
     ]'
   >
     <div id="lines-1" class="clip lines-row" data-start="0" data-duration="3.2" data-track-index="1">
       <div id="lines-1-text" class="lines-text" data-var-text="line1">An AI agent asks to drive your app</div>
     </div>
-    <div id="lines-2" class="clip lines-row" data-start="3.3" data-duration="5.5" data-track-index="1">
+    <div id="lines-2" class="clip lines-row" data-start="3.3" data-duration="7.7" data-track-index="1">
       <div id="lines-2-text" class="lines-text" data-var-text="line2">You say yes. It drives.</div>
     </div>
-    <div id="lines-3" class="clip lines-row" data-start="9.15" data-duration="4.75" data-track-index="1">
-      <div id="lines-3-text" class="lines-text" data-var-text="line3">Pause. Its actions are held.</div>
+    <div id="lines-3" class="clip lines-row" data-start="11.3" data-duration="7.8" data-track-index="1">
+      <div id="lines-3-text" class="lines-text" data-var-text="line3">Placing the order asks. Not now: Later.</div>
     </div>
-    <div id="lines-4" class="clip lines-row" data-start="14.35" data-duration="6.85" data-track-index="1">
-      <div id="lines-4-text" class="lines-text" data-var-text="line4">Placing the order waits for you</div>
+    <div id="lines-4" class="clip lines-row" data-start="19.5" data-duration="4.3" data-track-index="1">
+      <div id="lines-4-text" class="lines-text" data-var-text="line4">Your panel: how much it asks, what waits</div>
     </div>
-    <div id="lines-5" class="clip lines-row" data-start="21.6" data-duration="3" data-track-index="1">
-      <div id="lines-5-text" class="lines-text" data-var-text="line5">Stop. Its access is gone.</div>
+    <div id="lines-5" class="clip lines-row" data-start="24.2" data-duration="11.7" data-track-index="1">
+      <div id="lines-5-text" class="lines-text" data-var-text="line5">Review it, allow it: it runs once</div>
+    </div>
+    <div id="lines-6" class="clip lines-row" data-start="36.2" data-duration="3.3" data-track-index="1">
+      <div id="lines-6-text" class="lines-text" data-var-text="line6">Stop. Its access is gone.</div>
     </div>
   </div>
 
@@ -64,10 +70,11 @@
       // [text, start, end]: rise in over 0.4 s, hold still, leave upward in the last 0.22 s.
       const rows = [
         ["#lines-1-text", 0, 3.2],
-        ["#lines-2-text", 3.3, 8.8],
-        ["#lines-3-text", 9.15, 13.9],
-        ["#lines-4-text", 14.35, 21.2],
-        ["#lines-5-text", 21.6, 24.6],
+        ["#lines-2-text", 3.3, 11],
+        ["#lines-3-text", 11.3, 19.1],
+        ["#lines-4-text", 19.5, 23.8],
+        ["#lines-5-text", 24.2, 35.9],
+        ["#lines-6-text", 36.2, 39.5],
       ];
       rows.forEach(([text, start, end], i) => {
         // The first line is already there on frame 0: the opening frame is the poster.
@@ -75,7 +82,7 @@
         else tl.fromTo(text, { yPercent: 105 }, { yPercent: 0, duration: 0.4, ease: "power3.out" }, start);
         tl.fromTo(text, { yPercent: 0 }, { yPercent: -105, duration: 0.2, ease: "power2.in", immediateRender: false }, end - 0.24);
       });
-      tl.set({}, {}, 24.7);
+      tl.set({}, {}, 39.6);
       window.__timelines["lines"] = tl;
     })();
   </script>

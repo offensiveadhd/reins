@@ -42,6 +42,8 @@ if (shots) mkdirSync(resolve(shots), { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const results = [];
+/** Chat messages whose Enter had to be pressed again (see say()). */
+const enterAgain = [];
 const pass = (name, detail = '') => {
   results.push({ ok: true, name });
   console.log(`  ok    ${name}${detail ? `  (${detail})` : ''}`);
@@ -296,6 +298,17 @@ try {
       await sleep(150);
     }
   }
+  /** The first node of the accessibility tree, of any role, whose name matches: for a line of text the overlay shows. */
+  async function overlayAny(cdp, re, timeout = 5000) {
+    const until = Date.now() + timeout;
+    for (;;) {
+      const tree = await axTree(cdp);
+      const n = tree.nodes.find((x) => !x.ignored && re.test(axName(x)));
+      if (n) return { role: axRole(n), name: axName(n) };
+      if (Date.now() > until) return undefined;
+      await sleep(150);
+    }
+  }
   /** Press a control of the overlay with the mouse. `arm`: how long to wait first (what lets an agent do more ignores input for 500 ms). */
   async function press(page, cdp, query, what, { arm = 700 } = {}) {
     const q = query instanceof RegExp ? { name: query } : query;
@@ -372,6 +385,18 @@ try {
     await page.mouse.click(box.x, box.y);
     await page.keyboard.type(message, { delay: 12 });
     await page.keyboard.press('Enter');
+    // The Chat tab ignores Send and Enter for a moment after the room or the panel changed
+    // other than by the person (SPEC 12, "An addressed message stays addressed"): a person whose
+    // Enter did nothing presses it again. So does this, and says so at the end.
+    for (let tries = 0; tries < 4; tries++) {
+      await sleep(400);
+      const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+      const field = nodes.find((n) => !n.ignored && axRole(n) === 'textbox' && /^Message /.test(axName(n)));
+      if (!field || !(field.value?.value ?? '')) return true;
+      enterAgain.push(message);
+      await sleep(400);
+      await page.keyboard.press('Enter');
+    }
     return true;
   }
   const chatLog = (cdp, re, timeout = 20000) => overlayText(cdp, { role: 'log', name: /^Chat messages/ }, re, timeout);
@@ -411,6 +436,8 @@ try {
       check(focus0?.role === 'alertdialog', 'the card has the focus itself: no button of it does', `${focus0?.role}`);
       const attachCard = (await overlayText(cdp, { role: 'alertdialog', name: /wants to control/ })) ?? '';
       check(['observe', 'act', 'cursor', 'show', 'chat'].every((s) => new RegExp(`\\b${s}\\b`).test(attachCard)), 'the card lists the five scopes asked for, chat among them', flat(attachCard, 110));
+      const offer = await overlayNode(cdp, { role: 'checkbox', name: /^order\.submit/ }, 3000);
+      check(!!offer && offer.checked !== 'true' && /Without asking each time/.test(attachCard), 'the card offers order.submit under "Without asking each time", unticked', `${flat(offer?.name, 40)}: checked=${offer?.checked}`);
       const top = await page.evaluate(() => {
         const open = [...document.querySelectorAll(':popover-open')];
         return { n: open.length, last: open.at(-1)?.getAttribute('popover') ?? '' };
@@ -432,8 +459,10 @@ try {
       check(!!waiting, 'the script reaches the sensitive action');
       const actTitle = (await overlayNode(cdp, { role: 'alertdialog', name: /wants to run an action/ }))?.name ?? '';
       check(/^“Tab assistant” \(a\d+\) wants to run an action$/.test(actTitle), 'the action prompt names the agent the same way', actTitle);
-      const three = [await overlayNode(cdp, { name: /^Deny$/ }, 3000), await overlayNode(cdp, { name: /^Always allow$/ }, 3000), await overlayNode(cdp, { name: /^Allow$/ }, 3000)];
-      check(three.every(Boolean) && three[0].x < three[1].x && three[1].x < three[2].x, 'the card has three buttons: Deny, Always allow, Allow', three.map((b) => b?.name ?? 'missing').join(', '));
+      const four = [await overlayNode(cdp, { name: /^Deny$/ }, 3000), await overlayNode(cdp, { name: /^Later$/ }, 3000), await overlayNode(cdp, { name: /^Always allow$/ }, 3000), await overlayNode(cdp, { name: /^Allow$/ }, 3000)];
+      check(four.every(Boolean) && four[0].x < four[1].x && four[1].x < four[2].x && four[2].x < four[3].x, 'the card has four buttons, Deny and Later on the left, Always allow and Allow on the right', four.map((b) => b?.name ?? 'missing').join(', '));
+      const timerLine = await overlayText(cdp, { role: 'alertdialog', name: /wants to run an action/ }, /Goes to the waiting list in \d+ s/, 3000);
+      check(!!timerLine, 'the card says what happens if nobody answers: it goes to the waiting list', flat(timerLine?.match(/Goes to the waiting list in \d+ s/)?.[0], 50));
       if (shots) await page.screenshot({ path: join(resolve(shots), 'playground-action-prompt.png') });
       await press(page, cdp, /^Allow$/, 'Allow is pressed on the prompt for order.submit');
       const placed = await waitText(page, '#order-confirmation', /Order A-\d+ placed/, 15000);
@@ -767,6 +796,11 @@ try {
       await press(page, cdp, /^Allow$/, 'a new page: the attach prompt is allowed');
       await waitText(page, '#pg-status', /Your call/, 40000);
       await press(page, cdp, /^Deny$/, 'the prompt for order.submit is refused', { arm: 200 });
+      // after a refusal the page shows a notice of its own: no prompt, two buttons that only tighten or lead to the chat
+      const denied = await overlayAny(cdp, /^Denied\. order\.submit did not run for “Tab assistant” \(a\d+\)\.$/, 4000);
+      const blockBtn = await overlayNode(cdp, { name: /^Block this action$/ }, 2000);
+      const whyBtn = await overlayNode(cdp, { name: /^Say why in the chat$/ }, 2000);
+      check(!!denied && !!blockBtn && !!whyBtn, 'after the refusal a notice says the action did not run, with "Block this action" and "Say why in the chat"', flat(denied?.name, 80));
       await waitText(page, '#pg-status', /Listening in the chat/, 30000);
       const log = await text(page, '#script-log');
       check(/act order\.submit → E_CONSENT/.test(log), 'the refusal reaches the assistant as E_CONSENT');
@@ -810,9 +844,13 @@ try {
       check(/Asking to attach/.test(await text(page, '#pg-status')) && !!(await overlayNode(cdp, { role: 'alertdialog', name: /wants to control/ }, 500)), 'Enter and Space, with the focus on the card itself, answer nothing');
       await sleep(700);
       await page.keyboard.type('x'); // a key that types: no key answers for 3 s after it
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Tab');
-      const f1 = await axFocused(cdp);
+      // Tab to Allow: on a card with an offer and Later there are other stops before it
+      let f1;
+      for (let i = 0; i < 8; i++) {
+        await page.keyboard.press('Tab');
+        f1 = await axFocused(cdp);
+        if (f1?.role === 'button' && /^Allow$/.test(f1.name)) break;
+      }
       await sleep(700);
       await page.keyboard.press('Enter');
       await sleep(400);
@@ -870,6 +908,88 @@ try {
       check(!!keptFrame && !/level/.test(keptFrame.text), 'the attach answer carries kept, and nothing that loosens: Auto did not come back', flat(keptFrame?.text, 120));
       const pill = await overlayNode(cdp, { name: /^AI connected/ }, 3000);
       check(!!pill && !/Auto/.test(pill.name), 'the indicator shows no Auto for the new grant', flat(pill?.name, 60));
+      await page.close();
+    }
+
+    console.log('playground, protocol 0.2: Later, the waiting list, and the offer on the attach card');
+    {
+      // "Later" on the card: the request waits, the agent is told, Review and Allow in the panel, and the repeat with the ticket.
+      const { page, cdp } = await playground('');
+      await page.click('#pg-run');
+      await press(page, cdp, /^Allow$/, 'Later: the attach is allowed');
+      await waitText(page, '#pg-status', /Your call/, 40000);
+      await press(page, cdp, /^Later$/, '"Later" is pressed on the prompt for order.submit', { arm: 0 });
+      const waitingStatus = await waitText(page, '#pg-status', /Waiting for your answer/, 10000);
+      const log1 = await text(page, '#script-log');
+      const ticket = (log1.match(/E_WAITING: ticket ([A-Za-z0-9_-]{22})/) ?? [])[1];
+      check(!!waitingStatus && !!ticket, 'the assistant gets E_WAITING with a 22-character ticket, nothing ran, and it waits', ticket ?? flat(log1.slice(-120)));
+      const waitFrame1 = await waitFrame(page, 'agent', /res.*E_WAITING.*ticket [A-Za-z0-9_-]{22} · waits \d+ s/);
+      check(!!waitFrame1 && !/placed/.test(await text(page, '#order-confirmation')), 'the inspector shows the E_WAITING answer with its ticket and time, and the order is not placed', flat(waitFrame1?.text, 110));
+      const pill1 = await overlayNode(cdp, { name: /^AI connected/ }, 3000);
+      check(/1 waiting/.test(pill1?.name ?? ''), 'the indicator reads "1 waiting"', flat(pill1?.name, 70));
+      await openPanel(page, cdp, 'the panel is opened from the indicator');
+      const listHead = await overlayNode(cdp, { role: 'heading', name: /^Waiting for your answer$/i }, 3000);
+      const listText = (await overlayText(cdp, { role: 'dialog', name: /^AI agent permissions/ }, /Waiting for your answer/i, 3000)) ?? '';
+      const reviewBtn = await overlayNode(cdp, { name: /^Review\b/ }, 3000);
+      const discardBtn = await overlayNode(cdp, { name: /^Discard\b/ }, 3000);
+      check(!!listHead && /order\.submit/.test(listText) && /“Tab assistant” \(a\d+\)/.test(listText) && !!reviewBtn && !!discardBtn, 'the panel lists the request under "Waiting for your answer": the agent, the action, Review and Discard', `${flat(reviewBtn?.name, 60)} / ${flat(discardBtn?.name, 60)}`);
+      await press(page, cdp, /^Review\b/, 'Review is pressed', { arm: 300 });
+      const reviewed = await overlayText(cdp, { role: 'alertdialog', name: /wants to run an action/ }, /order\.submit/, 5000);
+      check(!!reviewed && /Stays in the waiting list/.test(reviewed), 'the card comes up again as it was asked, and says that it stays in the list if nobody answers', flat(reviewed?.match(/Stays in the waiting list[^.]*/)?.[0], 60));
+      await press(page, cdp, /^Allow$/, 'Allow is pressed on the reviewed card');
+      const answerFrame = await waitFrame(page, 'agent', /evt.*user.*the person answered the waiting request order\.submit: allow · ticket/);
+      const repeat = await waitFrame(page, 'agent', /req.*act.*order\.submit.*ticket [A-Za-z0-9_-]{22}/);
+      const placed1 = await waitText(page, '#order-confirmation', /Order A-\d+ placed/, 15000);
+      check(!!answerFrame && !!repeat && !!placed1, 'evt user (answer allow) reaches the agent, it repeats act order.submit with the ticket, and the order is placed', flat(repeat?.text, 110));
+      check(/the person answered the waiting request order\.submit: allow/.test(await text(page, '#script-log')), 'the Script tab logs the answer');
+      const pill2 = await overlayNode(cdp, { name: /^AI connected/ }, 3000);
+      check(!/waiting/.test(pill2?.name ?? ''), 'nothing waits any more', flat(pill2?.name, 70));
+      await closePanel(page, cdp);
+      await waitText(page, '#pg-status', /Listening in the chat/, 30000);
+      if (shots) await page.screenshot({ path: join(resolve(shots), 'playground-waiting-answered.png') });
+      await page.close();
+    }
+    {
+      // Discard in the list refuses without a card: E_CONSENT to the agent, which had waited.
+      const { page, cdp } = await playground('');
+      await page.click('#pg-run');
+      await press(page, cdp, /^Allow$/, 'Discard: the attach is allowed');
+      await waitText(page, '#pg-status', /Your call/, 40000);
+      await press(page, cdp, /^Later$/, '"Later" is pressed', { arm: 0 });
+      await waitText(page, '#pg-status', /Waiting for your answer/, 10000);
+      await openPanel(page, cdp, 'the panel is opened');
+      if (shots) await page.screenshot({ path: join(resolve(shots), 'playground-waiting-list.png') });
+      await press(page, cdp, /^Discard\b/, 'Discard is pressed in the list', { arm: 300 });
+      const denyFrame = await waitFrame(page, 'agent', /evt.*user.*the person answered the waiting request order\.submit: deny/);
+      const consent = await waitText(page, '#script-log', /act order\.submit → E_CONSENT/, 10000);
+      check(!!denyFrame && !!consent, 'Discard refuses without a card: evt user (answer deny), and the assistant gets E_CONSENT');
+      check(!/act order\.submit → E_RATE/.test(await text(page, '#script-log')) && !(await overlayNode(cdp, { role: 'alertdialog', name: /wants to run/ }, 1500)), 'a discarded request moved no cool-off and the assistant does not ask again at once');
+      await closePanel(page, cdp);
+      await waitText(page, '#pg-status', /Listening in the chat/, 30000);
+      await page.close();
+    }
+    {
+      // The offer on the attach card: a tick, a second step, "Allow with these", a rule for 15 minutes, and no prompt for the order.
+      const { page, cdp } = await playground('');
+      await page.click('#pg-run');
+      await press(page, cdp, { role: 'checkbox', name: /^order\.submit/ }, 'the offer order.submit is ticked on the attach card, once the card is armed');
+      const ticked = await overlayNode(cdp, { role: 'checkbox', name: /^order\.submit/ }, 2000);
+      check(ticked?.checked === 'true', 'the box is ticked', `checked=${ticked?.checked}`);
+      await press(page, cdp, /^Allow$/, 'Allow is pressed: with a box ticked it opens a second step', { arm: 300 });
+      const step = await overlayText(cdp, { role: 'alertdialog', name: /wants to control this page/ }, /without asking you, with any arguments/, 4000);
+      const withThese = await overlayNode(cdp, { name: /^Allow with these$/ }, 3000);
+      check(!!step && /order\.submit/.test(step) && !!withThese && /Asking to attach/.test(await text(page, '#pg-status')), 'the second step names order.submit and offers "Allow with these"; nothing is granted yet', flat(step?.match(/order\.submit[^]{0,60}/)?.[0], 60));
+      await press(page, cdp, { role: 'radio', name: /^For 15 min/ }, 'the time limit, "For 15 minutes, then it asks again", is chosen');
+      await press(page, cdp, /^Allow with these$/, '"Allow with these" is pressed, armed anew');
+      check(!!(await waitText(page, '#pg-status', /Attached|Working/, 10000)), 'the grant starts');
+      const ruleFrame = await waitFrame(page, 'agent', /evt.*user.*the person's rule for order\.submit: allow for 15 min/);
+      const pill3 = await overlayNode(cdp, { name: /^AI connected/ }, 3000);
+      check(!!ruleFrame && /1 rule until \d\d:\d\d/.test(pill3?.name ?? ''), 'the agent is told the rule, with its time, and the indicator says until when it holds', flat(pill3?.name, 70));
+      check(/the person's rule for order\.submit: allow/.test(await text(page, '#script-log')), 'the Script tab logs the rule the grant started with, as the agent is told it');
+      const placed3 = await waitText(page, '#order-confirmation', /Order A-\d+ placed/, 60000);
+      check(!!placed3 && !(await overlayNode(cdp, { role: 'alertdialog', name: /wants to run/ }, 300)) && !/E_WAITING|Waiting for your answer/.test(await text(page, '#script-log')), 'the order is placed with no prompt: the offered action ran unasked');
+      await waitText(page, '#pg-status', /Listening in the chat/, 30000);
+      if (shots) await page.screenshot({ path: join(resolve(shots), 'playground-offer-rule.png') });
       await page.close();
     }
   }
@@ -935,6 +1055,7 @@ try {
 }
 
 const bad = results.filter((r) => !r.ok);
+if (enterAgain.length) console.log(`\nEnter had to be pressed again in the Chat tab for: ${enterAgain.map((m) => JSON.stringify(m)).join(', ')}`);
 console.log(`\n${results.length - bad.length} of ${results.length} checks passed${shots ? `, screenshots in ${resolve(shots)}` : ''}`);
 if (bad.length || failed) {
   for (const b of bad) console.log(`  failed: ${b.name}${b.detail ? `: ${b.detail}` : ''}`);

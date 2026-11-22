@@ -26,13 +26,13 @@
       --rb: 0px;
       clip-path: inset(var(--ct) var(--cr) var(--cb) var(--cl) round var(--rt) var(--rt) var(--rb) var(--rb));
     }
-    /* The camera: the recording at its own size (2560 x 1440), moved and scaled inside the pane. */
+    /* The camera: the recording at its own size (2560 x 1600), moved and scaled inside the pane. */
     #stage-cam {
       position: absolute;
       left: 0;
       top: 0;
       width: 2560px;
-      height: 1440px;
+      height: 1600px;
       transform-origin: 0 0;
     }
     #stage-cam video {
@@ -40,7 +40,7 @@
       left: 0;
       top: 0;
       width: 2560px;
-      height: 1440px;
+      height: 1600px;
     }
     /* The person's pointer, in the recording's own coordinates, so it stays on the control it clicks. */
     #stage-ptr {
@@ -48,7 +48,7 @@
       left: 0;
       top: 0;
       width: 2560px;
-      height: 1440px;
+      height: 1600px;
     }
     #stage-ptr-pos {
       position: absolute;
@@ -77,23 +77,21 @@
     }
   </style>
 
+  <!-- Every number below comes from assets/take.json of the take of 22 Nov 2026 (1280 x 800 at 2x, 46.4 s, surface s2):
+       the events give the clicks and the boxes of the cards, the indicator and the panel. A new take: set them again (README). -->
   <div id="root" data-composition-id="stage" data-width="1920" data-height="1080">
     <div id="stage-shadow">
       <div id="stage-pane" data-layout-allow-overflow>
         <div id="stage-cam">
-          <!-- One take of the real demo (record.mjs), cut into five runs. Times are seconds into the take. -->
-          <!-- a: the consent card and the first Allow (take 1.9 - 5.2) -->
+          <!-- One take of the real demo (record.mjs), cut into three runs. Times are seconds into the take. -->
+          <!-- a: the attach card with its offer, and Allow (take 1.9 - 5.2) -->
           <video id="stage-a" class="clip" data-start="0" data-duration="3.3" data-media-start="1.9" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
-          <!-- b: the agent builds the order, a quarter faster than it happened (take 5.2 - 12.2) -->
-          <video id="stage-b" class="clip" data-start="3.3" data-duration="5.6" data-media-start="5.2" data-playback-rate="1.25" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
-          <!-- c: Pause, two refused commands, Resume (take 12.2 - 17.6) -->
-          <video id="stage-c" class="clip" data-start="8.9" data-duration="5.4" data-media-start="12.2" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
-          <!-- d: the order asks the person; Allow; the order is placed (take 17.6 - 24.6) -->
-          <video id="stage-d" class="clip" data-start="14.3" data-duration="7" data-media-start="17.6" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
-          <!-- e: Stop (take 25.8 - 29.6) -->
-          <video id="stage-e" class="clip" data-start="21.3" data-duration="3.8" data-media-start="25.8" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
+          <!-- b: the agent builds the order and puts up the chart, half again as fast as it happened (take 5.2 - 17.0) -->
+          <video id="stage-b" class="clip" data-start="3.3" data-duration="7.867" data-media-start="5.2" data-playback-rate="1.5" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
+          <!-- c: the action card, Later, the panel, Review, Allow, the order, Stop: as it happened (take 17.0 - 45.9) -->
+          <video id="stage-c" class="clip" data-start="11.167" data-duration="28.883" data-media-start="17" data-track-index="1" src="assets/take.mp4" muted playsinline></video>
 
-          <div id="stage-ptr" class="clip" data-start="0" data-duration="25.1" data-track-index="2" data-layout-ignore>
+          <div id="stage-ptr" class="clip" data-start="0" data-duration="40.05" data-track-index="2" data-layout-ignore>
             <div id="stage-ptr-pos">
               <div id="stage-ptr-ring"></div>
               <svg id="stage-ptr-arrow" viewBox="-1.5 -1 12 17" xmlns="http://www.w3.org/2000/svg">
@@ -114,21 +112,27 @@
       // top, right, bottom, left insets; top and bottom corner radius
       const pane = (ct, cr, cb, cl, rt, rb) => ({ "--ct": ct + "px", "--cr": cr + "px", "--cb": cb + "px", "--cl": cl + "px", "--rt": rt + "px", "--rb": rb + "px" });
       const FULL = pane(120, 0, 0, 0, 0, 0);
+      const SIDE = pane(144, 72, 72, 1020, 22, 22);
       const STATES = {
-        // The whole kiosk as a window on the ground.
-        wide: { clip: pane(120, 106, 0, 106, 22, 0), x: 106.67, y: 120, scale: 0.66667 },
-        // The consent card.
-        consent: { clip: FULL, x: -472.5, y: -150.4, scale: 1.12 },
-        // The order panel, with the menu to its left.
-        order: { clip: FULL, x: -588.8, y: -7.6, scale: 0.98 },
-        // A card on the right: the indicator and the controls above it. The agent's terminal takes the left.
-        split: { clip: pane(144, 72, 72, 1040, 22, 22), x: -692, y: -434, scale: 1 },
-        // The approval card, and the button the agent is pointing at.
-        approval: { clip: FULL, x: -788, y: -251, scale: 1.15 },
-        // The confirmation line.
-        placed: { clip: FULL, x: -1920, y: -780, scale: 1.5 },
+        // The whole kiosk (2560 x 1600) as a window on the ground.
+        wide: { clip: pane(120, 192, 0, 192, 22, 0), x: 192, y: 120, scale: 0.6 },
+        // The attach card, tall with its offer (CSS 420,109 440x527): the whole card under the band, centred.
+        consent: { clip: FULL, x: -141, y: -40, scale: 0.86 },
+        // The page opens to the frame's edges: the menu, and the order column with the chart under it (CSS 72 to 712).
+        order: { clip: FULL, x: 0, y: 12, scale: 0.75 },
+        // The action card (CSS 420,265 440x214) and the Place order button the agent points at.
+        approval: { clip: FULL, x: -874, y: -234, scale: 1.12 },
+        // A card on the right: the indicator (CSS 819,742 445x42) with the order column above it. The agent's terminal takes the left.
+        side: { clip: SIDE, x: -437, y: -431, scale: 0.9 },
+        // The same pane, the camera on the open panel (CSS 864,76 400x620) down to the last level (CSS y 615):
+        // the waiting list and Strict, Ask, Auto, Bypass.
+        panel: { clip: SIDE, x: -226, y: 31, scale: 0.78 },
+        // The reviewed card (CSS 188,265 440x214), left of the open panel, whose edge stays in frame.
+        review: { clip: FULL, x: -332, y: -234, scale: 1.12 },
+        // The confirmation line (CSS 870,449 356x22), centred.
+        placed: { clip: FULL, x: -2184, y: -780, scale: 1.5 },
         // Gone: the card closes to its bottom edge.
-        closed: { clip: pane(1008, 72, 72, 1040, 22, 22), x: -692, y: -434, scale: 1 },
+        closed: { clip: pane(1008, 72, 72, 1020, 22, 22), x: -437, y: -431, scale: 0.9 },
       };
       const go = (name, at, duration = 0.65, ease = "power3.inOut") => {
         const s = STATES[name];
@@ -138,14 +142,18 @@
       tl.set("#stage-cam", { x: STATES.wide.x, y: STATES.wide.y, scale: STATES.wide.scale }, 0);
       tl.set("#stage-pane", STATES.wide.clip, 0);
 
-      go("consent", 0.7); //   push in on the card that asks
-      go("wide", 3.1); //      Allow clicked at 2.71: pull back to watch the agent work
-      go("order", 6.0); //     arrive as the second drink lands and the total changes
-      go("split", 8.75); //    the indicator, with the agent's terminal beside it
-      go("approval", 13.85); // Resume clicked at 13.13: on to the action that needs the person
-      go("placed", 18.95, 0.6); // Allow clicked at 18.66: the order is in
-      go("split", 21.2); //    back to the indicator for Stop
-      go("closed", 24.5, 0.45, "power3.in");
+      // Film time = take time - 1.9 in run a, 3.3 + (take - 5.2) / 1.5 in run b, take - 5.833 in run c.
+      go("consent", 0.7); //     push in on the card that asks, offer and all
+      go("wide", 3.2); //        Allow clicked at 2.89: pull back to watch the agent work
+      go("order", 5.9); //       the second drink lands at 6.44, the name at 9.43, the chart at 10.31
+      go("approval", 11.7); //   the agent goes for the order: the card comes up at 12.44
+      go("side", 16.4); //       Later clicked at 16.18: the indicator reads "1 waiting"; the terminal beside it
+      go("panel", 19.5); //      the indicator opened at 19.33: the panel
+      go("review", 24.15); //    Review clicked at 24.0: the card is back
+      go("panel", 29.0); //      Allow clicked at 28.78: "Approved." in the panel; the terminal returns; Close at 31.77
+      go("placed", 32.3, 0.6); // the order is in
+      go("side", 35.9); //       back to the indicator for Stop
+      go("closed", 39.6, 0.45, "power3.in");
 
       // ---- the pointer: the path and click times logged by the recorder, in the recording's pixels ----
       const P = (cssX, cssY) => ({ x: cssX * 2, y: cssY * 2 });
@@ -155,23 +163,27 @@
         tl.to("#stage-ptr-arrow", { scale: 1, duration: 0.16, ease: "power2.out" }, at + 0.02);
         tl.fromTo("#stage-ptr-ring", { scale: 0.25, opacity: 0.55 }, { scale: 1.25, opacity: 0, duration: 0.42, ease: "power2.out" }, at);
       };
-      tl.set("#stage-ptr-pos", P(1274, 714), 0);
-      move(P(805.5, 477), 1.45, 2.35); //   to Allow on the consent card
-      click(2.71);
-      move(P(700, 678), 3.3, 3.86); //      out of the agent's way
-      move(P(1171.5, 683), 9.05, 9.85); //  to Pause
-      click(10.13);
-      click(13.13); //                      Resume, same place
-      move(P(760, 676), 13.91, 14.51);
-      move(P(806.5, 395), 17.44, 18.29); // to Allow on the approval card
-      click(18.66);
-      move(P(720, 676), 18.82, 19.47);
-      move(P(1232, 683), 21.47, 22.27); //  to Stop
-      click(22.62);
+      tl.set("#stage-ptr-pos", P(1274, 794), 0);
+      move(P(808, 601), 1.61, 2.51); //     to Allow on the attach card
+      click(2.89);
+      move(P(700, 758), 3.47, 3.93); //     out of the agent's way
+      move(P(533, 445), 14.92, 15.77); //   to Later on the action card
+      click(16.18);
+      move(P(978.5, 763), 18.21, 19.01); // to the indicator
+      click(19.33);
+      move(P(1219, 258), 22.96, 23.66); //  to Review in the panel
+      click(24.0);
+      move(P(576, 445), 27.32, 28.17); //   to Allow on the reviewed card
+      click(28.78);
+      move(P(1241, 99), 30.83, 31.48); //   to Close on the panel
+      click(31.77);
+      move(P(720, 756), 31.94, 32.59);
+      move(P(1232, 763), 36.41, 37.21); //  to Stop
+      click(37.55);
       // The end card carries the pointer on from here: it starts on this same spot.
-      tl.set("#stage-ptr-pos", { opacity: 0 }, 24.4);
+      tl.set("#stage-ptr-pos", { opacity: 0 }, 39.6);
 
-      tl.set({}, {}, 25.1);
+      tl.set({}, {}, 40.05);
       window.__timelines["stage"] = tl;
     })();
   </script>

@@ -579,7 +579,7 @@ describe('R2-B2 a consent prompt holds the page and keeps Pause/Stop on top', ()
 
   it('a timed-out prompt counts for the cool-off but not towards revocation', async () => {
     const skew = skewClock();
-    h = await connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 200 } } }, (d) => submit(d));
+    h = await connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 200, waitMs: 0 } } }, (d) => submit(d));
     await h.attach(['observe', 'act']);
     const deny = async () => {
       const p = code(h!.req('act', { a: 'order.submit' }));

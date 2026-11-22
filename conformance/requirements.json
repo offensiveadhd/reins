@@ -1682,6 +1682,163 @@
     ]
   },
   {
+    "id": "VER-6",
+    "section": "16",
+    "text": "challenge.v lists the versions the hub speaks, newest first; a peer names in hello.v the first one in that list that it speaks, the hub refuses one it did not list, and welcome.v repeats it.",
+    "quotes": [
+      "The peer MUST name in `hello.v` the first version in that list that it speaks"
+    ],
+    "tests": [
+      "VER-6 the hub lists 0.2 and 0.1 in challenge.v, newest first, and welcomes each peer in the version its hello names",
+      "VER-6 a hub that speaks 0.1 alone lists it alone, and refuses a hello that names another version",
+      "VER-6 the surface names in hello the first version of the hub's list that it speaks, and says which it speaks while connected",
+      "VER-11 on a hub that lists both, the SDK speaks 0.2, and 0.1 when told to speak 0.1 alone",
+      "VEC-VERSIONS the versions are 0.2 and 0.1, newest first, and a peer picks the first one in the hub's list that it speaks"
+    ]
+  },
+  {
+    "id": "VER-7",
+    "section": "16",
+    "text": "The hub records the version of each connection in its connect record, and gives an agent on 0.2 each surface's version as SurfaceInfo.v; an agent on 0.1 gets the SurfaceInfo of 0.1.",
+    "tests": [
+      "VER-7 the hub records the version of each connection, and tells an agent on 0.2 which version each surface speaks"
+    ]
+  },
+  {
+    "id": "VER-8",
+    "section": "16",
+    "text": "Toward an agent on 0.1 the hub sends no event that 0.1 does not have: no grant event of kind scopes (the grant narrows all the same, the request is E_SCOPE, the surface changed event is sent), no user event of kind level, rule or relay, no chat event; it holds and records what they say.",
+    "quotes": [
+      "an implementation of 0.2 MUST keep to 0.1"
+    ],
+    "tests": [
+      "VER-8 an agent on 0.1 is sent no grant event for a scope switch: its grant narrows all the same, the request is E_SCOPE, and the surface event that follows is sent",
+      "VER-8 an agent on 0.1 is sent no level, rule or relay switch and no chat message; the hub holds and records what the person set"
+    ]
+  },
+  {
+    "id": "VER-9",
+    "section": "16",
+    "text": "Toward an agent on 0.1 the hub asks no chat scope for it and answers chat.* with E_UNKNOWN_METHOD, leaves kept out of the attach result, and sends E_WAITING as E_CONSENT without its data; a surface's error otherwise reaches the agent with its data unchanged.",
+    "tests": [
+      "VER-9 an agent on 0.1 has no chat: the scope is not asked of the surface for it, and the chat methods are E_UNKNOWN_METHOD whatever their params",
+      "VER-9 an agent on 0.1 is not sent kept in the attach result; what stays of the person's settings holds for its grant",
+      "VER-9 a surface's error reaches an agent on 0.2 with its data unchanged; an agent on 0.1 gets E_CONSENT, without the data, for a request that waits"
+    ]
+  },
+  {
+    "id": "VER-10",
+    "section": "16",
+    "text": "Toward a surface on 0.1 the hub sends attach with agent, scopes and reason, and v (the agent's protocol version, which 0.1 ignores), never with chat, grants no chat there, reads no kept from the answer, and drops an event of a topic or kind 0.1 does not have, unread and unrecorded.",
+    "quotes": [
+      "an implementation of 0.2 MUST keep to 0.1"
+    ],
+    "tests": [
+      "VER-10 a surface on 0.1 is asked as 0.1 asks: the agent, the scopes without chat, the reason; chat on it is E_SCOPE and it is never asked",
+      "VER-10 a surface on 0.1 that answers attach with chat and with kept gets neither: no chat scope is granted, and no setting is read",
+      "VER-10 from a surface on 0.1 the hub takes what 0.1 has and drops the rest: no level, rule, scope switch, relay switch or chat message"
+    ]
+  },
+  {
+    "id": "VER-11",
+    "section": "16",
+    "text": "An agent with a hub on 0.1 asks for no chat scope and sends no chat.* request; the reference SDK says which version it speaks and refuses a chat call itself with E_UNKNOWN_METHOD.",
+    "tests": [
+      "VER-11 on a hub that lists 0.1 alone the SDK speaks 0.1: it says so, asks for no chat scope, and refuses a chat call itself without a request"
+    ]
+  },
+  {
+    "id": "VER-12",
+    "section": "16",
+    "text": "A surface with a hub on 0.1 sends no grant event of kind scopes, no user event of kind level, rule or relay and no chat event, reads only agent, scopes and reason from attach, grants no chat and answers without kept; what the person sets holds on the page.",
+    "tests": [
+      "VER-12 on a hub that lists 0.1 alone the surface grants no chat and reads only the agent, the scopes and the reason of attach: no level beyond ask is offered",
+      "VER-12 on a hub that lists 0.1 alone the surface reports no level and no scope switch, which hold on the page all the same; pause, resume and Stop are sent as in 0.1",
+      "VER-12 on a hub that lists 0.1 alone the attach answer has no kept; what stays of the person's settings stays on the page",
+      "VER-12 the same on a hub that speaks 0.2 is told: the level, the scopes in force, and kept in the attach answer"
+    ]
+  },
+  {
+    "id": "VER-13",
+    "section": "16",
+    "text": "From 0.2 on, an event of a kind the receiver does not know, on a topic it knows, ends nothing and changes nothing.",
+    "tests": [
+      "VER-13 an event of a kind the receiver does not know, on a topic it knows, ends nothing: the hub drops such a grant event, and the SDK keeps its handle"
+    ]
+  },
+  {
+    "id": "VER-14",
+    "section": "16",
+    "text": "What 0.1 has and what 0.2 adds to it are the tables of section 16; on a link that negotiated 0.1 only the events, methods, scopes and error codes of 0.1 exist.",
+    "tests": [
+      "VEC-VERSIONS what 0.1 has and what 0.2 added to it are the tables of section 16",
+      "VEC-VERSIONS on a link that negotiated 0.1 only the events, methods, scopes and error codes of 0.1 exist"
+    ]
+  },
+  {
+    "id": "WH-1",
+    "section": "13",
+    "text": "The hub relays E_WAITING with {tk, ms} and nothing else of its data, keeps the ticket for that agent session and surface, forwards tk on act and surface.attach unchanged, and records the wait, the answer and the repeated request with the ticket.",
+    "tests": [
+      "WH-1 an agent on 0.2 gets E_WAITING with {tk, ms}; the person allows it; the agent is told, repeats with the ticket, and the request runs: all of it on record",
+      "WH-3 an attach request waits before any grant exists: the answer reaches the agent that holds none, and the repeated attach with the ticket is granted; the surface is told v with every attach"
+    ]
+  },
+  {
+    "id": "WH-2",
+    "section": "13",
+    "text": "The SDK carries a request that waits to its result or a clear error: it waits for the answer no longer than the request stays in the list (or as long as told), repeats an allowed request once with its ticket, ends a refused or lapsed one with E_CONSENT, and reports what waits.",
+    "tests": [
+      "WH-1 an agent on 0.2 gets E_WAITING with {tk, ms}; the person allows it; the agent is told, repeats with the ticket, and the request runs: all of it on record",
+      "WH-2 refused, or lapsed, the waiting call ends with E_CONSENT and says which; a wait given in ms ends with the time the request has left",
+      "WH-3 an attach request waits before any grant exists: the answer reaches the agent that holds none, and the repeated attach with the ticket is granted; the surface is told v with every attach"
+    ]
+  },
+  {
+    "id": "WH-3",
+    "section": "13",
+    "text": "A tk that is not a ticket, or not one the surface gave this agent session for this surface and this request, is E_BAD_ARGS before anything reaches the surface, in the same words for each; a ticket is forwarded once and then forgotten.",
+    "tests": [
+      "WH-4 a ticket that is not the agent's own is refused at the hub, before anything reaches the surface: another agent's, another request's, a used, lapsed or malformed one",
+      "WH-6 an agent on 0.1 gets E_CONSENT for a request that waits, is given no ticket, and the surface is told v: \"0.1\"; a waiting attach of its is withdrawn at once; its tk is never a ticket"
+    ]
+  },
+  {
+    "id": "WH-4",
+    "section": "13",
+    "text": "The hub takes an answer only for a ticket it keeps for that agent and that request, also before any grant exists, records it with the ticket, forgets the ticket unless allowed, and tells that agent alone from the checked fields; any other answer is recorded as refused or dropped.",
+    "tests": [
+      "WH-3 an attach request waits before any grant exists: the answer reaches the agent that holds none, and the repeated attach with the ticket is granted; the surface is told v with every attach",
+      "WH-5 an answer is relayed to the agent the ticket was given to, from its checked fields, and recorded with the ticket; one for a ticket the hub did not give that agent, or malformed, is refused or dropped"
+    ]
+  },
+  {
+    "id": "WH-5",
+    "section": "13",
+    "text": "The hub sends v, the protocol version of the agent's link, with every attach; an agent on 0.1 gets E_CONSENT for a request that waits, is given no ticket, and has a waiting attach withdrawn at once.",
+    "tests": [
+      "WH-3 an attach request waits before any grant exists: the answer reaches the agent that holds none, and the repeated attach with the ticket is granted; the surface is told v with every attach",
+      "WH-6 an agent on 0.1 gets E_CONSENT for a request that waits, is given no ticket, and the surface is told v: \"0.1\"; a waiting attach of its is withdrawn at once; its tk is never a ticket"
+    ]
+  },
+  {
+    "id": "WH-6",
+    "section": "13",
+    "text": "When an agent whose attach waits leaves the hub, and when the hub stops waiting for an attach the surface did not answer, the hub sends the surface detach {why:\"hub\"} for that agent; a grant the agent held there ends with evt grant revoked.",
+    "tests": [
+      "WH-7 when an agent whose attach waits leaves, the surface is told detach {why:\"hub\"} for it; a grant's own end says detach {why:\"agent\"} instead",
+      "WH-8 an attach the surface does not answer within the hub wait is E_TIMEOUT, and the hub sends the surface detach {why:\"hub\"}; a grant the agent held there ends and the agent is told"
+    ]
+  },
+  {
+    "id": "WH-7",
+    "section": "13",
+    "text": "A report of what the person set that arrives for an attach the hub is waiting on is kept and handled once the grant is recorded; a rule allow may carry ms, told and recorded with it.",
+    "tests": [
+      "WH-9 a rule reported right behind the attach answer, with or without a time, is kept for the grant and told; a rule allow with ms is told with it"
+    ]
+  },
+  {
     "id": "ERR-1",
     "section": "4-16",
     "text": "The error codes are exactly those of the section 6 table.",
@@ -2100,6 +2257,198 @@
     ],
     "tests": [
       "EL-18 --match names an origin, or a URL and what lies under it: a document does not match because its URL contains the text"
+    ]
+  },
+  {
+    "id": "CT-1",
+    "section": "6, 12",
+    "text": "A request's time for an answer runs from when it reached the surface, not from when its prompt is shown: a prompt that waited its turn shows for what is left, and one whose time is up before its turn is not shown.",
+    "tests": [
+      "CT-1 a request's time runs from when it reached the surface: a prompt that waits its turn ends with the one before it and is never shown"
+    ]
+  },
+  {
+    "id": "CT-2",
+    "section": "6, 12",
+    "text": "A prompt waits no longer than the hub does: the shorter of consent.timeoutMs and the consentTimeoutMs of welcome.",
+    "quotes": [
+      "A surface MUST NOT let a prompt wait longer than"
+    ],
+    "tests": [
+      "CT-2 a prompt waits no longer than the hub: the shorter of consent.timeoutMs and the consentTimeoutMs of welcome"
+    ]
+  },
+  {
+    "id": "CT-3",
+    "section": "8, 12",
+    "text": "detach for an agent withdraws its pending request, also one the app's own consent handler is still asking about: an answer given afterwards attaches nobody and runs nothing.",
+    "tests": [
+      "CT-3 detach withdraws a request the app's own consent handler is still asking about: a yes afterwards attaches nobody"
+    ]
+  },
+  {
+    "id": "WT-1",
+    "section": "9, 12",
+    "text": "Where a request can wait (0.2), a prompt nobody answered in time and one the person put off with Later join the waiting list: the answer is E_WAITING with data {tk, ms}, a ticket of at least 96 random bits and the time the request waits. Nothing ran. The indicator and the panel say that it waits, without arguments.",
+    "tests": [
+      "WT-1 a prompt the person put off with Later, and one nobody answered, join the waiting list: E_WAITING with a ticket and the time it waits in data, nothing ran, and the indicator and the panel say that it waits without its arguments",
+      "VEC-CONSENT each profile has the waiting time, the time limit of a rule, the rate cap and the (empty) offers of the section 12 table",
+      "VEC-CONSENT a ticket is 1 to 32 characters of the base64url alphabet, and the answers are allow, deny and expired"
+    ]
+  },
+  {
+    "id": "WT-2",
+    "section": "12",
+    "text": "One entry for one request: the same agent session asking for the same action with arguments equal as canonical JSON (or the same attach) is shown no prompt and gets E_WAITING again with the same ticket and the time left.",
+    "quotes": [
+      "A surface MUST NOT show a prompt for such a request"
+    ],
+    "tests": [
+      "WT-2 the same request from the same agent shows no second prompt and gets the same ticket and the time left; other arguments are another request",
+      "VEC-CONSENT two act requests are the same request when the action is the same and the arguments are equal as canonical JSON"
+    ]
+  },
+  {
+    "id": "WT-3",
+    "section": "12",
+    "text": "The list is bounded: an entry lasts consent.waitMs by the clock and its end is told as expired; at most 3 requests of one agent and 12 in all; a request that cannot wait (the list is full, or the agent's own link speaks 0.1) has no Later on its prompt and ends as E_CONSENT.",
+    "tests": [
+      "WT-3 the list is bounded: an entry ends by the clock with the answer expired, and where a request cannot wait its prompt has no Later and ends as E_CONSENT"
+    ]
+  },
+  {
+    "id": "WT-4",
+    "section": "12",
+    "text": "The person answers in the panel: Review opens the prompt again as it was asked, under every rule of a prompt; Allow approves, Deny and Discard refuse; the agent is told with evt user {kind:'answer', tk, answer, a?}, and after an approval the person is told that the agent is told and when the request goes ahead.",
+    "tests": [
+      "WT-4 Review opens the prompt again as it was asked; Allow tells the agent with evt user answer allow and the person that the agent is told; Deny and Discard tell it deny"
+    ]
+  },
+  {
+    "id": "WT-5",
+    "section": "9, 12",
+    "text": "Approved means one use: a request goes ahead on a ticket only when the ticket names an approved entry of the same agent session and the request asks for the same thing; the approval is then used up, and a Block set meanwhile or a policy deny refuses all the same.",
+    "quotes": [
+      "A surface MUST let a request go ahead on a ticket"
+    ],
+    "tests": [
+      "WT-5 an approved request goes ahead on its ticket once: the same agent session, the same action and arguments; the approval is then used up, and a Block set meanwhile wins"
+    ]
+  },
+  {
+    "id": "WT-6",
+    "section": "12",
+    "text": "A ticket that is unknown, used, expired or another agent's names nothing: the request is handled as if it carried none.",
+    "quotes": [
+      "a surface MUST handle such a request as if it carried no ticket"
+    ],
+    "tests": [
+      "WT-6 a ticket that is unknown, another agent's, or for other arguments names nothing: the request is handled as if it carried none"
+    ]
+  },
+  {
+    "id": "WT-7",
+    "section": "8, 12",
+    "text": "A request to connect can wait: nothing is granted, the indicator is shown for it alone and says that an agent is waiting to connect, and after the person approved it the agent's next attach with the same scopes, the same credential and the ticket is granted without a prompt, once. detach from the hub drops what waits for an agent.",
+    "tests": [
+      "WT-7 a request to connect waits too: with nobody attached the indicator says that an agent is waiting to connect, and the approved ticket attaches the same credential without a prompt"
+    ]
+  },
+  {
+    "id": "WT-8",
+    "section": "12",
+    "text": "Not answered is not refused: a prompt nobody answered and one put off move the cool-off as a timeout does and never count toward the three refusals. There is no list on a hub that speaks 0.1, with an app's own consent handler, without the panel, or with consent.waitMs 0.",
+    "tests": [
+      "WT-8 not answered is not refused: Later moves the cool-off as a timeout does and revokes nothing; and there is no list on a hub that speaks 0.1, with an app's own consent handler, without the panel or with consent.waitMs 0"
+    ]
+  },
+  {
+    "id": "OF-1",
+    "section": "12",
+    "text": "Offers at attach: the attach prompt lists the actions human.offer names, each with a box that is not ticked, and only where the person could set the rule allow in the panel (offeredActions); what the person tightened before is left out, and the prompt says so.",
+    "quotes": [
+      "A surface MUST NOT show a box ticked"
+    ],
+    "tests": [
+      "OF-1 the attach prompt offers the actions the policy names, each unticked, only where the rule allow could be set in the panel; what the person tightened before is left out and the prompt says so",
+      "VEC-CONSENT offeredActions offers what the rule allow could be set for, and nothing the person tightened before"
+    ]
+  },
+  {
+    "id": "OF-2",
+    "section": "12",
+    "text": "A tick alone changes nothing: with a box ticked Allow opens a second step that names the agent and exactly the ticked actions, and only its button, armed anew, grants.",
+    "tests": [
+      "OF-2 a tick alone changes nothing: with a box ticked Allow opens a second step that names exactly the ticked actions, and only its button, armed anew, grants"
+    ]
+  },
+  {
+    "id": "OF-3",
+    "section": "8, 12",
+    "text": "The grant starts with the rule allow for each ticked action, set as if in the panel and reported with evt user {kind:'rule'} once the hub has the attach answer; no action runs under such a rule before the report was sent.",
+    "quotes": [
+      "a surface MUST NOT let an action run under such a rule before"
+    ],
+    "tests": [
+      "OF-3 the grant starts with the rule allow for each ticked action, reported with a rule event after the attach answer and before any action runs under it"
+    ]
+  },
+  {
+    "id": "RT-1",
+    "section": "12",
+    "text": "A rule allow for a time (human.allowMs): the confirm step offers until the agent disconnects (preselected) or the time; the rule is reported with ms, shown with when it ends, and ends by the clock, reported as d null.",
+    "quotes": [
+      "a surface MUST NOT let an action run on a rule `allow` whose time is up"
+    ],
+    "tests": [
+      "RT-1 a rule allow for a time is reported with ms, shown with when it ends, and ends by the clock: past its time the action asks again and the hub is told d null"
+    ]
+  },
+  {
+    "id": "RC-1",
+    "section": "12",
+    "text": "The rate cap (human.burst): at most max runs of one action by one agent whose prompt was waived, within perMs (burstStep); a further call asks, saying how often and why in the surface's own words, with no Always allow, and Allow starts the count again.",
+    "tests": [
+      "RC-1 at most max runs whose prompt was waived go unasked within perMs; the next call asks with the count in the surface's own words and no Always allow, and Allow starts the count again",
+      "VEC-CONSENT burstStep reproduces every row of the rate cap"
+    ]
+  },
+  {
+    "id": "AD-1",
+    "section": "12",
+    "text": "After a refused action the surface shows a notice of its own with one click to block the action for that agent and, where the agent may chat, a way into the Chat tab; it is no dialog, has no text field, goes by itself and is taken down when a prompt comes up.",
+    "tests": [
+      "AD-1 after a refused action a notice offers one click to block it for that agent and, where the agent may chat, a way into the Chat tab; it asks nothing, has no text field, and a prompt that comes up takes it down"
+    ]
+  },
+  {
+    "id": "AT-1",
+    "section": "12, 15",
+    "text": "on('attention') reports how many prompts are showing or queued and how many requests wait, whenever either changes: two counts, nothing an agent wrote, and the driver changes nothing of the page for it.",
+    "quotes": [
+      "A surface MUST NOT put anything an agent wrote into it"
+    ],
+    "tests": [
+      "AT-1 attention reports how many prompts are up and how many requests wait, and nothing an agent wrote; the driver leaves the page title alone"
+    ]
+  },
+  {
+    "id": "OF-4",
+    "section": "12",
+    "text": "What the person tightened wins over an offer at every moment: a rule allow from an offer is never set for an action the person set to confirm or deny, on the grant or kept for the agent, and never takes such a rule away; an offer approved in the waiting list before the person set the rule leaves the rule as it is, and the activity list says so.",
+    "quotes": [
+      "a surface MUST NOT set a rule `allow` from an offer for an action the person has set to `confirm` or `deny`"
+    ],
+    "tests": [
+      "OF-4 an offer the person ticked and approved in the waiting list sets no rule allow for an action they set to Block or Ask before the ticket was used: the Block stays, is kept, and the activity list says why"
+    ]
+  },
+  {
+    "id": "WT-9",
+    "section": "12",
+    "text": "A prompt the agent withdraws itself (its session left, or it attached again) moves the cool-off like a timeout and counts as no refusal; an agent's entries in the waiting list end with its grant, a replacing attach included, and the agent is told expired for each.",
+    "tests": [
+      "WT-9 a prompt the agent withdraws moves the cool-off like a timeout; an agent's entries end with its grant, a replacing attach included, and the agent is told expired"
     ]
   }
 ]

@@ -66,7 +66,9 @@ export type PageMessage =
   | { op: 'data'; ch: number; t?: string; b?: string }
   | { op: 'close'; ch: number }
   | { op: 'status'; text: string }
-  | { op: 'ping' };
+  | { op: 'ping' }
+  /** How many consent prompts are up and how many requests wait in this page, and whether its window has the focus. Numbers only. */
+  | { op: 'attention'; asking: number; waiting: number; front: boolean };
 
 /**
  * Injector to page. `final` on a close: do not try again, with `why` for the person reading
@@ -261,6 +263,23 @@ export function start(cfg: PageConfig): void {
 
   const app: AppInfo = { ...cfg.app };
 
+  /**
+   * Tell the command when something asks or waits here: it runs in the person's terminal,
+   * and can say so there. Nothing in the app is flashed or raised from in here: the app's
+   * window is the app's.
+   */
+  const watch = (driver: { on(event: 'attention', fn: (n: { asking: number; waiting: number }) => void): unknown }): void => {
+    driver.on('attention', (n) => {
+      let front = false;
+      try {
+        front = win.document.hasFocus();
+      } catch {
+        // a document that cannot be asked counts as not in front
+      }
+      send({ op: 'attention', asking: n.asking, waiting: n.waiting, front });
+    });
+  };
+
   // ───────── the injector hosts the broker: one link per attempt ─────────
   const bridgeLink = (): { link: Link; ended: Promise<{ final: boolean; why?: string }> } => {
     const [mine, far] = linkPair();
@@ -289,6 +308,7 @@ export function start(cfg: PageConfig): void {
       // The link is the injector's own: built by the program the person started, to the
       // broker inside it, over a debugging pipe nobody else holds. No socket, no port to squat on.
       const driver = createDriver({ app, link, policy: pagePolicy(cfg) });
+      watch(driver);
       const end = (): void => driver.disconnect();
       enders.add(end);
       let over: { final: boolean; why?: string };
@@ -463,6 +483,7 @@ export function start(cfg: PageConfig): void {
     // This world's own global: the page's scripts have another, and keep the real one.
     g['WebSocket'] = HubSocket;
     const driver = createDriver({ app, policy: pagePolicy(cfg), ...(cfg.mode === 'hub' && cfg.hub !== undefined && { hub: cfg.hub }), ...(cfg.mode === 'hub' && cfg.key !== undefined && { key: cfg.key }) });
+    watch(driver);
     // Ending the driver closes its socket, the page's own included, and it dials no more.
     enders.add(() => driver.disconnect());
     refused = (why) => {

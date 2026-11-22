@@ -263,6 +263,8 @@ async function main(): Promise<void> {
   const out = process.stdout;
   out.write(`reins-hub listening on ${hub.url}\n`);
   out.write(`profile: ${profile}\n`);
+  // The versions offered to every peer, newest first. Which one a connection speaks is in its `connect` record of the audit log (`v`).
+  out.write(`protocol: ${hub.broker.info().v.join(', ')}\n`);
   out.write(`allowed surface origins: ${opts.surfaces.origins.join(', ')}\n`);
   for (const w of originWarnings(opts.surfaces.origins, { requireKey: opts.surfaces.requireKey === true, surfaceSockets: opts.surfaceSockets !== false })) {
     process.stderr.write(`reins-hub: warning: ${w}\n`);

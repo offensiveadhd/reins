@@ -65,13 +65,14 @@ export interface FakeAgent {
 
 export async function connectAgent(
   broker: Broker,
-  opts: { kid?: string; key?: string | null; name?: string; meta?: LinkMeta } = {},
+  opts: { kid?: string; key?: string | null; name?: string; meta?: LinkMeta; versions?: string[] } = {},
 ): Promise<FakeAgent> {
   const [hubSide, mine] = linkPair();
   broker.accept(hubSide, opts.meta ?? {});
   const hello: Parameters<typeof clientConnect>[1] = { role: 'agent', name: opts.name ?? 'bot', kid: opts.kid ?? 'default' };
   if (opts.key !== null) hello.key = opts.key ?? KEY;
-  const { welcome, link } = await clientConnect(mine, hello);
+  // `versions: ['0.1']`: an agent that speaks 0.1, which picks 0.1 from the hub's list.
+  const { welcome, link } = await clientConnect(mine, hello, opts.versions ? { versions: opts.versions } : {});
   const events: EvtFrame[] = [];
   const flows: FlowFrame[] = [];
   let closed: string | undefined;
@@ -113,7 +114,7 @@ export interface FakeSurface {
 
 export async function connectSurface(
   broker: Broker,
-  opts: { origin?: string | null; url?: string; manifest?: unknown; key?: string; kid?: string; handler?: Handler; wrap?: (l: Link) => Link } = {},
+  opts: { origin?: string | null; url?: string; manifest?: unknown; key?: string; kid?: string; handler?: Handler; wrap?: (l: Link) => Link; versions?: string[] } = {},
 ): Promise<FakeSurface> {
   const [hubSide, mine] = linkPair();
   const origin = opts.origin === null ? undefined : (opts.origin ?? ORIGIN);
@@ -128,7 +129,7 @@ export async function connectSurface(
     hello.key = opts.key;
     hello.kid = opts.kid ?? (m.app?.id as string);
   }
-  const { welcome, link, sealed } = await clientConnect(mine, hello);
+  const { welcome, link, sealed } = await clientConnect(mine, hello, opts.versions ? { versions: opts.versions } : {});
   const reqs: FakeSurface['reqs'] = [];
   const bins: Uint8Array[] = [];
   let closed: string | undefined;
