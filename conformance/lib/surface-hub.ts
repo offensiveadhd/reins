@@ -28,7 +28,8 @@ export interface HubSide {
 const LIMITS = { maxText: 262144, maxBinary: 16384, heartbeatMs: 15000, reqTimeoutMs: 15000, consentTimeoutMs: 60000 };
 export const ALL_SCOPES = ['observe', 'act', 'ui', 'cursor', 'show', 'nav'];
 
-function serve(link: Link): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any> } {
+/** `versions`: what the played hub lists in `challenge.v`. `['0.1']` plays a hub that speaks 0.1. */
+function serve(link: Link, versions: string[] = ['0.2', '0.1']): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any> } {
   const frames: any[] = [];
   const pending = new Map<number, (f: any) => void>();
   let id = 0;
@@ -55,7 +56,7 @@ function serve(link: Link): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any
     if (f.t === 'ping') link.send(JSON.stringify({ t: 'pong', ts: f.ts }));
     frames.push(f);
   };
-  link.send(JSON.stringify({ t: 'challenge', v: ['0.1'], nonce: 'bm9uY2Vub25jZW5vbmNlbm9uY2Vub25jZW5vbmNlMDA', hub: { name: 'conformance', ver: '0' } }));
+  link.send(JSON.stringify({ t: 'challenge', v: versions, nonce: 'bm9uY2Vub25jZW5vbmNlbm9uY2Vub25jZW5vbmNlMDA', hub: { name: 'conformance', ver: '0' } }));
   const send = (m: string, p: Record<string, unknown> = {}, extra: { ag?: string; c?: 1 } = {}) =>
     new Promise<any>((resolve) => {
       const f: any = { t: 'req', id: ++id, m, p, ag: extra.ag ?? 'a1' };
@@ -78,14 +79,14 @@ function serve(link: Link): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any
 }
 
 /** Play the hub on one end of a link: `helloP` resolves when a driver on the other end says hello. */
-export function serveSurface(link: Link): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any> } {
-  return serve(link);
+export function serveSurface(link: Link, versions?: string[]): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any> } {
+  return serve(link, versions);
 }
 
 /** A driver connected over an app-built link (a verified hub). */
-export async function connectSurface(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void): Promise<HubSide> {
+export async function connectSurface(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void, versions?: string[]): Promise<HubSide> {
   const [mine, hubSide] = linkPair();
-  const h = serve(hubSide);
+  const h = serve(hubSide, versions);
   const d = createDriver({ app: { id: 'test-app', name: 'Test App', version: '1.0.0' }, policy: 'open', reconnect: false, link: mine, ...opts });
   setup?.(d);
   await d.connect();

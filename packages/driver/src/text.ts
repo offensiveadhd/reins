@@ -83,3 +83,23 @@ export function agentLabel(name: string, id: string, o: AgentLabelOptions = {}):
   const label = sid === '' ? quoted : `${quoted} (${sid})`;
   return o.lead ? `AI agent ${label}` : label;
 }
+
+/**
+ * A length of time in the overlay's own words, rounded up to whole units: "45 seconds",
+ * "15 minutes", "2 hours". Whatever the page's policy holds, this is how a time limit reads.
+ */
+export function span(ms: number): string {
+  const s = Math.max(1, Math.ceil((Number.isFinite(ms) ? ms : 0) / 1000));
+  const unit = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
+  if (s < 90) return unit(s, 'second');
+  const m = Math.ceil(s / 60);
+  if (m < 90) return unit(m, 'minute');
+  return unit(Math.ceil(m / 60), 'hour');
+}
+
+/** A time of day as the overlay shows one: "14:05" (local time, 24 hours). */
+export function hhmm(t: number): string {
+  const d = new Date(t);
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}

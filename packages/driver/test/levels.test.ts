@@ -58,6 +58,8 @@ function attach(hub: FakeHub, o: AttachOptions = {}) {
   else if (o.levels !== undefined) p.levels = o.levels;
   if (!('decisions' in o)) p.decisions = Object.fromEntries(hub.d.manifest.actions.map((a) => [a.name, 'allow']));
   else if (o.decisions !== undefined) p.decisions = o.decisions;
+  // The version the agent's own link speaks, as a 0.2 hub says with every attach.
+  p.v = '0.2';
   if (!('cred' in o)) p.cred = `cred-${ag}`;
   else if (o.cred !== undefined) p.cred = o.cred;
   return hub.req('attach', p, o.c ? { ag, c: 1 } : { ag });
@@ -199,7 +201,7 @@ describe('the panel belongs to the person', () => {
     await h.req('observe', { level: 'bypass' });
     await sleep(20);
     expect(panel().hidden).toBe(true);
-    expect(h.d.agents()).toEqual([{ agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act'], granted: ['observe', 'act'], rules: {} }]);
+    expect(h.d.agents()).toEqual([{ agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act'], granted: ['observe', 'act'], rules: {}, timed: {} }]);
     await h.req('act', { a: 'order.submit' });
     expect(s.seen.map((r) => r.action!.name)).toEqual(['order.submit']);
     // The driver's own API reads; it has nothing that sets.
@@ -589,7 +591,7 @@ describe('levels', () => {
     const answer = await attach(h);
     expect(answer).toMatchObject({ scopes: all, kept: { rules: { 'cart.add': 'deny' }, off: ['ui'] } });
     expect(answer.kept.level).toBeUndefined();
-    expect(h.d.agents()).toEqual([{ agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act', 'cursor', 'show'], granted: all, rules: { 'cart.add': 'deny' } }]);
+    expect(h.d.agents()).toEqual([{ agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act', 'cursor', 'show'], granted: all, rules: { 'cart.add': 'deny' }, timed: {} }]);
     expect(q('.pill .lvl')!.hidden).toBe(true);
     expect(await code(h.req('act', { a: 'cart.add' }))).toBe('E_CONSENT');
     expect(await code(h.req('ui.key', { key: 'Tab' }))).toBe('E_SCOPE');
@@ -603,7 +605,7 @@ describe('levels', () => {
     expect(h.d.agents()).toEqual([]);
     const again = await attach(h, { ag: 'a9', name: 'Somebody else', cred: 'cred-a1' });
     expect(again.kept).toEqual({ level: 'strict', rules: { 'cart.add': 'deny' }, off: ['ui'] });
-    expect(h.d.agents()).toEqual([{ agent: { id: 'a9', name: 'Somebody else' }, level: 'strict', scopes: ['observe', 'act', 'cursor', 'show'], granted: all, rules: { 'cart.add': 'deny' } }]);
+    expect(h.d.agents()).toEqual([{ agent: { id: 'a9', name: 'Somebody else' }, level: 'strict', scopes: ['observe', 'act', 'cursor', 'show'], granted: all, rules: { 'cart.add': 'deny' }, timed: {} }]);
     expect(q('.pill .lvl')!.textContent).toBe('Strict');
 
     // Another credential is another agent: nothing of this is put on it.
@@ -621,10 +623,10 @@ describe('levels', () => {
     press(key('confirm:go')!);
     await armed();
     press(key('scope:a9:ui')!);
-    expect(h.d.agents()[0]).toEqual({ agent: { id: 'a9', name: 'Somebody else' }, level: 'ask', rules: {}, scopes: all, granted: all });
+    expect(h.d.agents()[0]).toEqual({ agent: { id: 'a9', name: 'Somebody else' }, level: 'ask', rules: {}, timed: {}, scopes: all, granted: all });
     const lifted = await attach(h, { ag: 'a9', name: 'Somebody else', cred: 'cred-a1' });
     expect(lifted.kept).toBeUndefined();
-    expect(h.d.agents()[0]).toEqual({ agent: { id: 'a9', name: 'Somebody else' }, level: 'ask', rules: {}, scopes: all, granted: all });
+    expect(h.d.agents()[0]).toEqual({ agent: { id: 'a9', name: 'Somebody else' }, level: 'ask', rules: {}, timed: {}, scopes: all, granted: all });
 
     // Stop: after it every attach asks, the request says what stays, and it stays.
     await armed();
@@ -796,7 +798,7 @@ describe('rules', () => {
     await attach(h);
     const p = h.req('act', { a: 'order.submit', args: { n: 1 } });
     await sleep(30);
-    expect(Array.from(card()!.querySelectorAll('button')).filter((b) => !b.hidden).map((b) => b.textContent)).toEqual(['Deny', 'Always allow', 'Allow']);
+    expect(Array.from(card()!.querySelectorAll('button')).filter((b) => !b.hidden).map((b) => b.textContent)).toEqual(['Deny', 'Later', 'Always allow', 'Allow']);
     const note = card()!.querySelector('.always') as HTMLElement;
     expect(note.hidden).toBe(true);
     // Not armed, and never by an untrusted event.
@@ -808,7 +810,10 @@ describe('rules', () => {
     press(cardBtn('Always allow')!);
     expect(note.hidden).toBe(false);
     expect(note.textContent).toBe('Always allow order.submit for “Claude” (a1)? It will then run without asking you, with any arguments, until this agent disconnects. You can change this from the "AI connected" indicator.');
-    expect(Array.from(card()!.querySelectorAll('button')).filter((b) => !b.hidden).map((b) => b.textContent)).toEqual(['Deny', 'Back', 'Always allow']);
+    // The second step: how long the rule holds (the profile has a time limit, and "until this
+    // agent disconnects" is the one preselected), then the buttons.
+    expect(Array.from(card()!.querySelectorAll('button')).filter((b) => !b.hidden).map((b) => b.textContent)).toEqual(['Until this agent disconnects', 'For 15 minutes, then it asks again', 'Deny', 'Back', 'Always allow']);
+    expect(key('dur:grant')!.getAttribute('aria-checked')).toBe('true');
     // The second press is armed again.
     const confirm = cardBtn('Always allow')!;
     expect(confirm.classList.contains('wait')).toBe(true);
@@ -1400,7 +1405,7 @@ describe('review: the later word counts', () => {
 describe('review: what comes under the pointer takes no click', () => {
   it('when a consent card goes away over the panel, controls that let an agent do more wait ALLOW_ARM_MS; the rest apply', async () => {
     const s = fresh();
-    h = await connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 700 } } }, shop(s));
+    h = await connectVerified({ policy: { profile: 'open', consent: { remember: 'never', timeoutMs: 700, waitMs: 0 } } }, shop(s));
     await attach(h);
     press(openBtn()!);
     press(key('scope:a1:ui')!); // the person switched ui off

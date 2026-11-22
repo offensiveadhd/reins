@@ -26,7 +26,7 @@ import { LEVELS, allowRulePermitted, decideAct, stricter } from '@reins/core';
 import type { Decision, Level, Risk, Scope } from '@reins/core';
 import { listen, prevent, stop, trustedAt } from './primordials.js';
 import type { Timer } from './primordials.js';
-import { agentLabel } from './text.js';
+import { agentLabel, hhmm, span } from './text.js';
 
 // ───────────────────────────── the tab API ─────────────────────────────
 
@@ -42,9 +42,11 @@ export interface PanelTab {
   /**
    * What is under the pointer just changed without the person choosing it (a consent card
    * went away from over the panel): controls that let an agent do more take no click for
-   * `kit.armMs`.
+   * `kit.armMs`. `layout`: only where things stand on screen moved (a notice of the overlay's
+   * own came or went above the tab), nothing the tab shows changed: what a pointer press
+   * meets is held, what a key in a field of the tab does is not.
    */
-  settle?(): void;
+  settle?(kind?: 'layout'): void;
   /** The tab is no longer showing (another tab was chosen, or the panel closed). */
   hidden?(): void;
 }
@@ -100,6 +102,8 @@ export class Panel {
   #onToggle: (open: boolean, byPerson: boolean) => void;
   /** A line under the tabs, from the overlay: why a click was not taken. */
   #notice: HTMLElement;
+  /** Under that: room for a short notice of the overlay's own that has buttons (`aside`). */
+  #aside: HTMLElement;
 
   /** `onToggle(open, byPerson)`: `byPerson` is true when the panel was closed from inside (Escape, the close button). */
   constructor(kit: PanelKit, onToggle: (open: boolean, byPerson: boolean) => void) {
@@ -119,7 +123,9 @@ export class Panel {
     this.#notice = kit.el('p', 'held');
     this.#notice.setAttribute('role', 'status');
     this.#notice.hidden = true;
-    this.el.append(head, this.#notice);
+    this.#aside = kit.el('div', 'aside');
+    this.#aside.hidden = true;
+    this.el.append(head, this.#notice, this.#aside);
     // Keys typed in the panel stay in the panel; Escape closes it.
     const el = this.el;
     listen(el, 'keydown', (e: KeyboardEvent) => {
@@ -140,8 +146,29 @@ export class Panel {
     this.#notice.hidden = text === null;
   }
 
+  /**
+   * Put a notice of the overlay's own (with its buttons) under the tabs, or with `null` take
+   * it away. What is below moves, so nothing there that lets an agent do more takes a click
+   * for a moment.
+   */
+  aside(node: Node | null): void {
+    if (node === null && this.#aside.hidden) return;
+    this.#aside.replaceChildren(...(node ? [node] : []));
+    this.#aside.hidden = node === null;
+    this.settle('layout');
+  }
+
   get isOpen(): boolean {
     return this.#open;
+  }
+
+  /** Open the panel on one tab. Called from a click of the person on a control of the overlay, never by itself. */
+  show(id: string): void {
+    if (!this.#rec(id)) return;
+    if (!this.#open) {
+      this.#active = id;
+      this.open();
+    } else this.#select(id, true);
   }
 
   addTab(tab: PanelTab): TabHandle {
@@ -264,8 +291,8 @@ export class Panel {
    * backdrop went away from over the panel. For a moment, nothing in the tab that is showing
    * that lets an agent do more takes a click.
    */
-  settle(): void {
-    if (this.#open) this.#rec(this.#active)?.tab.settle?.();
+  settle(kind?: 'layout'): void {
+    if (this.#open) this.#rec(this.#active)?.tab.settle?.(kind);
   }
 }
 
@@ -299,6 +326,25 @@ export interface PanelAgent {
   remembered: string[];
   /** Every scope granted at attach, and whether it is switched on now. */
   scopes: { scope: Scope; on: boolean }[];
+  /** The person's `allow` rules that end by themselves: when, in epoch milliseconds, by action name. */
+  timed?: Record<string, number>;
+}
+
+/** One request in the waiting list. It holds no arguments: those are on the card that Review opens. */
+export interface WaitingItem {
+  /** The surface's own number for the entry. Not the ticket, which never reaches the page's DOM. */
+  id: number;
+  ag: string;
+  name: string;
+  kind: 'attach' | 'action';
+  /** For an action request: the name the app declared, and its risk. */
+  action?: string;
+  risk?: Risk;
+  /** When it was asked, and until when it waits (an approval lasts until then too): epoch milliseconds. */
+  asked: number;
+  until: number;
+  /** The person approved it; it runs when the agent asks again. */
+  approved?: boolean;
 }
 
 export interface PanelModel {
@@ -308,13 +354,24 @@ export interface PanelModel {
   unverified: boolean;
   /** The policy lets the person end a grant (`human.stop`). */
   canStop: boolean;
+  /** Requests that wait for the person's answer, oldest first. */
+  waiting?: WaitingItem[];
+  /** How long a time-limited rule `allow` lasts (`human.allowMs`); absent or 0 where none is offered. */
+  allowMs?: number;
 }
 
 /** What the person does in the panel. The driver checks each call again before it applies. */
 export interface PanelHooks {
   setLevel(ag: string, level: Level): void;
-  /** `null` resets: the person's rule goes, and so does a remembered approval, and the action follows the level again. */
-  setRule(ag: string, action: string, rule: Decision | null): void;
+  /**
+   * `null` resets: the person's rule goes, and so does a remembered approval, and the action
+   * follows the level again. `ms`, with `allow`: the rule ends by itself after that long.
+   */
+  setRule(ag: string, action: string, rule: Decision | null, ms?: number): void;
+  /** Open the card of a waiting request again, as it was asked. */
+  review(id: number): void;
+  /** Refuse a waiting request without a card, or take back an approval that was not used yet. */
+  discard(id: number): void;
   setScope(ag: string, scope: Scope, on: boolean): void;
   disconnect(ag: string): void;
 }
@@ -332,7 +389,40 @@ export const LEVEL_MEANING: Record<Level, string> = {
 const UNVERIFIED_HUB =
   'Unverified hub: this page cannot confirm that this agent comes through your Reins hub. Any program on this computer could be behind it. Continue only if you started this agent yourself.';
 
-type Pending = { ag: string; kind: 'level'; level: Level } | { ag: string; kind: 'rule'; action: string } | { ag: string; kind: 'reset'; action: string };
+type Pending = { ag: string; kind: 'level'; level: Level } | { ag: string; kind: 'rule'; action: string; timed: boolean } | { ag: string; kind: 'reset'; action: string };
+
+/** What the two choices of a time limit say, as every confirm step words them. */
+export function durationLabels(allowMs: number): { timed: string; grant: string } {
+  return { timed: `For ${span(allowMs)}, then it asks again`, grant: 'Until this agent disconnects' };
+}
+
+/**
+ * The choice a confirm step offers wherever the person sets the rule `allow`: for the time
+ * limit, or until the agent disconnects. Two radio buttons; `choose` is called with what the
+ * person pressed, and the caller draws the step again with it.
+ */
+export function durationChoice(kit: Pick<PanelKit, 'el' | 'button'>, allowMs: number, timed: boolean, choose: (timed: boolean, e: MouseEvent) => void): { el: HTMLElement; buttons: HTMLButtonElement[] } {
+  const labels = durationLabels(allowMs);
+  const group = kit.el('div', 'dur');
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-label', 'How long it runs without asking');
+  const buttons: HTMLButtonElement[] = [];
+  for (const [isTimed, label] of [
+    [false, labels.grant],
+    [true, labels.timed],
+  ] as const) {
+    const on = isTimed === timed;
+    const b = kit.button('', 'du', (e) => choose(isTimed, e));
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(on));
+    b.setAttribute('data-k', isTimed ? 'dur:timed' : 'dur:grant');
+    b.tabIndex = on ? 0 : -1;
+    b.append(kit.el('span', 'mk'), kit.el('span', 'dl', label));
+    buttons.push(b);
+    group.append(b);
+  }
+  return { el: group, buttons };
+}
 
 function rankOf(l: Level): number {
   return LEVELS.indexOf(l);
@@ -457,7 +547,12 @@ export class PermissionsTab implements PanelTab {
     const a = this.#find(p.action);
     if (a === undefined || baseOf(a, agent) === 'deny') return false;
     if (p.kind === 'reset') return own(agent.rules, p.action) !== undefined || agent.remembered.includes(p.action);
-    return own(agent.rules, p.action) !== 'allow' && this.#mayAllow(a, agent);
+    return !this.#allowedForGood(agent, p.action) && this.#mayAllow(a, agent);
+  }
+
+  /** The person's rule `allow` for this action stands with no time limit: there is nothing more to allow. */
+  #allowedForGood(agent: PanelAgent, action: string): boolean {
+    return own(agent.rules, action) === 'allow' && own(agent.timed, action) === undefined;
   }
 
   /**
@@ -557,6 +652,8 @@ export class PermissionsTab implements PanelTab {
     const scroll = body.scrollTop;
     this.#confirmBtn = null;
     body.replaceChildren();
+    const waiting = this.#model.waiting ?? [];
+    if (waiting.length) body.append(this.#waiting(waiting));
     if (!this.#model.agents.length) body.append(kit.el('p', 'empty', 'No AI agent is connected.'));
     for (const agent of this.#model.agents) body.append(this.#section(agent));
     if (this.#pending) this.rearm();
@@ -585,6 +682,57 @@ export class PermissionsTab implements PanelTab {
     const h = this.#kit.el('h4', undefined, text);
     h.id = `${PANEL_ID}-h${++this.#seq}`;
     return h;
+  }
+
+  /**
+   * The waiting list: requests nobody answered, or that the person put off. Each line says who
+   * asks, for what (the name the app declared, or "to connect"), how risky the app says it is,
+   * and since when. No arguments: those are on the card, which Review opens again as it was
+   * asked, with every rule a card has. Discard refuses without a card.
+   */
+  #waiting(items: readonly WaitingItem[]): HTMLElement {
+    const kit = this.#kit;
+    const sec = kit.el('section', 'waiting');
+    const h = this.#heading('Waiting for your answer');
+    sec.setAttribute('aria-labelledby', h.id);
+    sec.append(h, kit.el('p', 'note', 'Nothing here has run. Review shows a request as it was asked; Discard refuses it.'));
+    const list = kit.el('ul', 'waits');
+    for (const w of items) {
+      const name = agentLabel(w.name, w.ag);
+      const li = kit.el('li', w.approved ? 'wait ok' : 'wait');
+      const row = kit.el('div', 'wrow');
+      row.append(kit.el('span', 'wn', name));
+      if (w.kind === 'attach') row.append(kit.el('span', 'ww', 'wants to connect'));
+      else {
+        row.append(kit.el('span', 'an', kit.show(w.action ?? '', 80)));
+        if (w.risk) row.append(kit.el('span', `risk ${w.risk}`, w.risk));
+      }
+      li.append(row);
+      const what = w.kind === 'attach' ? 'It may connect' : 'The action runs';
+      li.append(
+        kit.el(
+          'p',
+          'wsub',
+          w.approved ? `You approved this. ${name} is told. ${what} when it asks again, before ${hhmm(w.until)}.` : `Asked at ${hhmm(w.asked)}. Waits until ${hhmm(w.until)}.`,
+        ),
+      );
+      const btns = kit.el('div', 'wb');
+      const subject = w.kind === 'attach' ? `the request of ${name} to connect` : `${kit.show(w.action ?? '', 80)} for ${name}`;
+      const discard = kit.button(w.approved ? 'Take back' : 'Discard', 'sm', () => this.#apply(() => this.#hooks.discard(w.id)));
+      discard.setAttribute('aria-label', w.approved ? `Take back your approval of ${subject}` : `Discard ${subject}`);
+      discard.setAttribute('data-k', `wait:${w.id}:discard`);
+      btns.append(discard);
+      if (!w.approved) {
+        const review = kit.button('Review', 'primary sm', () => this.#apply(() => this.#hooks.review(w.id)));
+        review.setAttribute('aria-label', `Review ${subject}`);
+        review.setAttribute('data-k', `wait:${w.id}:review`);
+        btns.append(review);
+      }
+      li.append(btns);
+      list.append(li);
+    }
+    sec.append(list);
+    return sec;
   }
 
   #section(agent: PanelAgent): HTMLElement {
@@ -631,7 +779,8 @@ export class PermissionsTab implements PanelTab {
 
     // ── actions ──
     if (this.#model.actions.length) {
-      sec.append(this.#heading('Actions'), kit.el('p', 'note', 'A rule you set here covers that action with any arguments, until this agent disconnects.'));
+      const limit = (this.#model.allowMs ?? 0) > 0 ? ' or, where you chose a time limit, until that time' : '';
+      sec.append(this.#heading('Actions'), kit.el('p', 'note', `A rule you set here covers that action with any arguments, until this agent disconnects${limit}.`));
       if (agent.hub === null) sec.append(kit.el('p', 'note', 'This hub did not say which actions it asks about, so each is shown as asking.'));
       const list = kit.el('ul', 'acts');
       for (const a of this.#model.actions) list.append(this.#action(agent, a));
@@ -701,7 +850,8 @@ export class PermissionsTab implements PanelTab {
     // level. Reset takes away the first two.
     const sub = kit.el('div', 'asub');
     const remembered = rule === undefined && st.by === 'remembered';
-    if (rule !== undefined) sub.append(kit.el('span', 'src', 'Your rule'));
+    const until = rule === 'allow' ? own(agent.timed, a.name) : undefined;
+    if (rule !== undefined) sub.append(kit.el('span', until === undefined ? 'src' : 'src timed', until === undefined ? 'Your rule' : `Your rule, until ${hhmm(until)}`));
     else if (remembered) sub.append(kit.el('span', 'src', agent.hub === null ? 'You approved it earlier. The hub may still ask' : 'You approved it earlier'));
     else sub.append(kit.el('span', 'src', 'Follows the level'));
     if (hubAsks && agent.hub !== null) sub.append(kit.el('span', 'src', 'The hub asks about it'));
@@ -759,11 +909,12 @@ export class PermissionsTab implements PanelTab {
     if (!agent || baseOf(a, agent) === 'deny') return;
     const now = standing(a, agent).outcome;
     if (d === 'allow') {
-      if (!this.#mayAllow(a, agent) || own(agent.rules, a.name) === 'allow') return;
+      // A rule that ends by itself can be set again, for longer; one without a limit is all there is.
+      if (!this.#mayAllow(a, agent) || this.#allowedForGood(agent, a.name)) return;
       // Whatever it waives today, the rule lets the action run unasked from here on, also
       // under a stricter level: always confirmed.
       if (!this.#mayLoosen()) return;
-      this.#ask({ ag, kind: 'rule', action: a.name });
+      this.#ask({ ag, kind: 'rule', action: a.name, timed: false });
       return;
     }
     // Reset takes the person's rule away, and an approval the driver remembers. Where the
@@ -783,7 +934,7 @@ export class PermissionsTab implements PanelTab {
 
   // ── the confirm step ──
 
-  #confirmBox(title: string, lines: (string | string[])[], action: string, apply: () => void): HTMLElement {
+  #confirmBox(title: string, lines: (string | string[] | HTMLElement)[], action: string, apply: () => void): HTMLElement {
     const kit = this.#kit;
     const box = kit.el('div', 'confirm');
     box.setAttribute('role', 'group');
@@ -792,6 +943,7 @@ export class PermissionsTab implements PanelTab {
     if (this.#model.unverified) box.append(kit.el('p', 'warn', UNVERIFIED_HUB));
     for (const l of lines) {
       if (typeof l === 'string') box.append(kit.el('p', undefined, l));
+      else if (!Array.isArray(l)) box.append(l);
       else {
         const ul = kit.el('ul', 'cl');
         for (const x of l) ul.append(kit.el('li', undefined, x));
@@ -846,10 +998,30 @@ export class PermissionsTab implements PanelTab {
     const kit = this.#kit;
     const name = agentLabel(agent.name, agent.ag);
     const action = kit.show(a.name, 80);
-    const lines = [`${name} will then run ${action} without asking you, with any arguments${a.risk === 'safe' ? '' : `. The app marks this action ${a.risk}`}.`];
+    const lines: (string | HTMLElement)[] = [`${name} will then run ${action} without asking you, with any arguments${a.risk === 'safe' ? '' : `. The app marks this action ${a.risk}`}.`];
     if (a.base === 'allow' && hubOf(agent, a.name) === 'confirm') lines.push(agent.hub === null ? 'The hub may want this action confirmed. This rule answers that for you from now on.' : 'The hub wants this action confirmed. This rule answers that for you from now on.');
-    lines.push('It lasts until this agent disconnects or you change it here, whatever the level.');
-    return this.#confirmBox(`Always allow ${action}?`, lines, 'Always allow', () => this.#apply(() => this.#hooks.setRule(agent.ag, a.name, 'allow')));
+    // Where the app has a time limit, the person chooses: for that long, or until the agent
+    // disconnects. Choosing draws the step again, and its button waits again.
+    const allowMs = this.#model.allowMs ?? 0;
+    const p = this.#pending;
+    const timed = allowMs > 0 && p !== null && p.kind === 'rule' && p.timed;
+    if (allowMs > 0) {
+      lines.push(
+        durationChoice(kit, allowMs, timed, (t) => {
+          const cur = this.#pending;
+          if (!cur || cur.kind !== 'rule' || cur.timed === t) return;
+          // The longer of the two lets the agent do more: like every such click.
+          if (!t && !this.#mayLoosen()) return;
+          this.#pending = { ...cur, timed: t };
+          this.settle();
+          this.#redraw();
+        }).el,
+      );
+    }
+    lines.push(timed ? `After ${span(allowMs)} it asks again. Until then the rule holds whatever the level, unless you change it here or this agent disconnects.` : 'It lasts until this agent disconnects or you change it here, whatever the level.');
+    return this.#confirmBox(timed ? `Allow ${action} for ${span(allowMs)}?` : `Always allow ${action}?`, lines, timed ? `Allow for ${span(allowMs)}` : 'Always allow', () =>
+      this.#apply(() => (timed ? this.#hooks.setRule(agent.ag, a.name, 'allow', allowMs) : this.#hooks.setRule(agent.ag, a.name, 'allow'))),
+    );
   }
 
   /** Reset, where the action would then run without asking: the person's own Ask or Block is all that holds it. */
@@ -940,7 +1112,9 @@ export class ActivityTab implements PanelTab {
       const name = agentLabel(e.agent, e.ag, { max: 40 });
       const who = kit.el('span', 'la', e.you ? `You, for ${name}` : name);
       li.append(time, what);
-      if (e.outcome) li.append(kit.el('span', `lo ${e.outcome === 'ok' ? 'ok' : 'err'}`, e.outcome === 'ok' ? 'ok' : kit.show(e.outcome, 24)));
+      // A request that waits has not failed: nothing ran, and it is in the waiting list.
+      if (e.outcome === 'E_WAITING') li.append(kit.el('span', 'lo wait', 'waiting'));
+      else if (e.outcome) li.append(kit.el('span', `lo ${e.outcome === 'ok' ? 'ok' : 'err'}`, e.outcome === 'ok' ? 'ok' : kit.show(e.outcome, 24)));
       li.append(who);
       if (e.by) li.append(kit.el('span', 'lb', BY_TEXT[e.by]));
       list.append(li);
@@ -1040,6 +1214,27 @@ background:var(--r-card);color:var(--r-fg);border:1px solid var(--r-line);box-sh
 .panel .confirm .cl{max-height:92px;overflow:auto;margin:0 0 6px;padding:4px 9px;border-radius:8px;background:var(--r-card);font:12px/1.5 monospace;overflow-wrap:anywhere}
 .panel .confirm .cb{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
 .panel .empty{margin:6px 0;color:var(--r-muted)}
+.panel .aside{flex:none;margin:8px 10px 0}
+.panel .waiting{margin:0 0 14px;padding:0 0 12px;border-bottom:1px solid var(--r-line)}
+.panel .waiting h4{margin-top:2px;color:var(--r-warn)}
+.panel .wait{padding:8px 0;border-top:1px solid var(--r-line)}
+.panel .wait:first-child{border-top:0}
+.panel .wrow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.panel .wn{font-weight:650;overflow-wrap:anywhere}
+.panel .ww{color:var(--r-muted)}
+.panel .wrow .an{flex:0 1 auto}
+.panel .wsub{margin-top:2px;color:var(--r-muted);font-size:12px;overflow-wrap:anywhere}
+.panel .wait.ok .wsub{color:var(--r-ok);font-weight:600}
+.panel .wb{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+.panel .src.timed{color:var(--r-warn);font-weight:600}
+.panel .log .lo.wait{color:var(--r-warn)}
+.dur{display:grid;gap:3px;margin:0 0 8px}
+.dur .du{display:grid;grid-template-columns:16px 1fr;column-gap:9px;justify-content:stretch;align-items:start;height:auto;padding:6px 9px;border-radius:9px;background:transparent;text-align:left;font-weight:400;line-height:1.35}
+.dur .du:hover,.dur .du[aria-checked="true"]{background:var(--r-card)}
+.dur .du:active{transform:none}
+.dur .mk{width:14px;height:14px;margin-top:2px;border-radius:50%;border:2px solid var(--r-muted)}
+.dur .du[aria-checked="true"] .mk{border-color:var(--r-accent);background:var(--r-accent);box-shadow:inset 0 0 0 2.5px var(--r-card)}
+.dur .dl{font-size:12.5px}
 .panel .log li{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;padding:6px 0;border-top:1px solid var(--r-line);font-size:12px}
 .panel .log li:first-child{border-top:0}
 .panel .log .lt{flex:none;color:var(--r-muted);font-variant-numeric:tabular-nums}

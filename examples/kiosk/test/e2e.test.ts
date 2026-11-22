@@ -687,7 +687,7 @@ describe('17. permission levels: the panel on the real stack', () => {
     // at the hub and in the SDK's handle.
     const again = await s.attach(s.client, { scopes: ['observe', 'act', 'ui'] });
     expect([again.level, again.rules, again.grant.scopes]).toEqual(['ask', { 'counter.add': 'deny' }, ['observe', 'act']]);
-    expect(s.driver.agents()).toEqual([{ agent: { id: ag, name: 'alpha' }, level: 'ask', scopes: ['observe', 'act'], granted: ['observe', 'act', 'ui'], rules: { 'counter.add': 'deny' } }]);
+    expect(s.driver.agents()).toEqual([{ agent: { id: ag, name: 'alpha' }, level: 'ask', scopes: ['observe', 'act'], granted: ['observe', 'act', 'ui'], rules: { 'counter.add': 'deny' }, timed: {} }]);
     expect(await code(again.act('counter.add', { n: 2 }))).toBe('E_CONSENT');
     expect(await code(again.click('#btn.inc'))).toBe('E_SCOPE');
     await again.act('counter.reset');

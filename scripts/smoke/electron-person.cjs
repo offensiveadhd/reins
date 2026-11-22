@@ -28,6 +28,15 @@
 //   allow on|off          press Allow on prompts by itself (on at the start), or leave them
 //   allow-now | deny      press Allow or Deny on the prompt that is showing (Allow after
 //                         scrolling the card to its end, where the card asks for that)
+//   tick <action>         tick the box of an action that the card offers to allow without
+//                         asking each time; `allow-now` then goes through the card's second
+//                         step ("Allow with these") and answers what that step said
+//   blur | focus          take the window out of the front, as a person does who clicks
+//                         into another program, or come back to it; answers whether the
+//                         window has the focus afterwards
+//   flashes               what was asked of the window's taskbar button so far (the calls
+//                         of flashFrame, which cannot be read back from the system), the
+//                         badge count of the app, and whether the window has the focus
 //   allow-unread          press Allow on the prompt that is showing without scrolling it,
 //                         as a person in a hurry would: on a card that asks to be scrolled
 //                         this does nothing, which is the rule a check wants to see
@@ -47,6 +56,15 @@ const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 
 const say = (line) => process.stdout.write(`PERSON ${line.replace(/\s+/g, ' ').trim()}\n`);
+
+// What the app asks of a window's taskbar button cannot be read back from the system, so
+// the calls are noted here on their way through. Nothing about them is changed.
+const flashes = [];
+const flashFrame = BrowserWindow.prototype.flashFrame;
+BrowserWindow.prototype.flashFrame = function (flag) {
+  flashes.push(Boolean(flag));
+  return flashFrame.call(this, flag);
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** The window's debugger, attached. */
@@ -143,10 +161,34 @@ async function readToEnd(wc, pick) {
     const card = pick(t);
     if (!card || !UNREAD.test(t.text(card))) return turns;
     if (turns >= 40) throw new Error('the card still asks to be scrolled after 40 turns of the wheel');
-    const at = await boxOf(wc, card);
+    // The wheel goes over what scrolls: the content above the hint, as a person turns it over the
+    // list they are reading, not over the buttons below. The hint sits right under that content.
+    const hint = t.below(card).find((n) => !n.ignored && UNREAD.test(n.name?.value ?? ''));
+    let at = await boxOf(wc, card);
+    if (hint) {
+      try {
+        const h = await boxOf(wc, hint);
+        at = { x: h.x, y: h.y - 24 };
+      } catch {
+        // the hint has no box: the card's centre, then
+      }
+    }
+    if (turns > 0 && turns % 10 === 0) say(`still scrolling the card: ${turns} turns of the wheel at (${Math.round(at.x)}, ${Math.round(at.y)}), and it still asks to be read to its end`);
     await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
-    await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 240 });
+    // A wheel event is answered when the page has handled it, which a window that is covered
+    // by another may put off indefinitely: the turn is not waited for beyond a second.
+    await Promise.race([dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 240 }).catch(() => {}), sleep(1000)]);
     await sleep(150);
+  }
+}
+
+/** Come to the window, as a person does before they read a card and press a button in it. */
+function lookAt(wc) {
+  try {
+    const w = BrowserWindow.fromWebContents(wc);
+    if (w && !w.isDestroyed() && !w.isFocused()) w.focus();
+  } catch {
+    // no window to come to
   }
 }
 
@@ -187,6 +229,7 @@ async function watch(wc) {
       const again = promptOf(await tree(wc));
       if (!again || !again.allow) continue;
       say(`sees: ${again.text.slice(0, 400)}`);
+      lookAt(wc);
       // A card that is taller than the window says so, and its Allow waits until it was read to the end.
       const turns = await readToEnd(wc, (t) => promptOf(t)?.card);
       if (turns > 0) say(`scrolled the card to its end, as it asks (${turns} turns of the mouse wheel)`);
@@ -195,8 +238,9 @@ async function watch(wc) {
       await click(wc, ready.allow);
       say(`pressed Allow (${++pressed})`);
       await sleep(600);
-    } catch {
-      // the page is loading, or the window is closing: look again
+    } catch (e) {
+      // The page is loading, or the window is closing: look again. A card that could not be read to its end is worth a word.
+      if (/still asks to be scrolled/.test(e?.message ?? '')) say(`could not press Allow: ${e.message}`);
     }
   }
 }
@@ -215,6 +259,8 @@ app.on('browser-window-created', (_event, w) => {
 });
 
 const starts = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+/** The person's other window, for `blur`: where they are when they are not here. */
+let elsewhere = null;
 
 async function run(line) {
   const first = windows[0];
@@ -252,6 +298,40 @@ async function run(line) {
     }
     case 'eval':
       return JSON.stringify(await wc.executeJavaScript(rest));
+    case 'blur': {
+      // The person clicks into another program: a small window of its own takes the focus. (blur()
+      // alone hands the focus back to this window on Windows when no other window is there.)
+      elsewhere ??= new BrowserWindow({ width: 320, height: 200, title: 'Elsewhere', webPreferences: { contextIsolation: true, sandbox: true } });
+      elsewhere.once('closed', () => (elsewhere = null));
+      elsewhere.show();
+      elsewhere.focus();
+      await sleep(400);
+      return String(first.isFocused());
+    }
+    case 'focus':
+      first.focus();
+      await sleep(400);
+      return String(first.isFocused());
+    case 'flashes':
+      return JSON.stringify({ flashes, badge: app.getBadgeCount(), focused: first.isFocused() });
+    case 'tick': {
+      const { found } = await until(wc, (x) => {
+        const p = promptOf(x);
+        return p ? x.find('checkbox', starts(rest), x.below(p.card)) : undefined;
+      });
+      if (!found) throw new Error('the card offers no such action');
+      // A tick is taken like a press on Allow: not in the card's first half second.
+      await sleep(700);
+      await readToEnd(wc, (x) => promptOf(x)?.card);
+      await click(wc, found);
+      const after = await until(wc, (x) => {
+        const p = promptOf(x);
+        const b = p ? x.find('checkbox', starts(rest), x.below(p.card)) : undefined;
+        return b && x.prop(b, 'checked') === 'true' ? b : undefined;
+      }, 2000);
+      if (!after.found) throw new Error('the box did not take the tick');
+      return 'ticked';
+    }
     case 'size': {
       // Drag the window to another size, as a person does by its edge. Answers the size it had.
       const [w, h] = rest.split(' ').map(Number);
@@ -319,6 +399,7 @@ async function run(line) {
         await click(wc, found);
         return promptOf(seen).text.slice(0, 300);
       }
+      lookAt(wc);
       // What the card says now that it is laid out: its hint about scrolling comes with that.
       const shown = promptOf(await tree(wc));
       if (!shown || !shown.allow) throw new Error('the prompt went away');
@@ -332,7 +413,21 @@ async function run(line) {
       const ready = promptOf(await tree(wc));
       if (!ready || !ready.allow) throw new Error('the prompt went away');
       await click(wc, ready.allow);
-      return `${turns > 0 ? `scrolled the card to its end (${turns} turns of the mouse wheel), then pressed Allow` : 'pressed Allow'}: ${text.slice(0, 260)}`;
+      const how = turns > 0 ? `scrolled the card to its end (${turns} turns of the mouse wheel), then pressed Allow` : 'pressed Allow';
+      // With an offer ticked, Allow shows what will run without asking, and a second button sets it.
+      const second = await until(wc, (x) => (promptOf(x) ? x.find('button', /^Allow with these$/, x.below(promptOf(x).card)) : undefined), 1200);
+      if (!second.found) return `${how}: ${text.slice(0, 260)}`;
+      const said = promptOf(second.t).text;
+      await sleep(700);
+      await readToEnd(wc, (x) => promptOf(x)?.card);
+      const armed = await until(wc, (x) => {
+        const p = promptOf(x);
+        const b = p ? x.find('button', /^Allow with these$/, x.below(p.card)) : undefined;
+        return b && x.prop(b, 'disabled') !== true ? b : undefined;
+      });
+      if (!armed.found) throw new Error('the second step did not arm');
+      await click(wc, armed.found);
+      return `${how}, then "Allow with these" on the second step: ${said.slice(0, 400)}`;
     }
     case 'say': {
       const { found } = await until(wc, (x) => x.find('textbox', /^Message /));

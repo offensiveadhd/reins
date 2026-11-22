@@ -73,7 +73,7 @@ async function reins() {
   }
   // The two bundles: served next to the page under app://, read from the repository under file://.
   const base = location.protocol === 'file:' ? '../../../dist/bundle/' : './reins/';
-  const [{ createDriver, ReinsError }, { electronLink }] = await Promise.all([import(`${base}reins-driver.js`), import(`${base}reins-electron.js`)]);
+  const [{ createDriver, ReinsError }, { electronLink, electronAttention }] = await Promise.all([import(`${base}reins-driver.js`), import(`${base}reins-electron.js`)]);
 
   const driver = createDriver({
     app: { id: 'notes', name: 'Notes', version: '0.1.0', description: 'A small note pad.' },
@@ -81,8 +81,13 @@ async function reins() {
     link: await electronLink(),
     // The same policy as the hub in main.mjs, where the reason for chatRelay is written down:
     // this app lets the agents attached to it hear each other in its chat.
-    policy: { profile: 'guarded', chatRelay: true },
+    // The card on which the person lets an agent connect offers to publish without asking
+    // each time: a box to tick there, the same rule they could set in the panel later.
+    policy: { profile: 'guarded', chatRelay: true, human: { offer: ['notes.publish'] } },
   });
+  // How many requests ask or wait goes to the main process, which flashes the taskbar button
+  // while this window is not in front (main.mjs, `attention`). Two numbers, no text.
+  electronAttention(driver);
 
   driver
     .action(

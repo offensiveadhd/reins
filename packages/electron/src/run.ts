@@ -14,7 +14,7 @@ import type { AppInfo, Level, Scope } from '@reins/core';
 import { MIN_KEY_CHARS, announceHub, loadOrCreateSecret, shellEntry, startHub, withdrawHub, writeLauncher } from '@reins/hub';
 import type { Hub } from '@reins/hub';
 import { adopt, pagePolicy } from './adopt.js';
-import type { AdoptOptions, Adoption } from './adopt.js';
+import type { AdoptOptions, AdoptedPage, Adoption } from './adopt.js';
 import { Cdp, browserWsUrl, closePortBrowser, debugEndpoint, hubEndpoint, isLoopbackHost, pipeTransport, portBrowser, sameBrowser, wsTransport } from './cdp.js';
 import type { CdpTransport, DebugEndpoint, PortBrowser } from './cdp.js';
 
@@ -89,6 +89,8 @@ export interface ElectronIo {
   spawn?(command: string, args: string[], pipe: boolean): ChildProcess;
   /** Resolves when the command should stop (Ctrl+C). Default: SIGINT or SIGTERM. */
   stopSignal?: Promise<void>;
+  /** Ring the terminal's bell, when the command says that a request waits. Default: nothing. */
+  bell?(): void;
   /** With --debug-port: how long the app is given to close over its port before the command says that it did not. Default 5 s. Tests shorten it. */
   closeWaitMs?: number;
   env?: NodeJS.ProcessEnv;
@@ -683,6 +685,36 @@ export async function runElectron(argv: string[], io: ElectronIo): Promise<numbe
   say('levels the person may set in the panel: ' + capLevels(args.levels).join(', ') + (args.levels.length > 0 ? '' : ' (--levels offers auto and bypass)') + (args.hub !== undefined && args.levels.length > 0 ? '; the hub has to offer them too' : ''));
   if (args.scopes !== undefined) say('scopes an agent may be granted: ' + args.scopes.join(', '));
 
+  // ───────── someone has to look ─────────
+  // A request that asks or waits in the app's window while that window is not in front:
+  // this command says so once, here in its own terminal, with a bell. It flashes nothing
+  // and raises nothing in the app: over a debugging connection there is no way to flash a
+  // taskbar button, and the app's window and notifications are the app's.
+  const pending = new Map<AdoptedPage, number>();
+  let told = false;
+  const attention = (page: AdoptedPage, n: { asking: number; waiting: number; front: boolean }): void => {
+    const count = n.asking + n.waiting;
+    if (count === 0) {
+      // A card that moves to the waiting list counts as neither for an instant.
+      const t = setTimeout(() => {
+        if (pending.get(page) === 0) pending.delete(page);
+        if (pending.size === 0) told = false;
+      }, 300);
+      t.unref();
+      pending.set(page, 0);
+      return;
+    }
+    pending.set(page, count);
+    if (n.front) {
+      told = false;
+      return;
+    }
+    if (told) return;
+    told = true;
+    say(`a request is waiting for your answer in the app's window (a page of origin ${page.origin}). Nothing has run. It waits there; open the window to answer`);
+    io.bell?.();
+  };
+
   // ───────── adopt, then wait ─────────
   let adoption: Adoption | undefined;
   let code = 0;
@@ -694,6 +726,7 @@ export async function runElectron(argv: string[], io: ElectronIo): Promise<numbe
       app,
       connect,
       exclusive: pipe,
+      attention,
       levels: args.levels,
       ...(args.scopes !== undefined && { scopes: args.scopes }),
       log: say,

@@ -8,7 +8,7 @@
  */
 import { portLink, urlOrigin } from '@reins/core';
 import type { Link, MessagePortLike } from '@reins/core';
-import { CHANNEL, TOKEN_PATTERN } from './bridge.js';
+import { ATTENTION_MAX, ATTENTION_SUFFIX, CHANNEL, TOKEN_PATTERN } from './bridge.js';
 import type { PortAnswer } from './bridge.js';
 
 // ───────────────────────────── the parts of Electron used ─────────────────────────────
@@ -59,6 +59,29 @@ export interface WindowLike {
   readonly webContents: WebContentsLike;
   isVisible(): boolean;
   once(event: 'show', listener: () => void): unknown;
+  /** Used for the attention signal only, and only where the window has them. */
+  isFocused?(): boolean;
+  isDestroyed?(): boolean;
+  /** Flash the taskbar button (Windows), ask for attention in the dock (macOS) or set the urgency hint (Linux). Takes no focus. */
+  flashFrame?(flag: boolean): void;
+  on?(event: 'focus', listener: () => void): unknown;
+}
+
+/** How long the counts have to stay at zero before the signal stops. */
+export const ATTENTION_SETTLE_MS = 300;
+
+/** Electron's `app`, as far as the attention signal uses it. */
+export interface AppLike {
+  /** A counter on the app's icon: the dock on macOS, launchers that have one on Linux. Windows has none. */
+  setBadgeCount?(count: number): boolean;
+  dock?: { bounce?(type?: 'critical' | 'informational'): number } | undefined;
+}
+
+export interface AttentionOptions {
+  /** Flash the window's taskbar button, or its equivalent, while something waits and the window is not in front. Default true. */
+  flash?: boolean;
+  /** Electron's `app`: with it, a badge count on the app's icon where the platform has one, and one bounce of the dock icon on macOS. */
+  app?: AppLike;
 }
 
 /** `IpcMainEvent`. */
@@ -110,6 +133,16 @@ export interface ReinsMainOptions {
   accept(link: Link, meta: { origin: string; vouched: true }): void;
   /** IPC channel name, when `reins` is taken. The preload must use the same one. */
   channel?: string;
+  /**
+   * Draw the person's eye to a window in which an agent's request waits for their answer,
+   * without taking the focus or bringing anything to the front. The page reports two
+   * numbers (`electronAttention(driver)` there): consent prompts that are up, and requests
+   * in the waiting list. While their sum is above zero and the window is not focused, its
+   * taskbar button flashes and the app's icon carries the count; both stop when nothing
+   * waits any more or the person comes to the window. `true` flashes; pass `{ app }` for
+   * the badge as well. Off by default. Only a registered window that holds a link counts.
+   */
+  attention?: boolean | AttentionOptions;
   /** Told why a request for a port was refused. For logs; the page gets a shorter reason. */
   onRefused?(reason: string, event: IpcMainEventLike): void;
 }
@@ -307,7 +340,8 @@ export function reinsMain(options: ReinsMainOptions): ReinsMain {
       }
     }
 
-    // One surface per window: the link of the document before this one ends here.
+    // One surface per window: the link of the document before this one ends here, and what waited in it with it.
+    forget(event.sender, entry.window ?? ownerWindow(event.sender));
     entry.link?.close();
     const { port1, port2 } = new MessageChannelMain();
     const link = mainPortLink(port1);
@@ -325,6 +359,104 @@ export function reinsMain(options: ReinsMainOptions): ReinsMain {
 
   ipcMain.on(channel, onRequest as (event: IpcMainEventLike, ...args: unknown[]) => void);
 
+  // ───────── attention ─────────
+  const attention: AttentionOptions | undefined = options.attention === true ? {} : options.attention || undefined;
+  /** What each page last reported and the person has not come to look at: prompts up plus requests waiting. */
+  const unseen = new Map<WebContentsLike, number>();
+  /** What each page reported last, seen or not. */
+  const latest = new WeakMap<WebContentsLike, number>();
+  /** Windows whose taskbar button was set flashing here, and windows whose focus is listened for. */
+  const flashing = new Set<WindowLike>();
+  const watched = new WeakSet<WindowLike>();
+  const windowOf = (contents: WebContentsLike): WindowLike | undefined => allowed.get(contents)?.window ?? ownerWindow(contents);
+  const badge = (): void => {
+    let total = 0;
+    for (const n of unseen.values()) total += n;
+    try {
+      attention?.app?.setBadgeCount?.(total);
+    } catch {
+      // a platform without a badge
+    }
+  };
+  const calm = (window: WindowLike | undefined): void => {
+    if (window === undefined || !flashing.delete(window)) return;
+    try {
+      if (window.isDestroyed?.() !== true) window.flashFrame?.(false);
+    } catch {
+      // the window is gone
+    }
+  };
+  /** The person came to this window: whatever waits in it, they are looking at it now. */
+  const seen = (window: WindowLike): void => {
+    for (const contents of [...unseen.keys()]) if (windowOf(contents) === window) unseen.delete(contents);
+    calm(window);
+    badge();
+  };
+  /** A page's link ended, or the window is no longer registered: nothing waits there any more. */
+  const forget = (contents: WebContentsLike, window: WindowLike | undefined): void => {
+    if (!unseen.delete(contents)) return;
+    if (window !== undefined && ![...unseen.keys()].some((c) => windowOf(c) === window)) calm(window);
+    badge();
+  };
+  const onAttention = (event: IpcMainEventLike, msg: unknown): void => {
+    if (closed || attention === undefined) return;
+    // The same rule as for a link: the top frame of a registered window, and one that holds a link.
+    const entry = allowed.get(event.sender);
+    const frame = event.senderFrame;
+    if (entry === undefined || entry.link === null || !frame || !isTopFrame(frame, event.sender)) return;
+    const count = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n >= 0 ? Math.min(n, ATTENTION_MAX) : 0);
+    const m = msg as { asking?: unknown; waiting?: unknown } | null;
+    const n = count(m?.asking) + count(m?.waiting);
+    const window = entry.window ?? ownerWindow(event.sender);
+    latest.set(event.sender, n);
+    if (n === 0) {
+      // A card that moves to the waiting list counts as neither for an instant: the stretch
+      // is over only when nothing asks or waits a moment later.
+      const sender = event.sender;
+      const t = setTimeout(() => {
+        if ((latest.get(sender) ?? 0) === 0) forget(sender, window);
+      }, ATTENTION_SETTLE_MS);
+      (t as { unref?(): void }).unref?.();
+      return;
+    }
+    let focused = false;
+    try {
+      focused = window?.isFocused?.() === true;
+    } catch {
+      // a window that cannot be asked counts as not in front
+    }
+    // In front already: the person sees the card or the indicator, and nothing needs to flash.
+    if (focused) return forget(event.sender, window);
+    const before = unseen.get(event.sender) ?? 0;
+    unseen.set(event.sender, n);
+    badge();
+    if (window === undefined) return;
+    if (!watched.has(window)) {
+      watched.add(window);
+      try {
+        window.on?.('focus', () => seen(window));
+      } catch {
+        // without the event the signal stops when nothing waits
+      }
+    }
+    // Something new waits: flash, once for this stretch. Neither call takes the focus or raises a window.
+    if (n > before && attention.flash !== false && !flashing.has(window)) {
+      flashing.add(window);
+      try {
+        window.flashFrame?.(true);
+      } catch {
+        // a window that cannot flash
+      }
+      try {
+        attention.app?.dock?.bounce?.('informational');
+      } catch {
+        // no dock
+      }
+    }
+  };
+  const attentionChannel = `${channel}${ATTENTION_SUFFIX}`;
+  if (attention !== undefined) ipcMain.on(attentionChannel, onAttention as (event: IpcMainEventLike, ...args: unknown[]) => void);
+
   return {
     allow(target, opts = {}) {
       if (closed) throw new Error('reinsMain is closed');
@@ -335,6 +467,7 @@ export function reinsMain(options: ReinsMainOptions): ReinsMain {
       allowed.set(contents, entry);
       const revoke = (): void => {
         if (allowed.get(contents) !== entry) return;
+        forget(contents, entry.window ?? ownerWindow(contents));
         allowed.delete(contents);
         entry.waiting = null;
         entry.link?.close();
@@ -347,6 +480,10 @@ export function reinsMain(options: ReinsMainOptions): ReinsMain {
       if (closed) return;
       closed = true;
       ipcMain.removeListener(channel, onRequest);
+      if (attention !== undefined) ipcMain.removeListener(attentionChannel, onAttention);
+      for (const w of [...flashing]) calm(w);
+      unseen.clear();
+      badge();
       for (const e of allowed.values()) e.link?.close();
       allowed.clear();
     },

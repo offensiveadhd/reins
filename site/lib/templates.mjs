@@ -56,7 +56,7 @@ function footer(site, root) {
   <div class="wrap footer-grid">
     <div class="footer-brand">
       <a class="brand" href="${root}index.html" aria-label="Reins, home">${LOGO}<span>Reins</span></a>
-      <p>An open protocol and a reference implementation. Protocol 0.1, package 0.1.0: a first version, and the wire format may change before 1.0.</p>
+      <p>An open protocol and a reference implementation. Protocol ${esc(site.protocol)}, package ${esc(site.package)}; this version still speaks ${esc(site.versions.slice(1).join(' and '))} with a peer that knows no other. The wire format may change before 1.0.</p>
       <p class="footer-small">${esc(site.license)} licensed. This site makes no requests to any other host: no analytics, no web fonts, no embeds.</p>
     </div>
     <nav aria-label="Documentation">

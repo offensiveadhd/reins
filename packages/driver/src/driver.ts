@@ -27,6 +27,8 @@ import {
   WS_SUBPROTOCOL,
   allowRulePermitted,
   binaryKind,
+  burstStep,
+  canonicalJson,
   capLevels,
   capScopes,
   chatNote,
@@ -38,12 +40,18 @@ import {
   decideAct,
   decideAction,
   decodePointer,
+  eventIn,
+  fieldsIn,
   hubDecision,
+  speaks01,
+  V01,
   diffNodes,
   isChatState,
   mergeDiff,
   methodScope,
   navAllowed,
+  offeredActions,
+  randomToken,
   resolvePolicy,
   stricter,
   utf8Length,
@@ -81,10 +89,11 @@ import { ChatRoom } from './chat.js';
 import type { Posted } from './chat.js';
 import { HumanWatch, centerOf, click, pressKey, scrollBy, scrollIntoView, scrollTo, selectOption, typeText } from './input.js';
 import { CommandQueue, CursorMotion, Frames, MAX_GLIDE_MS } from './motion.js';
-import { Overlay } from './overlay.js';
-import type { ConsentOutcome, ConsentView } from './overlay.js';
+import { Overlay, agentLabel } from './overlay.js';
+import type { ConsentAnswer, ConsentOutcome, ConsentView, FollowUp } from './overlay.js';
 import { ACTIVITY_MAX, LEVEL_LABEL } from './panel.js';
 import type { ActivityEntry, PanelModel } from './panel.js';
+import { hhmm, span } from './text.js';
 import { UiTree, clip, isDisabled, isEditable, isPrivate, isPrivateSelf, isTextEntry, markPrivate, notePrivate, notePrivateAdded, notePrivateRemoved, wasPrivateAttr } from './tree.js';
 
 // ───────────────────────────── public types ─────────────────────────────
@@ -131,7 +140,18 @@ export interface DriverOptions {
 }
 
 export type DriverStatus = 'idle' | 'connecting' | 'ready' | 'controlled' | 'paused' | 'offline';
-export type DriverEvent = 'status' | 'attach' | 'detach' | 'command' | 'level' | 'rule' | 'scopes' | 'chat';
+export type DriverEvent = 'status' | 'attach' | 'detach' | 'command' | 'level' | 'rule' | 'scopes' | 'chat' | 'attention';
+
+/**
+ * What `on('attention', ...)` reports, whenever either number changes: how many consent
+ * prompts are showing or queued, and how many requests wait in the list for the person's
+ * answer. Counts only: nothing an agent wrote is in it. For an app that wants to flash its
+ * taskbar entry or raise a notification of its own; the driver never touches the page's title.
+ */
+export interface Attention {
+  asking: number;
+  waiting: number;
+}
 
 /**
  * What the app hears of a chat message (`on('chat', ...)`): who said it and how long it is.
@@ -157,6 +177,8 @@ export interface AttachedAgent {
   granted: Scope[];
   /** The person's rules for this agent, by action name. */
   rules: Record<string, Decision>;
+  /** Their `allow` rules that end by themselves: when, in epoch milliseconds, by action name. */
+  timed: Record<string, number>;
 }
 
 export interface Driver {
@@ -175,6 +197,11 @@ export interface Driver {
    * proved the same key in `welcome`, or the app passed `options.link`. False otherwise.
    */
   readonly hubVerified: boolean;
+  /**
+   * The protocol version spoken with the hub, once connected: the first one in the hub's
+   * list that this driver speaks. With a hub on `0.1` the driver keeps to 0.1 (SPEC 16).
+   */
+  readonly hubProtocol: string | undefined;
   /**
    * The attached agents, each with its level, scopes and rules. Read-only: the level, the
    * rules and the scope switches change only by the person's own input in the panel, and
@@ -208,6 +235,24 @@ interface Session {
   hub: Map<string, Decision> | null;
   /** The person's rules for this agent, by action name. They end with the grant. */
   rules: Map<string, Decision>;
+  /** For a rule `allow` the person set for a time: when it ends, by the clock (`Date.now()`). */
+  until: Map<string, number>;
+  /**
+   * The rate cap: for each action, the times of its runs whose prompt was waived (by a rule,
+   * by the level or by a remembered approval) that still count (`burstStep`).
+   */
+  runs: Map<string, number[]>;
+  /**
+   * Offers the person ticked on the attach prompt, not yet set as rules: they are set, and
+   * reported to the hub, once the answer to `attach` has gone out and the grant exists there.
+   */
+  offers?: { names: string[]; ms?: number } | undefined;
+  /**
+   * The agent's own link speaks 0.2 (the hub says so in `attach`, as `v`): it can be told
+   * `E_WAITING` and can come back with a ticket. A request of an agent on 0.1 cannot wait: the
+   * person would approve something that can never run.
+   */
+  v02: boolean;
   /** The tree and revision this agent last received from `observe`. */
   nodes: UiNode[] | null;
   rev: number;
@@ -239,6 +284,79 @@ interface Tightened {
 
 /** Credentials whose tightenings are kept apart; beyond that they are kept together, which only asks more. */
 const MAX_KEPT_CREDS = 256;
+
+/** The sentence over what stays on an attach prompt: for an agent the surface knows, and for one it cannot tell apart. */
+const KEPT_SAME = 'What you set for this agent before stays:';
+const KEPT_UNSURE = 'This page cannot tell whether this is an agent you restricted before. What you set then stays for this one:';
+
+/** Requests one agent may have in the waiting list, and the list may hold in all (SPEC 12). */
+const WAIT_MAX_PER_AGENT = 3;
+const WAIT_MAX_TOTAL = 12;
+/** A ticket as an agent may send one back: what the hub lets through, checked here again. */
+const TICKET_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+/** The canonical form of a request that may wait is at most this long; a longer one is refused as before. */
+const WAIT_KEY_MAX = 262_144;
+
+/**
+ * A request in the waiting list: nobody answered its prompt, or the person put it off. It
+ * keeps what the card needs when the person opens it again, and the ticket the agent holds.
+ */
+interface Waiting {
+  /** The surface's own number for the entry: what the panel's controls name. */
+  id: number;
+  /** The ticket: 16 bytes from the browser's CSPRNG, base64url. */
+  tk: string;
+  kind: 'attach' | 'action';
+  ag: string;
+  /** Who the agent was when it asked, as far as the surface could tell (see `Session.cred`). */
+  cred: string;
+  agent: AgentInfo;
+  /** What makes a request the same request: the action and its arguments in canonical JSON, or the scopes asked for. */
+  key: string;
+  /** When it joined the list and until when it waits, by the clock (`Date.now()`). An approval lasts until then too. */
+  asked: number;
+  until: number;
+  /** The person approved it: the agent's next identical request with the ticket runs, once. */
+  approved: boolean;
+  /** An action request: the action, its arguments, and whether the hub marked it `c:1`. */
+  action?: string;
+  args?: unknown;
+  c?: boolean;
+  /** An attach request: what was asked for, and what the hub said with it (for the card, when opened again). */
+  scopes?: Scope[];
+  reason?: string;
+  offered?: Level[];
+  hub?: Session['hub'];
+  /** With an approved attach request: the offers the person ticked, and the time limit they chose for them. */
+  rules?: string[];
+  ms?: number;
+  /** Its card is open again right now. */
+  reviewing?: boolean;
+}
+
+/** What goes on a prompt beside the request itself. */
+interface AskOptions {
+  /** An action prompt may offer "Always allow". */
+  always?: boolean;
+  remembers?: boolean;
+  keptWhy?: string;
+  /** The request can wait in the list: the card has "Later". */
+  later?: boolean;
+  /** The person opened the card again from the waiting list. */
+  review?: { asked: number };
+  offers?: NonNullable<ConsentView['offers']>;
+  offersHeld?: string[];
+  burst?: NonNullable<ConsentView['burst']>;
+  /** Less time than a prompt usually gets: what is left of a waiting request's time. */
+  timeoutMs?: number;
+}
+
+/** How a prompt ended, for the request that asked. `unanswered`: nobody answered, or the person pressed "Later". */
+interface Consent {
+  answer: 'allow' | 'always' | 'no' | 'unanswered';
+  rules?: string[];
+  ms?: number;
+}
 
 interface Stream {
   ch: number;
@@ -444,6 +562,8 @@ class ReinsDriver implements Driver {
   #attachCoolOff: CoolOff = { until: 0, level: 0, denials: 0 };
   /** Whether the current hub connection is verified (see `hubVerified`). */
   #hubVerified = false;
+  /** The protocol version the current hub connection speaks (`welcome.v`); undefined while there is none. */
+  #hubV: string | undefined;
   /** Stop was used on this page: every later attach needs at least `confirm`. */
   #stopped = false;
   /** What the person tightened, by credential id (`''`: the agents this surface cannot tell apart). */
@@ -454,6 +574,22 @@ class ReinsDriver implements Driver {
   #relayReset = false;
   /** Consent requests an app's own handler has not answered yet, each with its deadline by the clock. */
   #customAsks = new Set<{ until: number; expire(): void }>();
+  /** By agent: withdraws the request the app's own consent handler is being asked about. */
+  #withdraw = new Map<string, () => void>();
+  /**
+   * Agents whose pending prompt is being withdrawn by their own doing (the hub's `detach` for
+   * them, an attach that replaces their grant): such a `cancel` moves the cool-off like a
+   * timeout, so that a prompt cannot be flapped by asking, withdrawing and asking again.
+   */
+  #withdrawnBy = new Set<string>();
+  /** The waiting list, oldest first (SPEC 12, "Requests that wait"). */
+  #waiting: Waiting[] = [];
+  #waitSeq = 0;
+  #waitTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Looks for rules whose time is up; the clock decides, this only saves the wait for the next request. */
+  #lapseTimer: ReturnType<typeof setTimeout> | null = null;
+  /** What `attention` last reported. */
+  #attended: Attention = { asking: 0, waiting: 0 };
   #refreshDue = 0;
   #activityDue = 0;
   #stopGen = 0;
@@ -591,13 +727,25 @@ class ReinsDriver implements Driver {
   get hubVerified(): boolean {
     return this.#hubVerified;
   }
+  get hubProtocol(): string | undefined {
+    return this.#peer && !this.#peer.closed ? this.#hubV : undefined;
+  }
+  /**
+   * The hub speaks 0.1: on this link the driver sends nothing that 0.1 does not have and
+   * takes nothing of it (SPEC 16). What the person sets in the panel still holds here, where
+   * it is enforced; the hub is not told.
+   */
+  get #hub01(): boolean {
+    return speaks01(this.#hubV);
+  }
   agents(): AttachedAgent[] {
     return [...this.#sessions.values()].map((s) => ({
       agent: { ...s.agent },
       level: s.level,
       scopes: [...s.scopes],
       granted: [...s.granted],
-      rules: Object.fromEntries(s.rules),
+      rules: Object.fromEntries(this.#rulesNow(s)),
+      timed: Object.fromEntries(this.#timedNow(s)),
     }));
   }
   get #hasKey(): boolean {
@@ -747,6 +895,8 @@ class ReinsDriver implements Driver {
     // With a key, clientConnect resolves only once the hub proved the key and confirmed the
     // sealed session. An app-built link needs no proof.
     this.#hubVerified = this.#o.link !== undefined || conn.sealed;
+    // The version this link speaks. With a hub on 0.1 the driver keeps to 0.1 (`#hub01`).
+    this.#hubV = welcome.v;
     this.#limits = { ...DEFAULT_LIMITS, ...welcome.limits };
     this.#navUrl = this.#win.location.href;
     this.#navTitle = this.#doc.title;
@@ -843,7 +993,9 @@ class ReinsDriver implements Driver {
         resume: () => this.resume(),
         stop: () => this.stop(),
         setLevel: (ag, level) => this.#setLevel(ag, level),
-        setRule: (ag, action, rule) => this.#setRule(ag, action, rule),
+        setRule: (ag, action, rule, ms) => this.#setRule(ag, action, rule, ms),
+        review: (id) => void this.#review(id),
+        discard: (id) => this.#discard(id),
         setScope: (ag, scope, on) => this.#setScope(ag, scope, on),
         disconnect: (ag) => this.#disconnectOne(ag),
         say: (text, to) => this.#personSay(text, to),
@@ -900,6 +1052,10 @@ class ReinsDriver implements Driver {
     this.#activityTimer = null;
     if (this.#chatTimer) clearTimeout(this.#chatTimer);
     this.#chatTimer = null;
+    if (this.#waitTimer) clearTimeout(this.#waitTimer);
+    this.#waitTimer = null;
+    if (this.#lapseTimer) clearTimeout(this.#lapseTimer);
+    this.#lapseTimer = null;
     this.#human.stop();
     this.#motion?.stop();
     this.#motion = null;
@@ -992,6 +1148,9 @@ class ReinsDriver implements Driver {
   #send(topic: Topic, d: unknown, ag?: string): void {
     const peer = this.#peer;
     if (!peer || peer.closed) return;
+    // A hub that speaks 0.1 is sent no event that 0.1 does not have: it would relay a `user`
+    // kind it does not know as it came, and may take any `grant` event for a revocation.
+    if (!eventIn(this.#hubV, topic, d)) return;
     try {
       peer.event(topic, d, ag === undefined ? {} : { ag });
     } catch (e) {
@@ -1004,20 +1163,48 @@ class ReinsDriver implements Driver {
   #refreshIndicator(): void {
     const sessions = [...this.#sessions.values()];
     const names = sessions.map((s) => s.agent.name);
+    // Requests that wait: counted for the indicator, and listed in the panel. With nobody
+    // attached the indicator is there for requests to connect alone, so that the person can
+    // reach the list.
+    const now = Date.now();
+    const list = this.#waiting.filter((w) => now < w.until);
+    const connect = list.filter((w) => w.kind === 'attach');
     this.#overlay?.indicator({
-      show: this.#o.indicator !== false && names.length > 0,
+      show: this.#o.indicator !== false && (names.length > 0 || (this.#policy.human.panel && connect.length > 0)),
       names,
       ids: sessions.map((s) => s.ag),
       paused: this.#paused,
-      canPause: this.#policy.human.pause,
-      canStop: this.#policy.human.stop,
+      canPause: this.#policy.human.pause && names.length > 0,
+      canStop: this.#policy.human.stop && names.length > 0,
       unverified: !this.#hubVerified,
       panel: this.#policy.human.panel,
       levels: sessions.map((s) => s.level),
       ...this.#waivingRules(sessions),
+      waiting: list.filter((w) => !w.approved).length,
+      connect: { waiting: connect.filter((w) => !w.approved).length, approved: connect.filter((w) => w.approved).length },
     });
     this.#overlay?.permissions(this.#panelModel());
     this.#statusChanged();
+  }
+
+  /** The person's rules of a grant as they hold now: one that was set for a time and is past it is no rule. */
+  #rulesNow(s: Session): Map<string, Decision> {
+    const now = Date.now();
+    const out = new Map<string, Decision>();
+    for (const [name, d] of s.rules) {
+      const until = s.until.get(name);
+      if (d === 'allow' && until !== undefined && now >= until) continue;
+      out.set(name, d);
+    }
+    return out;
+  }
+
+  /** The `allow` rules of a grant that end by themselves and have not yet, with when they do. */
+  #timedNow(s: Session): Map<string, number> {
+    const now = Date.now();
+    const out = new Map<string, number>();
+    for (const [name, until] of s.until) if (s.rules.get(name) === 'allow' && now < until) out.set(name, until);
+    return out;
   }
 
   /**
@@ -1025,18 +1212,23 @@ class ReinsDriver implements Driver {
    * rule the action would ask. With one for a dangerous action they do what `bypass` does,
    * otherwise what `auto` does, and the indicator shows them like that level.
    */
-  #waivingRules(sessions: Session[]): { rules?: { n: number; like: 'auto' | 'bypass'; approved: number } } {
+  #waivingRules(sessions: Session[]): { rules?: { n: number; like: 'auto' | 'bypass'; approved: number; until?: number } } {
     let n = 0;
     let approved = 0;
     let like: 'auto' | 'bypass' = 'auto';
+    /** When the first of the rules that end by themselves does. */
+    let until: number | undefined;
     for (const s of sessions) {
-      for (const [name, rule] of s.rules) {
+      const timed = this.#timedNow(s);
+      for (const [name, rule] of this.#rulesNow(s)) {
         const def = this.#actions.get(name)?.def;
         if (rule !== 'allow' || !def) continue;
         const q = { base: this.#base(s, def), risk: def.risk, level: s.level, offered: s.offered };
         if (decideAct(q).outcome !== 'prompt' || decideAct({ ...q, rule }).outcome !== 'run') continue;
         n++;
         if (def.risk !== 'safe' && def.risk !== 'sensitive') like = 'bypass';
+        const t = timed.get(name);
+        if (t !== undefined && (until === undefined || t < until)) until = t;
       }
       // An approval the surface remembers does the same as such a rule: the action runs
       // without asking. It is counted with them, so that the indicator is not calm.
@@ -1050,7 +1242,7 @@ class ReinsDriver implements Driver {
         if (def.risk !== 'safe' && def.risk !== 'sensitive') like = 'bypass';
       }
     }
-    return n + approved > 0 ? { rules: { n, like, approved } } : {};
+    return n + approved > 0 ? { rules: { n, like, approved, ...(until !== undefined && { until }) } } : {};
   }
 
   // ───────── what the person tightened stays ─────────
@@ -1132,20 +1324,34 @@ class ReinsDriver implements Driver {
   /** What the Permissions tab shows. Data only: the panel changes nothing except through the hooks below. */
   #panelModel(): PanelModel {
     this.#panelActions ??= [...this.#actions.values()].map((a) => ({ name: a.def.name, risk: a.def.risk, base: decideAction(this.#policy, a.def) }));
+    const now = Date.now();
+    const waiting = this.#waiting
+      .filter((w) => now < w.until)
+      .map((w) => {
+        const def = w.action !== undefined ? this.#actions.get(w.action)?.def : undefined;
+        return { id: w.id, ag: w.ag, name: w.agent.name, kind: w.kind, ...(def && { action: def.name, risk: def.risk }), asked: w.asked, until: w.until, ...(w.approved && { approved: true }) };
+      });
+    const allowMs = this.#hub01 ? 0 : this.#policy.human.allowMs;
     return {
-      agents: [...this.#sessions.values()].map((s) => ({
-        ag: s.ag,
-        name: s.agent.name,
-        level: s.level,
-        offered: [...s.offered],
-        rules: Object.fromEntries(s.rules),
-        hub: s.hub ? Object.fromEntries(s.hub) : null,
-        remembered: [...s.approved],
-        scopes: s.granted.map((scope) => ({ scope, on: s.scopes.includes(scope) })),
-      })),
+      agents: [...this.#sessions.values()].map((s) => {
+        const timed = this.#timedNow(s);
+        return {
+          ag: s.ag,
+          name: s.agent.name,
+          level: s.level,
+          offered: [...s.offered],
+          rules: Object.fromEntries(this.#rulesNow(s)),
+          hub: s.hub ? Object.fromEntries(s.hub) : null,
+          remembered: [...s.approved],
+          scopes: s.granted.map((scope) => ({ scope, on: s.scopes.includes(scope) })),
+          ...(timed.size > 0 && { timed: Object.fromEntries(timed) }),
+        };
+      }),
       actions: this.#panelActions,
       unverified: !this.#hubVerified,
       canStop: this.#policy.human.stop,
+      ...(waiting.length > 0 && { waiting }),
+      ...(allowMs > 0 && { allowMs }),
     };
   }
 
@@ -1161,6 +1367,9 @@ class ReinsDriver implements Driver {
 
   /** Where an `act` request stands for this agent now (SPEC 12, levels and rules). */
   #verdict(s: Session, def: ActionDef, c: boolean): ActVerdict {
+    // A rule the person set for a time ends by the clock, whether or not a timer fired.
+    const until = s.until.get(def.name);
+    if (until !== undefined && Date.now() >= until) this.#lapseRules();
     const rule = s.rules.get(def.name);
     // An action the hub said it refuses does not come from an honest hub at all.
     const base = s.hub?.get(def.name) === 'deny' ? 'deny' : decideAction(this.#policy, def);
@@ -1200,13 +1409,17 @@ class ReinsDriver implements Driver {
    * (`consent.remember: session`); so does the rule `confirm`. Otherwise an action the
    * person set back to asking would go on running from memory.
    */
-  #setRule(ag: string, action: string, rule: Decision | null): boolean {
+  #setRule(ag: string, action: string, rule: Decision | null, ms?: number): boolean {
     const s = this.#sessions.get(ag);
     const entry = this.#actions.get(action);
     if (!s || !entry || !this.#policy.human.panel) return false;
     let forgot = false;
+    // `allow` for a time: the time is the policy's (`human.allowMs`), whatever was passed, and
+    // there is none on a hub that speaks 0.1 or where the policy offers none.
+    const limit = rule === 'allow' && ms !== undefined && this.#policy.human.allowMs > 0 && !this.#hub01 ? this.#policy.human.allowMs : undefined;
     if (rule === null) {
       forgot = s.approved.delete(action);
+      s.until.delete(action);
       if (!s.rules.delete(action)) {
         // Only an approval was forgotten: nothing the hub or the agent was told changes.
         if (forgot) {
@@ -1220,18 +1433,61 @@ class ReinsDriver implements Driver {
       const base = this.#base(s, entry.def);
       if (base === 'deny') return false;
       if (rule === 'allow' && base === 'confirm' && !allowRulePermitted(entry.def.risk, s.offered)) return false;
-      if (s.rules.get(action) === rule) return false;
+      // The same rule again changes nothing, unless it is `allow` and its time does: a rule
+      // for a time can be set again, for the time or for good.
+      const timedNow = this.#timedNow(s).has(action);
+      if (this.#rulesNow(s).get(action) === rule && (rule !== 'allow' || (limit === undefined && !timedNow))) return false;
       s.rules.set(action, rule);
+      if (limit !== undefined) s.until.set(action, Date.now() + limit);
+      else s.until.delete(action);
       if (rule === 'confirm') s.approved.delete(action);
     }
     // What is kept for the agent's next grant follows the person's last word on this action.
     this.#kept.get(s.cred)?.rules.delete(action);
     this.#keep(s);
-    this.#send('user', { kind: 'rule', a: action, d: rule }, ag);
-    this.#logYou(s, rule === null ? `${action} follows the level again` : `${action} set to ${rule === 'allow' ? 'Allow' : rule === 'confirm' ? 'Ask' : 'Block'}`);
+    this.#send('user', { kind: 'rule', a: action, d: rule, ...(limit !== undefined && { ms: limit }) }, ag);
+    this.#logYou(s, rule === null ? `${action} follows the level again` : `${action} set to ${rule === 'allow' ? `Allow${limit !== undefined ? ` for ${span(limit)}` : ''}` : rule === 'confirm' ? 'Ask' : 'Block'}`);
     this.#refreshIndicator();
-    this.#emit('rule', { agent: { ...s.agent }, action, rule });
+    this.#emit('rule', { agent: { ...s.agent }, action, rule, ...(limit !== undefined && { ms: limit }) });
+    if (limit !== undefined) this.#armLapse();
     return true;
+  }
+
+  /**
+   * Rules the person set for a time end when the time is up, judged by the clock: the rule
+   * goes, the hub and the agent are told as for a rule the person removed, and the action
+   * follows the level again. Called before every decision that could rest on such a rule and
+   * whenever a request arrives; the timer only saves the wait.
+   */
+  #lapseRules(): void {
+    const now = Date.now();
+    let any = false;
+    for (const s of this.#sessions.values()) {
+      for (const [name, until] of [...s.until]) {
+        if (now < until) continue;
+        s.until.delete(name);
+        if (s.rules.get(name) !== 'allow') continue;
+        s.rules.delete(name);
+        any = true;
+        this.#send('user', { kind: 'rule', a: name, d: null }, s.ag);
+        this.#log({ agent: s.agent.name, ag: s.ag, what: `${name}: your Allow rule for a time ended`, outcome: '' });
+        this.#emit('rule', { agent: { ...s.agent }, action: name, rule: null });
+      }
+    }
+    if (any) this.#refreshIndicator();
+    this.#armLapse();
+  }
+
+  #armLapse(): void {
+    if (this.#lapseTimer) clearTimeout(this.#lapseTimer);
+    this.#lapseTimer = null;
+    let first: number | undefined;
+    for (const s of this.#sessions.values()) for (const until of s.until.values()) if (first === undefined || until < first) first = until;
+    if (first === undefined || !this.#domOn) return;
+    this.#lapseTimer = setTimeout(() => {
+      this.#lapseTimer = null;
+      this.#lapseRules();
+    }, Math.min(Math.max(0, first - Date.now()) + 20, 2 ** 31 - 1));
   }
 
   /**
@@ -1415,6 +1671,10 @@ class ReinsDriver implements Driver {
     this.#relayChanged(this.#room.leave(s.chat), false, false);
     this.#drawChat();
     this.#overlay?.cancel(ag);
+    // Its entries in the waiting list end with the grant, also when a new attach of the same
+    // agent replaces it: an approval belongs to one grant, like everything that lets an agent do
+    // more (section 8). The agent is told, where it can be.
+    this.#dropWaiting(ag, true);
     if (!this.#sessions.size) {
       this.#setCursor(false);
       this.#overlay?.clear();
@@ -1427,6 +1687,13 @@ class ReinsDriver implements Driver {
     for (const ag of [...this.#sessions.keys()]) this.#drop(ag, why, notify);
     this.#streams.clear();
     this.#overlay?.cancel();
+    // The link is gone, and with it every session id a ticket was given to.
+    this.#withdrawnBy.clear();
+    for (const withdraw of [...this.#withdraw.values()]) withdraw();
+    if (this.#waiting.length) {
+      this.#waiting = [];
+      this.#waitingChanged();
+    }
   }
 
   #onHumanBurst(): void {
@@ -1453,8 +1720,11 @@ class ReinsDriver implements Driver {
     // From now on, until the page reloads, no agent attaches silently.
     this.#stopped = true;
     this.#stopGen++;
-    // Refuse every pending prompt too, including attach requests not yet granted.
+    // Refuse every pending prompt too, including attach requests not yet granted, and every
+    // request that waits: the agents are told no.
     this.#overlay?.cancel();
+    for (const withdraw of [...this.#withdraw.values()]) withdraw();
+    for (const w of [...this.#waiting]) this.#removeWaiting(w, 'deny');
     this.#motion?.halt();
     for (const s of [...this.#sessions.values()]) this.#revoke(s.ag);
   }
@@ -1463,6 +1733,8 @@ class ReinsDriver implements Driver {
   #revoke(ag: string): void {
     this.#stopped = true;
     this.#overlay?.cancel(ag);
+    // The person ended this grant: what waited for the agent is refused, and it is told so.
+    for (const w of this.#waiting.filter((x) => x.ag === ag)) this.#removeWaiting(w, 'deny');
     if (!this.#sessions.has(ag)) return;
     this.#send('grant', { kind: 'revoked' }, ag);
     this.#drop(ag, 'user');
@@ -1598,11 +1870,16 @@ class ReinsDriver implements Driver {
    * Ask, with at most one pending prompt per agent and MAX_PROMPTS in total (else E_BUSY),
    * and not during a cool-off (else E_RATE). Records the answer for the cool-off; the third
    * explicit refusal in a row of one agent's action prompts revokes its grant.
+   *
+   * The request's time runs from here, when it arrived, not from when its prompt comes up:
+   * the hub and the agent stop waiting by their own clocks, and a prompt that first waited
+   * its turn must not outlast them.
    */
-  async #consent(req: ConsentRequest, owner: string, always = false, extra: { remembers?: boolean; keptWhy?: string } = {}): Promise<'allow' | 'always' | 'no'> {
+  async #consent(req: ConsentRequest, owner: string, o: AskOptions = {}): Promise<Consent> {
     const now = Date.now();
     const cool = req.kind === 'attach' ? this.#attachCoolOff : this.#coolOff.get(owner);
-    if (cool && now < cool.until) throw new ReinsError('E_RATE', `the person refused a recent request; ask again in ${Math.ceil((cool.until - now) / 1000)} s`);
+    // A card the person opened again from the waiting list is not the agent asking again.
+    if (!o.review && cool && now < cool.until) throw new ReinsError('E_RATE', `the person refused a recent request; ask again in ${Math.ceil((cool.until - now) / 1000)} s`);
     if ((this.#asking.get(owner) ?? 0) > 0) throw new ReinsError('E_BUSY', 'a consent prompt for this agent is already pending');
     if (this.#askingTotal >= MAX_PROMPTS) throw new ReinsError('E_BUSY', 'too many consent prompts pending');
     this.#asking.set(owner, (this.#asking.get(owner) ?? 0) + 1);
@@ -1612,23 +1889,48 @@ class ReinsDriver implements Driver {
     // prompt, and none come back when it has gone.
     this.#room.quiet();
     this.#drawChat();
-    let outcome: ConsentOutcome;
+    this.#attention();
+    let a: ConsentAnswer;
     try {
-      outcome = await this.#ask(req, owner, always, extra);
+      a = await this.#ask(req, owner, o);
     } finally {
       const n = (this.#asking.get(owner) ?? 1) - 1;
       if (n > 0) this.#asking.set(owner, n);
       else this.#asking.delete(owner);
       this.#askingTotal--;
       this.#drawChat();
+      this.#attention();
     }
-    if (this.#recordAnswer(req.kind, owner, outcome)) throw new ReinsError('E_CONSENT', 'the user declined three times in a row; access revoked');
-    return outcome === 'allow' || outcome === 'always' ? outcome : 'no';
+    // Withdrawn by the agent itself: for the cool-off that is a prompt nobody answered.
+    const outcome: ConsentOutcome = a.outcome === 'cancel' && this.#withdrawnBy.delete(owner) ? 'timeout' : a.outcome;
+    if (this.#recordAnswer(req.kind, owner, outcome, o.review !== undefined)) throw new ReinsError('E_CONSENT', 'the user declined three times in a row; access revoked');
+    if (a.outcome === 'allow' || a.outcome === 'always') return { answer: a.outcome, ...(a.rules !== undefined && { rules: a.rules }), ...(a.ms !== undefined && { ms: a.ms }) };
+    return { answer: a.outcome === 'later' || a.outcome === 'timeout' ? 'unanswered' : 'no' };
   }
 
-  /** Update the cool-off for an answer; true when it revoked the agent's grant. */
-  #recordAnswer(kind: ConsentRequest['kind'], owner: string, outcome: ConsentOutcome): boolean {
+  /**
+   * How long a request waits for the person: the app's `consent.timeoutMs`, and never longer
+   * than the `consentTimeoutMs` the hub announced in `welcome`. The hub gives the surface
+   * that long for the person (and `reqTimeoutMs` for the way there and back), then answers
+   * the agent `E_TIMEOUT`. Time the app allows beyond it is time in which an answer would
+   * count for a request nobody waits for. A hub limit that is not a positive number is not
+   * one a hub can mean: the default stands in for it, as for the heartbeat.
+   */
+  get #consentMs(): number {
+    const hub = this.#limits.consentTimeoutMs;
+    return Math.min(this.#policy.consent.timeoutMs, typeof hub === 'number' && hub > 0 ? hub : DEFAULT_LIMITS.consentTimeoutMs);
+  }
+
+  /**
+   * Update the cool-off for an answer; true when it revoked the agent's grant. A prompt nobody
+   * answered and one the person put off with "Later" move the cool-off as a timeout always
+   * did (an agent cannot throw card after card) and are no refusal: they do not count toward
+   * the three that revoke a grant. `review`: the person opened the card again themselves;
+   * leaving it unanswered then is nothing the agent did.
+   */
+  #recordAnswer(kind: ConsentRequest['kind'], owner: string, outcome: ConsentOutcome, review = false): boolean {
     if (outcome === 'cancel') return false;
+    if (review && (outcome === 'later' || outcome === 'timeout')) return false;
     let cool: CoolOff | undefined;
     if (kind === 'attach') cool = this.#attachCoolOff;
     else {
@@ -1657,15 +1959,28 @@ class ReinsDriver implements Driver {
     return false;
   }
 
-  async #ask(req: ConsentRequest, owner: string, always: boolean, extra: { remembers?: boolean; keptWhy?: string }): Promise<ConsentOutcome> {
-    const timeoutMs = this.#policy.consent.timeoutMs;
+  /**
+   * Put the request to the person, through the app's consent handler or the driver's own
+   * prompt, and wait until its time is up at the latest. A yes that comes after that is a
+   * timeout, whatever the timers did.
+   */
+  async #ask(req: ConsentRequest, owner: string, o: AskOptions): Promise<ConsentAnswer> {
+    const timeoutMs = Math.max(0, Math.min(this.#consentMs, o.timeoutMs ?? Infinity));
     const custom = this.#o.consent;
     if (custom) {
+      // The request's time runs from now, when it arrived: the handlers are asked one at a
+      // time, and one that waits its turn does not get its time afresh.
+      const until = Date.now() + timeoutMs;
+      let withdrawn = false;
       const run = async (): Promise<ConsentOutcome> => {
+        // Withdrawn, or out of time, while it waited its turn: the handler is not asked.
+        if (withdrawn) return 'cancel';
+        const left = until - Date.now();
+        if (left <= 0) return 'timeout';
         let timer: ReturnType<typeof setTimeout> | undefined;
         // The deadline is a time: `#busy` ends the wait when anything asks after it, so the
         // request is a refusal even where the timer below never fires.
-        const pending = { until: Date.now() + timeoutMs, expire: (): void => {} };
+        const pending = { until, expire: (): void => {} };
         try {
           return await Promise.race([
             Promise.resolve()
@@ -1674,7 +1989,7 @@ class ReinsDriver implements Driver {
             new Promise<ConsentOutcome>((r) => {
               pending.expire = () => r('timeout');
               this.#customAsks.add(pending);
-              timer = setTimeout(() => r('timeout'), timeoutMs);
+              timer = setTimeout(() => r('timeout'), left);
             }),
           ]);
         } catch (e) {
@@ -1691,23 +2006,334 @@ class ReinsDriver implements Driver {
         () => {},
         () => {},
       );
-      return p;
+      // The handler cannot be told to stop asking. A request the hub withdraws (`detach`) is
+      // answered at once, and whatever the handler says afterwards counts for nothing.
+      return new Promise<ConsentAnswer>((resolve) => {
+        const withdraw = (): void => {
+          withdrawn = true;
+          if (this.#withdraw.get(owner) === withdraw) this.#withdraw.delete(owner);
+          resolve({ outcome: 'cancel' });
+        };
+        this.#withdraw.set(owner, withdraw);
+        const settle = (outcome: ConsentOutcome): void => {
+          if (this.#withdraw.get(owner) === withdraw) this.#withdraw.delete(owner);
+          resolve({ outcome });
+        };
+        p.then(settle, () => settle('timeout'));
+      });
     }
     const overlay = this.#overlay;
-    if (!overlay) return 'cancel';
+    if (!overlay) return { outcome: 'cancel' };
     const view: ConsentView = { kind: req.kind, agentName: req.agent.name, agentId: req.agent.id, appName: this.#o.app.name };
     if (req.scopes) view.scopes = req.scopes;
     if (req.action) view.action = { name: req.action.name, description: req.action.description, risk: req.action.risk };
     if (req.args !== undefined) view.args = req.args;
     if (req.reason) view.reason = req.reason;
     if (req.hubVerified === false) view.unverifiedHub = true;
-    if (always && req.kind === 'action') view.always = true;
-    if (extra.remembers && req.kind === 'action') view.remembers = true;
+    if (o.always && req.kind === 'action') view.always = true;
+    if (o.remembers && req.kind === 'action') view.remembers = true;
     if (req.kept && req.kept.length) {
       view.kept = [...req.kept];
-      if (extra.keptWhy) view.keptWhy = extra.keptWhy;
+      if (o.keptWhy) view.keptWhy = o.keptWhy;
     }
+    if (o.later) view.later = true;
+    if (o.review) view.review = o.review;
+    if (o.offers && o.offers.length && req.kind === 'attach') view.offers = o.offers;
+    if (o.offersHeld && o.offersHeld.length && req.kind === 'attach') view.offersHeld = o.offersHeld;
+    if (o.burst && req.kind === 'action') view.burst = o.burst;
+    // Where the person may set a rule on this card, they may set it for a time.
+    if ((view.always || view.offers) && this.#policy.human.allowMs > 0 && !this.#hub01) view.allowMs = this.#policy.human.allowMs;
     return overlay.ask(view, timeoutMs, owner);
+  }
+
+  // ───────── requests that wait ─────────
+
+  /**
+   * Is there a waiting list at all (SPEC 12, "Requests that wait"): the policy gives requests
+   * time to wait, the person has the panel to answer them in and the indicator that leads
+   * there, the prompt is the driver's own (an app's handler cannot be opened again), and the
+   * hub speaks 0.2. Otherwise a prompt nobody answers is a refusal, as it always was. A
+   * request waits only where its agent speaks 0.2 as well (`Session.v02`).
+   */
+  get #waitOn(): boolean {
+    return !this.#hub01 && this.#policy.consent.waitMs > 0 && this.#policy.human.panel && this.#o.indicator !== false && !this.#o.consent && this.#overlay !== null;
+  }
+
+  /** May one more request of this agent join the list: at most three of one agent, twelve in all. */
+  #mayWait(ag: string): boolean {
+    if (!this.#waitOn) return false;
+    this.#sweepWaiting();
+    return this.#waiting.length < WAIT_MAX_TOTAL && this.#waiting.filter((w) => w.ag === ag).length < WAIT_MAX_PER_AGENT;
+  }
+
+  /** What makes an `act` request the same request as one that waits: the action, and its arguments in canonical JSON. */
+  #actKey(a: string, args: unknown): string | undefined {
+    try {
+      const key = canonicalJson({ a, args: args === undefined ? {} : args });
+      return key.length <= WAIT_KEY_MAX ? key : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The entry for the same request of the same agent, if one is in the list. For an attach the
+   * agent is also told by its credential, where the hub said which: a session id that comes
+   * with another credential is another agent.
+   */
+  #waitingFor(ag: string, kind: Waiting['kind'], key: string | undefined, cred?: string): Waiting | undefined {
+    if (key === undefined) return undefined;
+    this.#sweepWaiting();
+    return this.#waiting.find((w) => w.ag === ag && w.kind === kind && w.key === key && (cred === undefined || w.cred === cred));
+  }
+
+  /**
+   * The approved entry a request may use: its ticket names the entry, the agent is the one
+   * that asked (for an attach also the same credential, where the hub said which), and what
+   * it asks is the same. A ticket that is unknown, used, expired or another agent's names
+   * nothing, and the request is then handled as if it carried none.
+   */
+  #approved(p: Record<string, unknown>, ag: string, kind: Waiting['kind'], key: string | undefined, cred = ''): Waiting | undefined {
+    const tk = get(p, 'tk');
+    if (key === undefined || typeof tk !== 'string' || !TICKET_PATTERN.test(tk)) return undefined;
+    this.#sweepWaiting();
+    const w = this.#waiting.find((x) => x.tk === tk);
+    if (!w || !w.approved || w.ag !== ag || w.kind !== kind || w.key !== key) return undefined;
+    if (kind === 'attach' && w.cred !== '' && w.cred !== cred) return undefined;
+    return w;
+  }
+
+  /**
+   * The request joins the list. Returns the error that tells the agent so: `E_WAITING` with
+   * the ticket and how long the request waits. Nothing ran.
+   */
+  #wait(e: Omit<Waiting, 'id' | 'tk' | 'asked' | 'until' | 'approved'>): ReinsError {
+    let tk: string;
+    try {
+      tk = randomToken(16);
+    } catch {
+      // No source of randomness, no ticket: the request ends as it always did.
+      return new ReinsError('E_CONSENT', 'the user did not answer');
+    }
+    const now = Date.now();
+    const w: Waiting = { ...e, id: ++this.#waitSeq, tk, asked: now, until: now + this.#policy.consent.waitMs, approved: false };
+    this.#waiting.push(w);
+    this.#waitingChanged();
+    return this.#waitingError(w);
+  }
+
+  #waitingError(w: Waiting): ReinsError {
+    const ms = Math.max(0, w.until - Date.now());
+    const msg = w.approved ? 'the person approved this request: send it again with its ticket' : 'the request waits for the person at the page; nothing ran';
+    return new ReinsError('E_WAITING', msg, { tk: w.tk, ms });
+  }
+
+  /** Take an entry out of the list. With `answer`, the agent is told (`evt user {kind:"answer"}`). */
+  #removeWaiting(w: Waiting, answer?: 'deny' | 'expired'): void {
+    const i = this.#waiting.indexOf(w);
+    if (i < 0) return;
+    this.#waiting.splice(i, 1);
+    if (answer !== undefined) this.#answer(w, answer);
+    this.#waitingChanged();
+  }
+
+  /**
+   * The requests of one agent leave the list: with its grant, or when the hub withdraws them.
+   * With `tell`, the agent is told `expired` for each (the hub relays it if the agent is still
+   * there), so that an SDK holding a ticket does not wait on it.
+   */
+  #dropWaiting(ag: string, tell = false): void {
+    const gone = this.#waiting.filter((w) => w.ag === ag);
+    if (!gone.length) return;
+    this.#waiting = this.#waiting.filter((w) => w.ag !== ag);
+    if (tell) for (const w of gone) this.#answer(w, 'expired');
+    this.#waitingChanged();
+  }
+
+  /** Tell the agent how its waiting request was answered. Its ticket names the request; an action is named, never its arguments. */
+  #answer(w: Waiting, answer: 'allow' | 'deny' | 'expired'): void {
+    const d: Record<string, unknown> = { kind: 'answer', tk: w.tk, answer };
+    if (w.kind === 'action' && w.action !== undefined) d.a = w.action;
+    this.#send('user', d, w.ag);
+  }
+
+  /**
+   * Entries past their time leave the list, judged by the clock: the agent is told `expired`.
+   * Called whenever the list is looked at; the timer only saves the wait.
+   */
+  #sweepWaiting(): void {
+    const now = Date.now();
+    const gone = this.#waiting.filter((w) => now >= w.until && !w.reviewing);
+    if (!gone.length) return;
+    this.#waiting = this.#waiting.filter((w) => !gone.includes(w));
+    for (const w of gone) {
+      this.#answer(w, 'expired');
+      if (!w.approved) this.#log({ agent: w.agent.name, ag: w.ag, what: w.kind === 'attach' ? 'connect: waited, and nobody answered in time' : `${w.action}: waited, and nobody answered in time`, outcome: '' });
+    }
+    this.#waitingChanged();
+  }
+
+  /** The list changed: the indicator, the panel, the app (`attention`) and the timer for the next entry that ends. */
+  #waitingChanged(): void {
+    this.#refreshIndicator();
+    this.#attention();
+    if (this.#waitTimer) clearTimeout(this.#waitTimer);
+    this.#waitTimer = null;
+    let first: number | undefined;
+    for (const w of this.#waiting) if (first === undefined || w.until < first) first = w.until;
+    if (first === undefined || !this.#domOn) return;
+    this.#waitTimer = setTimeout(() => {
+      this.#waitTimer = null;
+      this.#sweepWaiting();
+    }, Math.min(Math.max(0, first - Date.now()) + 20, 2 ** 31 - 1));
+  }
+
+  /** Tell the app how many prompts are up and how many requests wait, when either number changed. Counts only. */
+  #attention(): void {
+    const now = Date.now();
+    const next: Attention = { asking: this.#askingTotal, waiting: this.#waiting.filter((w) => !w.approved && now < w.until).length };
+    if (next.asking === this.#attended.asking && next.waiting === this.#attended.waiting) return;
+    this.#attended = next;
+    this.#emit('attention', { ...next });
+  }
+
+  #logWaiting(w: Waiting, what: string): void {
+    this.#log({ agent: w.agent.name, ag: w.ag, what, outcome: '', you: true });
+  }
+
+  /**
+   * The person pressed Review on a waiting request: its card comes up again as it was asked,
+   * with every rule a card has. Allow approves the request: the agent is told, and its next
+   * identical request with the ticket runs, once, within the time the entry has left. Deny
+   * refuses it. "Later", or no answer, leaves it in the list.
+   */
+  async #review(id: number): Promise<void> {
+    this.#sweepWaiting();
+    const w = this.#waiting.find((x) => x.id === id);
+    const overlay = this.#overlay;
+    if (!w || w.approved || w.reviewing || !overlay || !this.#waitOn) return;
+    // One card at a time for one agent, and four in all, as for every prompt.
+    if ((this.#asking.get(w.ag) ?? 0) > 0 || this.#askingTotal >= MAX_PROMPTS) return;
+    const o: AskOptions = { later: true, review: { asked: w.asked }, timeoutMs: w.until - Date.now() };
+    let req: ConsentRequest;
+    let def: ActionDef | undefined;
+    const s = this.#sessions.get(w.ag);
+    if (w.kind === 'action') {
+      def = w.action !== undefined ? this.#actions.get(w.action)?.def : undefined;
+      if (!s || !def) return this.#removeWaiting(w);
+      req = { kind: 'action', agent: { ...s.agent }, action: jsonClone(def), args: jsonClone(w.args) };
+      o.always = this.#mayOfferAlways(s, def, w.c === true);
+    } else {
+      const scopes = w.scopes ?? [];
+      req = { kind: 'attach', agent: { ...w.agent }, scopes: [...scopes] };
+      if (w.reason) req.reason = w.reason;
+      if (!this.#hubVerified) req.hubVerified = false;
+      const before = this.#keptFor(w.cred);
+      const lines = this.#keptLines(before, scopes);
+      if (lines.length) req.kept = lines;
+      o.keptWhy = w.cred === '' ? KEPT_UNSURE : KEPT_SAME;
+      Object.assign(o, this.#offersFor(w.offered ?? [DEFAULT_LEVEL], w.hub ?? null, before));
+    }
+    w.reviewing = true;
+    let r: Consent;
+    try {
+      r = await this.#consent(req, w.ag, o);
+    } catch {
+      // The third refusal in a row ended the agent's grant, and its requests with it.
+      r = { answer: 'no' };
+    } finally {
+      w.reviewing = false;
+    }
+    // Gone meanwhile: the grant ended, the hub withdrew it, the person pressed Stop.
+    if (!this.#waiting.includes(w)) return;
+    if (Date.now() >= w.until) return this.#sweepWaiting();
+    const label = agentLabel(w.agent.name, w.ag);
+    if (r.answer === 'allow' || r.answer === 'always') {
+      w.approved = true;
+      if (r.rules !== undefined) w.rules = r.rules;
+      if (r.ms !== undefined) w.ms = r.ms;
+      // "Always allow" sets the person's rule at once, as on any card.
+      if (r.answer === 'always' && w.action !== undefined) this.#setRule(w.ag, w.action, 'allow', r.ms);
+      this.#answer(w, 'allow');
+      this.#logWaiting(w, w.kind === 'attach' ? 'Approved its waiting request to connect' : `Approved ${w.action}, which was waiting`);
+      this.#waitingChanged();
+      overlay.followUp({ text: `Approved. ${label} is told. ${w.kind === 'attach' ? 'It may connect' : `${clip(w.action ?? '', 80)} runs`} when it asks again, before ${hhmm(w.until)}.` });
+    } else if (r.answer === 'no') {
+      this.#logWaiting(w, w.kind === 'attach' ? 'Refused its waiting request to connect' : `Refused ${w.action}, which was waiting`);
+      this.#removeWaiting(w, 'deny');
+      if (s && def && this.#sessions.get(w.ag) === s) this.#afterDeny(s, def);
+    }
+  }
+
+  /** The person pressed Discard on a waiting request, or took back an approval the agent has not used: it is refused, with no card. */
+  #discard(id: number): void {
+    this.#sweepWaiting();
+    const w = this.#waiting.find((x) => x.id === id);
+    if (!w || w.reviewing) return;
+    const what = w.kind === 'attach' ? 'its waiting request to connect' : `${w.action}, which was waiting`;
+    this.#logWaiting(w, w.approved ? `Took back the approval of ${what}` : `Discarded ${what}`);
+    this.#removeWaiting(w, 'deny');
+  }
+
+  /**
+   * What an attach prompt offers to allow without asking each time (SPEC 12, "Offers at
+   * attach"): the actions the policy names for which the person could set the rule `allow` in
+   * the panel, and those left out because what the person tightened for this agent stays.
+   */
+  #offersFor(offered: Level[], hub: Session['hub'], kept: Tightened): Pick<AskOptions, 'offers' | 'offersHeld'> {
+    const names = this.#policy.human.offer;
+    if (!names.length || this.#hub01 || this.#o.consent || !this.#policy.human.panel || this.#o.indicator === false) return {};
+    const actions = [...this.#actions.values()].map((a) => ({ name: a.def.name, risk: a.def.risk, base: stricter(decideAction(this.#policy, a.def), hub ? (hub.get(a.def.name) ?? 'confirm') : 'confirm') }));
+    const free = offeredActions({ offer: names, actions, offered });
+    const now = offeredActions({ offer: names, actions, offered, kept: { level: kept.strict && offered.includes('strict') ? 'strict' : undefined, rules: kept.rules } });
+    const offers = now.map((n) => {
+      const d = this.#actions.get(n)!.def;
+      return { name: d.name, description: d.description, risk: d.risk };
+    });
+    const held = free.filter((n) => !now.includes(n));
+    return { ...(offers.length > 0 && { offers }), ...(held.length > 0 && { offersHeld: held }) };
+  }
+
+  /** Set the offers the person ticked at attach as their rules, now that the grant exists at the hub too. */
+  #applyOffers(s: Session): void {
+    const o = s.offers;
+    if (!o) return;
+    s.offers = undefined;
+    if (this.#sessions.get(s.ag) !== s) return;
+    // What the person tightened wins over an offer, also one they ticked and approved before
+    // they set it: an Ask or a Block for the action, on this grant or kept for the agent, is
+    // not overwritten by a rule `allow`, and the kept rule is not taken away.
+    const kept = this.#keptFor(s.cred);
+    for (const name of o.names) {
+      const held = s.rules.get(name) ?? kept.rules.get(name);
+      if (held === 'confirm' || held === 'deny') {
+        this.#log({ agent: s.agent.name, ag: s.ag, what: `${name}: offer not applied, your ${held === 'deny' ? 'Block' : 'Ask'} rule stays`, outcome: '' });
+        continue;
+      }
+      this.#setRule(s.ag, name, 'allow', o.ms);
+    }
+  }
+
+  /**
+   * After the person refused an action: a notice that says so and offers, in one click each, to
+   * block that action for that agent from now on (it asks less of them, so one click), and,
+   * where the agent may chat, to open the Chat tab addressed to it. It asks nothing.
+   */
+  #afterDeny(s: Session, def: ActionDef): void {
+    const overlay = this.#overlay;
+    if (!overlay || this.#o.consent || this.#o.indicator === false || this.#hub01 || this.#sessions.get(s.ag) !== s) return;
+    const label = agentLabel(s.agent.name, s.ag);
+    const name = clip(def.name, 80);
+    const actions: NonNullable<FollowUp['actions']> = [];
+    if (this.#policy.human.panel && this.#rulesNow(s).get(def.name) !== 'deny') {
+      actions.push({
+        label: 'Block this action',
+        k: 'block',
+        run: () => (this.#setRule(s.ag, def.name, 'deny') ? `Blocked. ${label} can no longer ask for ${name}. You can change this from the "AI connected" indicator.` : undefined),
+      });
+    }
+    if (this.#chatOn && s.scopes.includes('chat')) actions.push({ label: 'Say why in the chat', k: 'chat', run: () => void overlay.openChat(s.ag) });
+    if (actions.length) overlay.followUp({ text: `Denied. ${name} did not run for ${label}.`, actions });
   }
 
   // ───────── requests ─────────
@@ -1718,11 +2344,20 @@ class ReinsDriver implements Driver {
     // The URL and title are looked at whenever a request arrives, not only when the poll's
     // timer fires: a timer may never fire.
     this.#checkNav();
+    // Whatever has a time is looked at when a request arrives: a timer may never fire.
+    this.#lapseRules();
+    this.#sweepWaiting();
     if (m === 'attach') return this.#attach(p, f);
     if (m === 'detach') {
       if (typeof f.ag === 'string') {
-        // Also refuses a prompt still pending for an attach the hub gave up on.
+        // Also refuses a prompt still pending for an attach the hub gave up on (the agent went
+        // away, or the hub's wait ran out), so that a later yes attaches nobody: the driver's
+        // own prompt, a request an app's handler is still asking about, and what waits. A
+        // prompt withdrawn this way counts for the cool-off as one nobody answered.
+        if ((this.#asking.get(f.ag) ?? 0) > 0) this.#withdrawnBy.add(f.ag);
         this.#overlay?.cancel(f.ag);
+        this.#withdraw.get(f.ag)?.();
+        this.#dropWaiting(f.ag, true);
         this.#drop(f.ag, typeof p.why === 'string' ? p.why.slice(0, 16) : 'hub');
       }
       return {};
@@ -1741,6 +2376,8 @@ class ReinsDriver implements Driver {
     // The surface checks for itself, in this order: grant, scope, pause, prompt up, params.
     const s = typeof f.ag === 'string' ? this.#sessions.get(f.ag) : undefined;
     if (!s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
+    // The answer to its attach is out: what the person ticked there is set, and reported, now.
+    this.#applyOffers(s);
     try {
       // `s.scopes` is what is in force now: a scope the person switched off is refused here.
       if (!s.scopes.includes(scope)) throw new ReinsError('E_SCOPE', `grant lacks scope ${scope}`);
@@ -1772,6 +2409,8 @@ class ReinsDriver implements Driver {
   }
 
   async #attach(p: Record<string, unknown>, f: ReqFrame): Promise<{ scopes: Scope[]; ttlMs: number; kept?: KeptSettings }> {
+    // From a hub that speaks 0.1 only what 0.1 has is read: the agent, the scopes, the reason.
+    if (this.#hub01) p = fieldsIn(p, V01.attachParams);
     const ag = f.ag;
     if (typeof ag !== 'string' || ag.length === 0 || ag.length > 64) bad('ag: required');
     const a = get(p, 'agent');
@@ -1781,8 +2420,9 @@ class ReinsDriver implements Driver {
     if (!Array.isArray(requested) || requested.length > 16 || !requested.every((x) => typeof x === 'string')) bad('scopes: expected a list');
     const reasonRaw = optStr(p, 'reason', 2000);
     const reason = reasonRaw === undefined ? undefined : clip(reasonRaw.replace(/\s+/g, ' ').trim(), 240);
-    // `chat` needs a room the person can open: a surface without the panel grants none.
-    const scopes = capScopes(requested as Scope[], this.#policy.scopes).filter((x) => x !== 'chat' || this.#chatOn);
+    // `chat` needs a room the person can open: a surface without the panel grants none. Nor
+    // does one whose hub speaks 0.1: that hub relays no chat message.
+    const scopes = capScopes(requested as Scope[], this.#policy.scopes).filter((x) => x !== 'chat' || (this.#chatOn && !this.#hub01));
     if (!scopes.length) throw new ReinsError('E_SCOPE', 'no requested scope is allowed');
     // A surface holds a bounded number of grants: whatever the hub sends, the person's panel
     // lists no more agents than that. Refused before anybody is asked.
@@ -1797,6 +2437,8 @@ class ReinsDriver implements Driver {
     const hub: Session['hub'] = isObj(said) ? new Map([...this.#actions.keys()].map((name) => [name, hubDecision(said, name)])) : null;
     // Who this is, as far as the surface can tell: the id of the agent's credential, from a
     // hub it verified. Without one, every agent is the same agent to it.
+    // Which version the agent's own link speaks: without a `v` from the hub, 0.1.
+    const v02 = !speaks01(get(p, 'v'));
     const credRaw = get(p, 'cred');
     const cred = this.#hubVerified && typeof credRaw === 'string' && credRaw.length >= 1 && credRaw.length <= 64 ? credRaw : '';
     // What the person tightened for this agent before stays: for its next grant, whichever
@@ -1813,28 +2455,60 @@ class ReinsDriver implements Driver {
     if (cred === '' && beforeLines.length > 0) d = stricter(d, 'confirm');
     if (d === 'deny') throw new ReinsError('E_DENIED', 'attach denied by policy');
     this.#requireOverlay();
+    // What makes an attach request the same request as one that waits: the agent, and the
+    // scopes it would be granted.
+    const key = scopes.join(',');
+    /** What the person chose beside Allow: the offers they ticked, and for how long. */
+    let chosen: { rules?: string[]; ms?: number } = {};
     if (d === 'confirm') {
-      const epoch = this.#epoch;
-      const stopGen = this.#stopGen;
-      const req: ConsentRequest = { kind: 'attach', agent: { ...agent }, scopes: [...scopes] };
-      if (reason) req.reason = reason;
-      if (!this.#hubVerified) req.hubVerified = false;
-      if (beforeLines.length) req.kept = beforeLines;
-      const keptWhy = cred === '' ? 'This page cannot tell whether this is an agent you restricted before. What you set then stays for this one:' : 'What you set for this agent before stays:';
-      const answer = await this.#consent(req, ag, false, { keptWhy });
-      if (epoch !== this.#epoch) throw new ReinsError('E_GONE', 'connection closed');
-      if (answer === 'no' || stopGen !== this.#stopGen) throw new ReinsError('E_CONSENT', 'the user declined');
+      const ticket = this.#approved(p, ag, 'attach', key, cred);
+      // The same request waits already: no second card, and the same ticket again.
+      const same = ticket ? undefined : this.#waitingFor(ag, 'attach', key, cred);
+      if (same) throw this.#waitingError(same);
+      if (ticket) {
+        // The person approved this very request in the waiting list: it goes ahead without a
+        // prompt, and the approval is used up.
+        if (ticket.rules !== undefined) chosen.rules = ticket.rules;
+        if (ticket.ms !== undefined) chosen.ms = ticket.ms;
+        this.#removeWaiting(ticket);
+      } else {
+        const epoch = this.#epoch;
+        const stopGen = this.#stopGen;
+        const req: ConsentRequest = { kind: 'attach', agent: { ...agent }, scopes: [...scopes] };
+        if (reason) req.reason = reason;
+        if (!this.#hubVerified) req.hubVerified = false;
+        if (beforeLines.length) req.kept = beforeLines;
+        const later = v02 && this.#mayWait(ag);
+        const r = await this.#consent(req, ag, { keptWhy: cred === '' ? KEPT_UNSURE : KEPT_SAME, later, ...this.#offersFor(offered, hub, before) });
+        if (epoch !== this.#epoch) throw new ReinsError('E_GONE', 'connection closed');
+        if (stopGen !== this.#stopGen) throw new ReinsError('E_CONSENT', 'the user declined');
+        if (r.answer === 'unanswered') {
+          // Nobody answered in time, or the person put it off: the request waits in the list,
+          // where there is one and it has room. The agent is told so, with its ticket.
+          if (later && this.#mayWait(ag) && !this.#waitingFor(ag, 'attach', key, cred)) {
+            this.#log({ agent: agent.name, ag, what: 'connect', outcome: 'E_WAITING' });
+            throw this.#wait({ kind: 'attach', ag, cred, agent: { ...agent }, key, scopes: [...scopes], ...(reason !== undefined && { reason }), offered: [...offered], hub });
+          }
+          throw new ReinsError('E_CONSENT', 'the user did not answer');
+        }
+        if (r.answer === 'no') throw new ReinsError('E_CONSENT', 'the user declined');
+        chosen = r;
+      }
       // Re-check after the wait: the indicator must be visible when the grant starts.
       this.#requireOverlay();
       if (full()) throw new ReinsError('E_BUSY', 'too many agents are attached to this page');
     }
-    if (this.#sessions.has(ag)) this.#drop(ag, 'replaced', false);
+    if (this.#sessions.has(ag)) {
+      // A prompt of the old grant that this attach withdraws counts for the cool-off as one nobody answered.
+      if ((this.#asking.get(ag) ?? 0) > 0) this.#withdrawnBy.add(ag);
+      this.#drop(ag, 'replaced', false);
+    }
     // A new grant, also one that replaces another. What let the agent do more ended with the
     // old one: the level is `ask` again, there are no `allow` rules and no remembered
     // approvals. What the person tightened stays: Strict, their Ask and Block rules, the
     // scopes they switched off. Read again now: they may have changed something while asked.
     const kept = this.#keptFor(cred);
-    const session: Session = { ag, agent, scopes, granted: [...scopes], level: DEFAULT_LEVEL, offered, hub, rules: new Map(), nodes: null, rev: -1, subs: new Set(), sent: new Map(), approved: new Set(), chat: {}, cred };
+    const session: Session = { ag, agent, scopes, granted: [...scopes], level: DEFAULT_LEVEL, offered, hub, rules: new Map(), until: new Map(), runs: new Map(), nodes: null, rev: -1, subs: new Set(), sent: new Map(), approved: new Set(), chat: {}, cred, v02 };
     const stays: KeptSettings = {};
     if (kept.strict && offered.includes('strict')) {
       session.level = 'strict';
@@ -1854,6 +2528,14 @@ class ReinsDriver implements Driver {
     }
     this.#sessions.set(ag, session);
     this.#keep(session);
+    // What the person ticked on the prompt becomes their rule `allow` for each action, under
+    // the conditions of every such rule. Not yet: the hub has no grant to record them for
+    // until it has this request's answer. They are set right after that, and at the latest
+    // when the agent's first request arrives, so before any action could run under them.
+    if (chosen.rules && chosen.rules.length) {
+      session.offers = { names: [...chosen.rules], ...(chosen.ms !== undefined && { ms: chosen.ms }) };
+      this.#later(() => this.#applyOffers(session), 0);
+    }
     // Who hears whom: the stricter of this page's policy and the hub's, which the hub sends
     // with every attach. A hub that sends none is taken to relay nothing.
     const hubRelay = get(p, 'chatRelay');
@@ -1875,7 +2557,8 @@ class ReinsDriver implements Driver {
     this.#emit('attach', { agent: { ...agent }, scopes: [...session.scopes] });
     // The hub is told with the answer, so that the grant never exists there without them:
     // `scopes` are the scopes granted, `kept` what stays of the person's earlier settings.
-    return anyKept ? { scopes, ttlMs: this.#policy.ttlMs, kept: stays } : { scopes, ttlMs: this.#policy.ttlMs };
+    // (A hub that speaks 0.1 has no `kept`: what stays holds here all the same.)
+    return anyKept && !this.#hub01 ? { scopes, ttlMs: this.#policy.ttlMs, kept: stays } : { scopes, ttlMs: this.#policy.ttlMs };
   }
 
   // ───────── method handlers ─────────
@@ -2185,21 +2868,52 @@ class ReinsDriver implements Driver {
     // that lets the action run is no such answer.
     let approved = false;
     let record = false;
-    let by: CommandNote['by'] = v.outcome === 'run' && v.by !== 'policy' ? v.by : undefined;
-    if (v.outcome === 'prompt') {
-      if (remembered(v)) by = 'remembered';
-      else {
+    let by: CommandNote['by'] = v.outcome === 'run' && v.by !== 'policy' ? v.by : v.outcome === 'prompt' && remembered(v) ? 'remembered' : undefined;
+    // What makes this request the same request as one that waits: the action and its arguments.
+    const key = this.#actKey(a, args);
+    // The rate cap (SPEC 12): a run whose prompt was waived, by the person's rule, by the level
+    // or by an approval the surface remembers, is counted. When the action has run as often
+    // as the policy lets it go unasked, this call asks, and the card says why.
+    let burst: NonNullable<ConsentView['burst']> | undefined;
+    const cap = this.#hub01 ? false : this.#policy.human.burst;
+    if (by !== undefined && cap !== false) {
+      const step = burstStep(s.runs.get(a) ?? [], Date.now(), cap);
+      if (step.ask) burst = { n: step.n, perMs: cap.perMs, by: by === 'level' || by === 'remembered' ? by : 'rule', ...(by === 'level' && { level: s.level }) };
+      else s.runs.set(a, step.runs);
+    }
+    if ((v.outcome === 'prompt' && by === undefined) || burst) {
+      const ticket = this.#approved(p, s.ag, 'action', key);
+      // The same request waits already: no second card, and the same ticket again.
+      const same = ticket ? undefined : this.#waitingFor(s.ag, 'action', key);
+      if (same) throw this.#waitingError(same);
+      if (ticket) {
+        // The person approved this very request in the waiting list: it runs without a
+        // prompt, once. The approval is used up, and is not remembered.
+        this.#removeWaiting(ticket);
+      } else {
         const req: ConsentRequest = { kind: 'action', agent: { ...s.agent }, action: jsonClone(entry.def), args: jsonClone(args) };
+        const later = key !== undefined && s.v02 && this.#mayWait(s.ag);
         // Where the approval will be remembered, the card says so before the person gives it.
-        const answer = await this.#consent(req, s.ag, this.#mayOfferAlways(s, entry.def, c), { remembers: remembers && v.remember === true && !c });
+        const r = await this.#consent(req, s.ag, burst ? { later, burst } : { always: this.#mayOfferAlways(s, entry.def, c), remembers: remembers && v.remember === true && !c, later });
         if (this.#sessions.get(s.ag) !== s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
-        if (answer === 'no') throw new ReinsError('E_CONSENT', 'the user declined');
-        if (answer === 'always') this.#setRule(s.ag, a, 'allow');
-        approved = true;
-        by = 'person';
+        if (r.answer === 'no') {
+          this.#afterDeny(s, entry.def);
+          throw new ReinsError('E_CONSENT', 'the user declined');
+        }
+        if (r.answer === 'unanswered') {
+          // Nobody answered in time, or the person put it off: the request waits in the list,
+          // where there is one and it has room. The agent is told so, with its ticket.
+          if (later && this.#mayWait(s.ag) && !this.#waitingFor(s.ag, 'action', key)) throw this.#wait({ kind: 'action', ag: s.ag, cred: s.cred, agent: { ...s.agent }, key: key!, action: a, args: jsonClone(args), c });
+          throw new ReinsError('E_CONSENT', 'the user did not answer');
+        }
+        if (r.answer === 'always') this.#setRule(s.ag, a, 'allow', r.ms);
         // Remembered only where it can answer a later request: one the hub does not mark.
-        record = remembers && v.remember === true && !c;
+        record = !burst && remembers && v.remember === true && !c;
       }
+      approved = true;
+      by = 'person';
+      // The person said yes to the call that the cap asked about: the count starts again.
+      if (burst) s.runs.delete(a);
     }
     return this.#queue.push(async () => {
       // The action the person just approved may run while another agent's prompt is up;
@@ -2212,6 +2926,10 @@ class ReinsDriver implements Driver {
       // Without an approval of its own, it runs only if it would still run without asking.
       if (!approved && now.outcome === 'prompt' && !remembered(now)) throw new ReinsError('E_BUSY', 'the permission for this action changed while the request waited; send it again');
       if (by !== undefined) note.by = by;
+      // It runs now: an entry in the waiting list for this same request has been overtaken
+      // (the person set a rule meanwhile, say) and goes, with nothing left to answer.
+      const overtaken = this.#waitingFor(s.ag, 'action', key);
+      if (overtaken && !overtaken.reviewing) this.#removeWaiting(overtaken);
       this.#keepChatFocus();
       let r: unknown;
       // What the app's handler puts into the focused field while it runs was chosen by the

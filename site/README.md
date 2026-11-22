@@ -70,12 +70,15 @@ dist/                the built site (ignored by git)
    `requirementTests`, `vectorFiles`, `errorCodes`, `methods`, `scopes`, `levels`,
    `mcpTools` (the rows of the tool table in the specification), `commands` (the `bin`
    entries of `package.json`), `securityRules`, `threats` (the rows of the threat table)
-   and `bundleKit` (the size of the bundle).
+   `bundleKit` (the size of the bundle), and `protocol`, `versions` and `package`: the
+   protocol version the built package speaks (`PROTOCOL_VERSION`), the versions it lists
+   in `challenge.v` (`SUPPORTED_VERSIONS`), and its package version. The footer and the
+   home page take them from there too, so a new version changes no page by hand.
 3. **Collects pages.**
    - every `wiki/<section>/<page>.md`;
    - the canonical documents, rendered from their real files and listed in
      `site.config.mjs`: `docs/SPEC.md`, `docs/SECURITY.md`, `docs/CHAT.md`,
-     `docs/ELECTRON.md`, `conformance/README.md`, and the READMEs of
+     `docs/ELECTRON.md`, `conformance/README.md`, `CHANGELOG.md`, and the READMEs of
      `integrations/claude-code`, `integrations/chat-serve` and `integrations/hermes-desktop`.
      A link to one of these files from any page becomes a link to its page on the site;
    - one page per file in `conformance/vectors/`, generated from the JSON.
@@ -104,6 +107,7 @@ include is a line of its own and reads as a comment on GitHub.
 |---|---|
 | `<!-- @table file="docs/SPEC.md" under="9. Methods" n="1" has="chat.say" -->` | The n-th table under that heading of that file. |
 | `<!-- @code file="README.md" under="Install" n="1" has="npm install" -->` | The n-th code block under that heading. |
+| `<!-- @section file="CHANGELOG.md" under="0.2.0" level="3" has="E_WAITING" -->` | Everything under that heading, without the heading. `level` moves its own headings so that the highest becomes that level. |
 | `<!-- @cli name="reins-hub" -->` | What the built command prints for `--help`. Also `reins`, `reins-mcp`, `reins-tools`, `reins-electron`. |
 | `<!-- @presets -->`, `<!-- @rates -->` | The three policy profiles, from `POLICY_PRESETS` of the built package. |
 | `<!-- @bundles -->` | The files in `dist/bundle` with their sizes in this build. |

@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/offensiveadhd/reins/actions/workflows/ci.yml"><img src="https://github.com/offensiveadhd/reins/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/protocol-0.1-blue" alt="Protocol 0.1">
+  <img src="https://img.shields.io/badge/protocol-0.2-blue" alt="Protocol 0.2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License: Apache-2.0"></a>
 </p>
 
@@ -30,20 +30,21 @@ and a kiosk can lock it down to a fixed allowlist.
 ## See it run
 
 <p align="center">
-  <a href="docs/media/reins-demo.mp4"><img src="docs/media/reins-demo.gif" width="800" alt="A 30-second film of the Brew Kiosk demo. The page asks before the agent Barista AI may attach, and the person allows it. The agent adds a latte and two mochas and types a name. The person presses Pause, and the agent's next two commands come back refused. Placing the order waits for the person, who allows it, and the order is placed. The person presses Stop, and the agent's access is gone."></a>
+  <a href="docs/media/reins-demo.mp4"><img src="docs/media/reins-demo.gif" width="800" alt="A 45-second film of the Brew Kiosk demo. The page asks before the agent Barista AI may attach and offers to let it place orders without asking; the person leaves that unticked and allows. The agent adds a latte and two mochas, types a name and shows a chart. Placing the order asks the person, who presses Later; the indicator shows 1 waiting. In the panel the person sees the waiting request and the levels, presses Review, then Allow. The agent asks again with its ticket and the order is placed. The person presses Stop, and the agent's access is gone."></a>
 </p>
 
 One real session of the Brew Kiosk demo in this repository, recorded in Chromium. The
-agent works through the hub, and Allow, Pause, Resume and Stop are real clicks. Select
-the picture for the [full-size video](docs/media/reins-demo.mp4) (1080p, no sound). To
-run it yourself, see [Try the demo](#try-the-demo). How the film was made is in
-[docs/media/film](docs/media/film).
+agent works through the hub, and Allow, Later, Review and Stop are real clicks; placing
+the order is one SDK call, which waits while the person decides and runs once they allow
+it. Select the picture for the [full-size video](docs/media/reins-demo.mp4) (1080p, no
+sound). To run it yourself, see [Try the demo](#try-the-demo). How the film was made is
+in [docs/media/film](docs/media/film).
 
 <details>
 <summary>Five moments as stills</summary>
 
 <p align="center">
-  <img src="docs/media/demo-reel.svg" width="800" alt="Five moments from the Brew Kiosk demo: the page asks before an agent may attach; the agent moves its cursor and shows a toast and a highlight; the order is filled in and a chart is shown; a sensitive action waits for the person; Pause and Stop stay reachable above a modal dialog.">
+  <img src="docs/media/demo-reel.svg" width="800" alt="Five moments from the Brew Kiosk demo: the attach card offers one action to allow without asking, unticked; the panel's Permissions tab shows a request waiting for the person and the four levels; after a refusal a notice says the action did not run and offers to block it; a sensitive action's card has Deny, Later, Always allow and Allow; the indicator reads 1 waiting beside Pause and Stop.">
 </p>
 
 </details>
@@ -117,7 +118,7 @@ npm i github:offensiveadhd/reins
 From a tarball, built once in a checkout of this repository with `npm pack`:
 
 ```bash
-npm i ../reins/offensiveadhd-reins-0.1.0.tgz
+npm i ../reins/offensiveadhd-reins-0.2.0.tgz
 ```
 
 For a static page with no build step, copy one file out of the package and import it:
@@ -486,14 +487,14 @@ What the run looks like:
 
 | | |
 |---|---|
-| ![The page asks before the agent may attach](docs/demo/1-attach-consent.jpg) | ![The agent's cursor, a toast and a highlight](docs/demo/2-cursor-toast-highlight.jpg) |
-| The page asks before an agent may attach. | The agent's cursor, a captioned toast, a highlight. |
-| ![Order filled in, chart shown, pointer stream circling the total](docs/demo/3-order-chart-pointer-stream.jpg) | ![The page asks before a sensitive action](docs/demo/4-action-consent.jpg) |
-| Order filled in, chart sent from a file, the live pointer stream circling the total. | A sensitive action waits for the person. |
+| ![The page asks before the agent may attach, and offers one action to allow without asking](docs/demo/1-attach-consent-offer.jpg) | ![The panel's Permissions tab: a request waiting for the person, and the four levels](docs/demo/2-panel-waiting-and-levels.jpg) |
+| The page asks before an agent may attach. Under "Without asking each time" it offers `order.submit`; nothing is ticked for the person. | The panel, opened from the indicator: the request that waits, with Review and Discard, and how much the agent asks (Strict, Ask, Auto, Bypass). |
+| ![After a refusal: the action did not run, with Block this action](docs/demo/3-after-deny-notice.jpg) | ![A sensitive action's card: Deny, Later, Always allow, Allow](docs/demo/4-action-consent-later.jpg) |
+| After Deny, a notice says the action did not run and offers to block it. | A sensitive action asks. Later puts it in the waiting list; nothing runs. |
 
-The indicator stays reachable when the app opens a modal dialog:
+With a request waiting, the indicator says so, next to Pause and Stop:
 
-![Indicator with Pause and Stop above a modal dialog](docs/demo/5-indicator-over-modal-dialog.jpg)
+![The indicator reading 1 waiting, with Pause and Stop](docs/demo/5-indicator-waiting.jpg)
 
 ## Policy profiles
 
@@ -555,6 +556,14 @@ switches, and a list of what the agent has done.
   script that runs in the page itself, whichever of the two loads first: keep such
   script out, or adopt an Electron app so that the driver has a world of its own
   ([what Reins does not protect against](docs/SECURITY.md#what-reins-does-not-protect-against)).
+- **A request you missed waits.** A prompt nobody answers, or that you put off with
+  "Later", is not refused: it waits ten minutes in the panel (the indicator shows how
+  many wait), where Review shows it again as it was asked. Once you allow it there, the
+  agent is told and the request runs when it asks again. Nothing runs meanwhile.
+- **Fewer prompts, when you say so.** An app can offer actions on the attach prompt, each
+  unticked ("Without asking each time"). An Allow rule can be set for 15 minutes instead
+  of the whole session. After a Deny, one click blocks that action for that agent. And
+  an action that runs unasked more than 20 times in ten minutes asks again.
 - **Capped by the app and the hub.** `policy.human.levels` lists the levels on offer
   (`strict` and `ask` always are; the kiosk profile offers no other), and
   `human.panel: false` removes the panel. The hub's policy caps the page's, the hub
@@ -740,9 +749,10 @@ CI runs all of these on Ubuntu and Windows.
 
 ## Status
 
-Protocol 0.1, package 0.1.0. This is a first version: the wire format may change
-before 1.0, and a version change is announced in the handshake (see section 16 of the
-spec). The package is marked `private` so it cannot be published to a registry by
+Protocol 0.2, package 0.2.0. The wire format may change before 1.0, and a version change
+is announced in the handshake: this version still speaks protocol 0.1 with a hub, a page or
+an agent that knows no other (see section 16 of the spec). What changed is in
+[CHANGELOG.md](CHANGELOG.md). The package is marked `private` so it cannot be published to a registry by
 accident; remove that line when you decide where it should be published.
 
 ## License

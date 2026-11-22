@@ -179,4 +179,47 @@ describe('an adopted page and the injector', () => {
     expect(text.startsWith('var ReinsAdopt = {};\n;ReinsAdopt.start({')).toBe(true);
     expect(JSON.parse(text.slice(text.indexOf('start(') + 6, -2))).toEqual({ binding: BINDING, deliver: DELIVER, app: { id: 'a', name: 'A' }, mode: 'link' });
   });
+
+  it('passes on how many requests ask or wait in a page, as numbers, and says zero when the page goes away', async () => {
+    const browser = new FakeBrowser([{ targetId: 'T1', type: 'page', url: 'app://notes/index.html', title: 'Notes' }]);
+    const cdp = new Cdp(browser.transport);
+    const seen: { origin: string; asking: number; waiting: number; front: boolean }[] = [];
+    const adoption = await adopt({
+      cdp,
+      pageSource: '/* the bundle */',
+      app: { id: 'notes-app', name: 'Notes app' },
+      connect: { link: () => true },
+      attention: (page, n) => seen.push({ origin: page.origin, ...n }),
+    });
+    closers.push(() => {
+      adoption.close();
+      cdp.close();
+    });
+    const session = browser.calls.find((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument')!.sessionId!;
+    const world = browser.world(session, 'app://notes');
+    // Before the document said hello it is no page of this adoption: nothing is passed on.
+    browser.bindingCalled(session, world, BINDING, { op: 'attention', asking: 1, waiting: 0, front: false });
+    browser.bindingCalled(session, world, BINDING, { op: 'hello', href: 'app://notes/index.html', title: 'Notes' });
+    browser.bindingCalled(session, world, BINDING, { op: 'attention', asking: 1, waiting: 0, front: false });
+    browser.bindingCalled(session, world, BINDING, { op: 'attention', asking: 0, waiting: 2, front: true });
+    // What is not a count is none, and a text is never passed on.
+    browser.bindingCalled(session, world, BINDING, { op: 'attention', asking: 'an agent wrote this', waiting: -4, front: 'yes' });
+    // A call from a world this adoption did not make is not the driver's.
+    const other = browser.world(session, 'app://notes', 'some-other-world');
+    browser.bindingCalled(session, other, BINDING, { op: 'attention', asking: 9, waiting: 9, front: false });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seen).toEqual([
+      { origin: 'app://notes', asking: 1, waiting: 0, front: false },
+      { origin: 'app://notes', asking: 0, waiting: 2, front: true },
+      { origin: 'app://notes', asking: 0, waiting: 0, front: false },
+    ]);
+    // The document goes away with a request still waiting in it.
+    browser.bindingCalled(session, world, BINDING, { op: 'attention', asking: 0, waiting: 1, front: false });
+    browser.event('Runtime.executionContextDestroyed', { executionContextId: world }, session);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seen.slice(3)).toEqual([
+      { origin: 'app://notes', asking: 0, waiting: 1, front: false },
+      { origin: 'app://notes', asking: 0, waiting: 0, front: false },
+    ]);
+  });
 });

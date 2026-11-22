@@ -54,7 +54,7 @@ function shop(ran: string[] = []) {
   };
 }
 const attach = (hub: FakeHub, ag = 'a1', name = 'Claude') =>
-  hub.req('attach', { agent: { id: ag, name }, scopes: ['observe', 'act', 'ui', 'cursor', 'show'], levels: ALL, decisions: Object.fromEntries(hub.d.manifest.actions.map((a) => [a.name, 'allow'])), cred: `cred-${ag}` }, { ag });
+  hub.req('attach', { agent: { id: ag, name }, scopes: ['observe', 'act', 'ui', 'cursor', 'show'], levels: ALL, decisions: Object.fromEntries(hub.d.manifest.actions.map((a) => [a.name, 'allow'])), cred: `cred-${ag}`, v: '0.2' }, { ag });
 /** A page style, as the page's own stylesheet would set it. */
 function pageCss(css: string): HTMLStyleElement {
   const st = document.createElement('style');
@@ -738,6 +738,7 @@ describe('round 2: keys that could be typing meant for the page never approve', 
       tab();
       tab();
       tab();
+      tab();
       expect(focusOf()).toBe(cardBtn('Allow'));
       await armed();
       activate('Enter');
@@ -778,6 +779,7 @@ describe('round 2: keys that could be typing meant for the page never approve', 
     const p = code(h.req('act', { a: 'order.submit' }));
     await armed();
     tab(); // Deny
+    tab(); // Later
     tab(); // Always allow
     tab(); // Allow
     expect(focusOf()).toBe(cardBtn('Allow'));

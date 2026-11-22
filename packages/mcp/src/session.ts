@@ -207,7 +207,7 @@ export async function startSession(options: SessionOptions = {}): Promise<Sessio
     },
   });
   const [a, b] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'reins-session', version: '0.1.0' });
+  const client = new Client({ name: 'reins-session', version: '0.2.0' });
   await Promise.all([server.connect(a), client.connect(b)]);
 
   const secret = randomToken(32);

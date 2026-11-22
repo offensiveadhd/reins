@@ -16,7 +16,8 @@ jobs:
   test:
     name: ${{ matrix.os }}, Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # The Windows job needs about 14 minutes for the whole suite; the limit leaves room to grow.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

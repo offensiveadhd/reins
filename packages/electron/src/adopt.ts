@@ -98,6 +98,12 @@ export interface AdoptOptions {
   match?(target: { type: string; url: string; title: string }): boolean;
   /** One line per thing worth telling the person who started this. Page URLs are not among them: an origin is. */
   log?(line: string): void;
+  /**
+   * Told how many consent prompts are up and how many requests wait in a page, and whether
+   * its window has the focus, whenever that changes; with zeros when the page goes away.
+   * Counts only: nothing an agent wrote.
+   */
+  attention?(page: AdoptedPage, counts: { asking: number; waiting: number; front: boolean }): void;
   /** The lease given to each document (page.ts). Default 10 s. For tests. */
   leaseMs?: number;
 }
@@ -304,6 +310,11 @@ export async function adopt(options: AdoptOptions): Promise<Adoption> {
     }
     const page = s.live.get(context);
     if (page === undefined) return;
+    if (m.op === 'attention') {
+      const count = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n >= 0 ? Math.min(n, 99) : 0);
+      options.attention?.(page, { asking: count(m.asking), waiting: count(m.waiting), front: m.front === true });
+      return;
+    }
     if (m.op === 'status') {
       if (typeof m.text === 'string') log(`page ${page.origin}: ${m.text.slice(0, 200)}`);
       return;
@@ -376,6 +387,7 @@ export async function adopt(options: AdoptOptions): Promise<Adoption> {
       case 'Target.detachedFromTarget': {
         const id = p['sessionId'];
         if (typeof id !== 'string') return;
+        for (const was of sessions.get(id)?.live.values() ?? []) options.attention?.(was, { asking: 0, waiting: 0, front: false });
         sessions.delete(id);
         dropWhere((c) => c.session === id);
         return;
@@ -402,12 +414,15 @@ export async function adopt(options: AdoptOptions): Promise<Adoption> {
       case 'Runtime.executionContextDestroyed': {
         const id = p['executionContextId'];
         s.contexts.delete(id);
+        const was = s.live.get(id);
+        if (was !== undefined) options.attention?.(was, { asking: 0, waiting: 0, front: false });
         s.live.delete(id);
         dropWhere((c) => c.session === s.id && c.context === id);
         return;
       }
       case 'Runtime.executionContextsCleared':
         s.contexts.clear();
+        for (const was of s.live.values()) options.attention?.(was, { asking: 0, waiting: 0, front: false });
         s.live.clear();
         dropWhere((c) => c.session === s.id);
         return;

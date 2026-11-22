@@ -290,10 +290,10 @@ export class RawConn {
         .then(
           (r) => {
             if (r === NO_ANSWER) return;
-            if (r instanceof WireError) this.send({ t: 'res', re: f.id, ok: false, e: { code: r.code, msg: r.message } });
+            if (r instanceof WireError) this.send({ t: 'res', re: f.id, ok: false, e: { code: r.code, msg: r.message, ...(r.data !== undefined && { data: r.data }) } });
             else this.send(r === undefined ? { t: 'res', re: f.id, ok: true } : { t: 'res', re: f.id, ok: true, r });
           },
-          (e: unknown) => this.send({ t: 'res', re: f.id, ok: false, e: { code: e instanceof WireError ? e.code : 'E_INTERNAL', msg: String((e as Error).message ?? e) } }),
+          (e: unknown) => this.send({ t: 'res', re: f.id, ok: false, e: { code: e instanceof WireError ? e.code : 'E_INTERNAL', msg: String((e as Error).message ?? e), ...(e instanceof WireError && e.data !== undefined && { data: e.data }) } }),
         )
         .catch(() => {});
       return;
@@ -362,11 +362,12 @@ export class RawConn {
 /** Return this from a request handler to leave the request unanswered. */
 export const NO_ANSWER = Symbol('no answer');
 
-/** Throw or return this from a request handler to answer with an error. */
+/** Throw or return this from a request handler to answer with an error; `data` goes with it as `e.data`. */
 export class WireError extends Error {
   constructor(
     readonly code: string,
     msg = code,
+    readonly data?: unknown,
   ) {
     super(msg);
   }

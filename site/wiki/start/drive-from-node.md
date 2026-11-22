@@ -52,6 +52,7 @@ kiosk.rules;                 // the person's rules for single actions, by name
 kiosk.grant.scopes;          // the scopes in force: it follows the person's switches
 kiosk.on('user', (e) => {}); // { kind: 'level', level }, { kind: 'rule', a, d }, { kind: 'relay', on }
 kiosk.on('grant', (e) => {}); // { kind: 'scopes', scopes }: not the end of the grant
+kiosk.on('answer', (e) => {}); // the person answered a request of yours that waited: { tk, answer, a? }
 ```
 
 None of this is on the prompt card. Under `auto` an action tagged `[confirm]` may run unasked, and a rule may block an action that has no tag. The answer to the request is the truth. See [Permission levels](../concepts/permission-levels.md).
@@ -92,6 +93,7 @@ The codes are listed in [Error codes](../reference/error-codes.md), and [Trouble
 
 - `E_PAUSED`: the person paused control. Reading still works; wait and try again.
 - `E_CONSENT`: the person refused, or blocked the action in the panel. After a refusal on a prompt the same request is answered `E_RATE` for a while, a cool-off that doubles with each further refusal.
+- `E_WAITING` (0.2): the person has not answered yet, and the request waits in their window with a ticket. Nothing ran. By default `act` and `attach` wait for the answer for you and repeat the request once it is allowed, so you see this code only with `wait: false`, or as a `WaitingError` when the time is up. See [Requests that wait](../concepts/waiting-requests.md).
 - `E_SCOPE`: the grant lacks the scope, or the person switched it off. `grant.scopes` says which are in force.
 - `E_NOT_ATTACHED`: there is no live grant. The person pressed Stop, the grant expired, or the page reloaded. Attach again.
 
@@ -99,7 +101,7 @@ An error thrown by `connect` itself while the handshake was running comes from a
 
 ## How long a request waits
 
-A request waits `reqTimeoutMs` (15 s by default) for its answer. Where a consent prompt may be involved, `surface.attach` and `act`, the agent waits 2 × `reqTimeoutMs` + `consentTimeoutMs`, 90 s with the default limits, so that the hub's answer, not the agent's own timer, says how a slow prompt ended.
+A request waits `reqTimeoutMs` (15 s by default) for its answer. Where a consent prompt may be involved, `surface.attach` and `act`, the agent waits 2 × `reqTimeoutMs` + `consentTimeoutMs`, 90 s with the default limits, so that the hub's answer, not the agent's own timer, says how a slow prompt ended. A prompt nobody answers ends inside that wait: as `E_CONSENT`, or, in protocol 0.2 and where the request can wait, as `E_WAITING`, after which the SDK waits for the person's answer by default, up to ten minutes (`handle.act(action, args, { wait })`).
 
 `E_TIMEOUT` on an attach or an action means the page did not answer within the hub's wait. Treat it as a prompt nobody answered: ask the person to bring the page to the front, then ask again. The prompt can still be on the page, and a request approved there later still takes effect. Before repeating an action that is not safe to run twice, observe whether it ran.
 

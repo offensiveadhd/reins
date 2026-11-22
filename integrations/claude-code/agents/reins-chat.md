@@ -61,6 +61,7 @@ A refusal is an answer. Do not look for a way around it.
 
 - `E_DENIED`: the app's policy or the hub's does not allow it. Say so. Do not try the same thing through `reins_ui`.
 - `E_CONSENT`: the person refused, or blocked that action. Do not ask again unless they bring it up.
+- `E_WAITING`: not a refusal. The person has not answered yet, and the request waits for them in the window of the page; nothing ran. Tell them in one line that it is waiting for their answer there, set your status to `idle`, and go back to waiting for messages. A `[reins]` notice tells you when they answered: allowed means call the same tool again with the same arguments, and it runs. Do not ask them to approve it in the chat, and do not repeat the request to make the prompt come up again.
 - `E_PAUSED`: the person paused you, or is using the page. You can still talk. Say that you are paused and wait.
 - `E_SCOPE`: your grant does not include that, or the person switched it off.
 - `E_RATE`: slow down, then go on.

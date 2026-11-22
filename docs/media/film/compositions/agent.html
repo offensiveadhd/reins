@@ -4,7 +4,7 @@
       position: absolute;
       inset: 0;
     }
-    /* The agent's side: what its process printed during the take, word for word (long lines wrapped after "->"). */
+    /* The agent's side: what its process printed during the take, word for word (long lines wrapped at "->"). */
     .agent-slot {
       position: absolute;
       left: 0;
@@ -60,29 +60,52 @@
     }
   </style>
 
+  <!-- The texts are the agent's lines from assets/take.json, each panel a run of consecutive lines as printed
+       (take of 22 Nov 2026: surface s2, ticket 9BDx3Ev9DzhMiBvn5aSMxQ). Film time = take time - 5.833 here. -->
   <div id="root" data-composition-id="agent" data-width="1920" data-height="1080">
-    <!-- 1: the person pauses; the agent's next two commands come back refused. -->
-    <div id="agent-1" class="clip agent-slot" data-start="8.8" data-duration="5.4" data-track-index="1">
+    <!-- 1: the person pressed Later (16.18): the request came back E_WAITING with a ticket (16.28), and the SDK waits for
+         the answer. The line came before the pane cleared this side, so it is there when the terminal slides in. -->
+    <div id="agent-1" class="clip agent-slot" data-start="16.6" data-duration="7.6" data-track-index="1">
       <div id="agent-1-panel" class="agent-panel">
         <div class="agent-head">Barista AI, the agent's own terminal</div>
-        <div class="agent-line is-old"><span class="agent-ok">ok  </span> ui.click #menu.latte</div>
-        <div class="agent-line is-old"><span class="agent-ok">ok  </span> ui.type #customer.name</div>
-        <div id="agent-1-a" class="agent-line"><span class="agent-held">held</span> cursor.move #order.submit -&gt;
-  <span class="agent-code">E_PAUSED</span>: the user paused agent control</div>
-        <div id="agent-1-b" class="agent-line"><span class="agent-held">held</span> act order.submit -&gt;
-  <span class="agent-code">E_PAUSED</span>: the user paused agent control</div>
+        <div class="agent-line is-old"><span class="agent-ok">ok  </span> show.view insights</div>
+        <div class="agent-line is-old"><span class="agent-ok">ok  </span> cursor.move #order.submit -&gt;
+  {"x":1048,"y":443}</div>
+        <div class="agent-line is-old">act order.submit: asks the person</div>
+        <div id="agent-1-a" class="agent-line"><span class="agent-held">wait</span> act order.submit -&gt;
+  <span class="agent-code">E_WAITING</span>: nothing ran; it waits in the
+  person's window,
+  ticket 9BDx3Ev9DzhMiBvn5aSMxQ, for 600 s</div>
       </div>
     </div>
 
-    <!-- 2: the person stops the agent; its next command finds nothing to talk to. -->
-    <div id="agent-2" class="clip agent-slot" data-start="21.25" data-duration="3.85" data-track-index="1">
+    <!-- 2: the person allowed it from the panel (28.78): the agent was told (28.93), asked again with the ticket, and the
+         order was placed (28.94). Both lines came while the card filled the frame: they are there when the terminal returns. -->
+    <div id="agent-2" class="clip agent-slot" data-start="29.3" data-duration="3" data-track-index="1">
       <div id="agent-2-panel" class="agent-panel">
+        <div class="agent-head">Barista AI, the agent's own terminal</div>
+        <div class="agent-line is-old"><span class="agent-held">wait</span> act order.submit -&gt;
+  <span class="agent-code">E_WAITING</span>: nothing ran; it waits in the
+  person's window,
+  ticket 9BDx3Ev9DzhMiBvn5aSMxQ, for 600 s</div>
+        <div id="agent-2-a" class="agent-line">answer allow for ticket 9BDx3Ev9DzhMiBvn5aSMxQ
+  -&gt; asking again with it</div>
+        <div id="agent-2-b" class="agent-line"><span class="agent-ok">ok  </span> act order.submit -&gt;
+  {"id":"A-101","total":14.3}</div>
+      </div>
+    </div>
+
+    <!-- 3: the person stopped the agent (37.55); its next command finds nothing to talk to (38.29). -->
+    <div id="agent-3" class="clip agent-slot" data-start="36.1" data-duration="3.95" data-track-index="1">
+      <div id="agent-3-panel" class="agent-panel">
         <div class="agent-head">Barista AI, the agent's own terminal</div>
         <div class="agent-line is-old"><span class="agent-ok">ok  </span> act order.submit -&gt;
   {"id":"A-101","total":14.3}</div>
+        <div class="agent-line is-old"><span class="agent-ok">ok  </span> cursor.move #order.confirmation -&gt;
+  {"x":1048,"y":460}</div>
         <div class="agent-line is-old"><span class="agent-ok">ok  </span> show.toast</div>
-        <div id="agent-2-a" class="agent-line"><span class="agent-held">held</span> act cart.add espresso -&gt;
-  <span class="agent-code">E_NOT_ATTACHED</span>: surface s32 is not attached</div>
+        <div id="agent-3-a" class="agent-line"><span class="agent-held">held</span> act cart.add espresso -&gt;
+  <span class="agent-code">E_NOT_ATTACHED</span>: surface s2 is not attached</div>
       </div>
     </div>
   </div>
@@ -92,18 +115,19 @@
       const tl = gsap.timeline({ paused: true });
       const OFF = -1040;
       // Slide in from the left once the page's pane has cleared that side; leave the same way.
-      tl.fromTo("#agent-1-panel", { x: OFF }, { x: 0, duration: 0.5, ease: "power3.out" }, 9.1);
-      tl.fromTo("#agent-1-panel", { x: 0 }, { x: OFF, duration: 0.4, ease: "power3.in", immediateRender: false }, 13.78);
-      tl.fromTo("#agent-2-panel", { x: OFF }, { x: 0, duration: 0.5, ease: "power3.out" }, 21.55);
-      tl.fromTo("#agent-2-panel", { x: 0 }, { x: OFF, duration: 0.42, ease: "power3.in", immediateRender: false }, 24.5);
+      const slide = (panel, inAt, outAt) => {
+        tl.fromTo(panel, { x: OFF }, { x: 0, duration: 0.5, ease: "power3.out" }, inAt);
+        tl.fromTo(panel, { x: 0 }, { x: OFF, duration: 0.4, ease: "power3.in", immediateRender: false }, outAt);
+      };
+      slide("#agent-1-panel", 16.75, 23.75);
+      slide("#agent-2-panel", 29.4, 31.9);
+      slide("#agent-3-panel", 36.25, 39.6);
 
-      // Each refusal is printed at the moment the agent got it in the take.
+      // The refusal after Stop is printed at the moment the agent got it in the take.
       const print = (line, at) => tl.fromTo(line, { opacity: 0 }, { opacity: 1, duration: 0.05, ease: "none" }, at);
-      print("#agent-1-a", 10.92);
-      print("#agent-1-b", 11.43);
-      print("#agent-2-a", 23.34);
+      print("#agent-3-a", 38.29);
 
-      tl.set({}, {}, 25.1);
+      tl.set({}, {}, 40.05);
       window.__timelines["agent"] = tl;
     })();
   </script>

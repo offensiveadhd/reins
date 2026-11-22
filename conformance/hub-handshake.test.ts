@@ -39,7 +39,7 @@ describe('SPEC 5: challenge, hello, welcome', () => {
     const ca = await a.nextFrame();
     const cb = await b.nextFrame();
     expect(ca.t).toBe('challenge');
-    expect(ca.v).toContain('0.1');
+    expect(ca.v).toEqual(['0.2', '0.1']);
     expect(typeof ca.hub.name).toBe('string');
     expect(typeof ca.hub.ver).toBe('string');
     expect(Buffer.from(ca.nonce, 'base64url').length).toBe(32);
@@ -52,7 +52,8 @@ describe('SPEC 5: challenge, hello, welcome', () => {
     const c = await t.open();
     const hs = await handshake(c, { role: 'agent', key: AGENT_KEY });
     const w = hs.welcome!;
-    expect(w.v).toBe('0.1');
+    // The version the hello named: this peer takes the first one in the hub's list.
+    expect(w.v).toBe('0.2');
     expect(w.role).toBe('agent');
     expect(typeof w.session).toBe('string');
     for (const k of ['maxText', 'maxBinary', 'heartbeatMs', 'reqTimeoutMs', 'consentTimeoutMs']) expect(typeof w.limits[k], k).toBe('number');
@@ -174,7 +175,7 @@ describe('SPEC 5: sealed sessions and key confirmation', () => {
     const a = await t.agent();
     expect(a.hs.pong).toMatchObject({ t: 'pong', ts: 4242 });
     const info = await a.ok('hub.info');
-    expect(info.v).toContain('0.1');
+    expect(info.v).toEqual(['0.2', '0.1']);
     expect(a.badMac).toBe(false);
   });
 

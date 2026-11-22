@@ -1,6 +1,6 @@
 {
   "name": "@reins/electron",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "Reins for Electron: a window as a surface over a MessagePort, and the reins-electron command that adopts an app through its debugging connection.",

@@ -41,6 +41,11 @@ async function build() {
   const corePath = repo('dist/core/index.js');
   if (!existsSync(corePath)) throw new BuildError('dist/core/index.js is missing. Run "npm ci" in the repository root first.');
   const core = await import(pathToFileURL(corePath).href);
+  // The protocol and package versions come from the built package, so no page types them by hand.
+  const pkg = JSON.parse(read(repo('package.json')));
+  site.protocol = core.PROTOCOL_VERSION;
+  site.versions = [...core.SUPPORTED_VERSIONS];
+  site.package = pkg.version;
   const kioskApp = read(repo(site.playground.kiosk[0]));
   for (const name of site.playground.kioskExports) {
     if (!new RegExp(`export\\s+(?:async\\s+)?(?:function|const|let|class)\\s+${name}\\b`).test(kioskApp)) {
@@ -70,6 +75,10 @@ async function build() {
     methods: methods.length,
     scopes: core.SCOPES.length,
     levels: core.LEVELS.length,
+    // the protocol version this build of the package speaks, the versions it lists in challenge.v, and its package version
+    protocol: core.PROTOCOL_VERSION,
+    versions: core.SUPPORTED_VERSIONS.join(' and '),
+    package: pkg.version,
     // the tools of the MCP adapter, counted in the table of the specification that lists them
     mcpTools: tableRows(nthTable(sectionUnder(spec, '@reins/mcp', 'docs/SPEC.md'), 1, 'docs/SPEC.md, under "@reins/mcp"')).length - 1,
     // the commands the package installs: the keys of "bin" in its package.json
@@ -355,7 +364,7 @@ async function build() {
   out('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${esc(abs(u))}</loc></url>`).join('\n')}\n</urlset>\n`);
   out('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${abs('sitemap.xml')}\n`);
 
-  const llms = [`# ${site.name}`, '', `> ${site.description}`, '', read(join(here, 'src/llms-intro.md')).trim(), ''];
+  const llms = [`# ${site.name}`, '', `> ${site.description}`, '', fillFacts(read(join(here, 'src/llms-intro.md')), 'src/llms-intro.md').trim(), ''];
   for (const s of nav) {
     const list = s.pages.filter((p) => !p.draft);
     if (list.length === 0) continue;
