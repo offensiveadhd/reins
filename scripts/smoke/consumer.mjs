@@ -25,6 +25,10 @@ const expectations = {
   '/core': ['linkPair', 'Peer', 'clientConnect'],
   '/hub': ['startHub', 'Broker'],
   '/mcp': ['createReinsMcpServer'],
+  '/electron': ['reinsMain', 'mainPortLink', 'preloadPath'],
+  '/electron/renderer': ['electronLink'],
+  '/electron/bridge': ['exposeReins'],
+  '/electron/adopt': ['adopt', 'Cdp', 'pipeTransport', 'debugEndpoint'],
 };
 for (const [sub, names] of Object.entries(expectations)) {
   await check(`import ${PKG}${sub}`, async () => {
@@ -36,6 +40,24 @@ await check(`resolve ${PKG}/package.json and ${PKG}/bundle/*`, async () => {
   const require = createRequire(import.meta.url);
   assert(require(`${PKG}/package.json`).name === PKG, 'package.json name');
   assert(import.meta.resolve(`${PKG}/bundle/reins.js`).includes('/dist/bundle/reins.js'), 'bundle path');
+});
+await check('the Electron preload script is one CommonJS file that requires only electron', async () => {
+  const { readFileSync, existsSync } = await import('node:fs');
+  const { preloadPath } = await import(`${PKG}/electron`);
+  assert(existsSync(preloadPath), `no file at ${preloadPath}`);
+  assert(import.meta.resolve(`${PKG}/electron/preload`).endsWith('/dist/electron/preload.cjs'), 'preload subpath');
+  const text = readFileSync(preloadPath, 'utf8');
+  const required = [...text.matchAll(/\brequire\(([^)]*)\)/g)].map((m) => m[1]);
+  assert(required.length === 1 && /^["']electron["']$/.test(required[0]), `requires ${required.join(', ')}`);
+  assert(!/^\s*(import|export)\s/m.test(text), 'has ES module syntax');
+  // Run it as a preload would be run, with a stand-in for electron.
+  const calls = [];
+  const electron = { ipcRenderer: { on: (c) => calls.push(`on ${c}`), send() {} }, contextBridge: { exposeInMainWorld: (n, api) => calls.push(`expose ${n} ${Object.keys(api)}`) } };
+  const win = { location: { origin: 'app://notes' } };
+  win.top = win;
+  new Function('require', 'globalThis', text)((id) => (id === 'electron' ? electron : undefined), win);
+  assert(calls.join('; ') === 'on reins; expose reinsElectron connect', calls.join('; '));
+  return `${text.length} bytes`;
 });
 
 const kit = await import(PKG);

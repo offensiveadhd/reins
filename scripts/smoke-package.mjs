@@ -1,6 +1,6 @@
 // Consumer test: pack the root package, install the tarball into an empty project and use it
 // the way another project would. Run after `npm run build`. Works on Linux and Windows.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -81,7 +81,7 @@ try {
     const info = JSON.parse(r.stdout.slice(r.stdout.indexOf('[')))[0];
     tarball = path.join(packDir, path.basename(info.filename));
     const files = info.files.map((f) => f.path);
-    const need = ['package.json', 'LICENSE', 'NOTICE', 'README.md', 'docs/SPEC.md', 'docs/SECURITY.md', 'dist/kit/index.js', 'dist/kit/index.d.ts', 'dist/agent/keys.browser.js', 'dist/bundle/reins.js'];
+    const need = ['package.json', 'LICENSE', 'NOTICE', 'README.md', 'docs/SPEC.md', 'docs/SECURITY.md', 'docs/ELECTRON.md', 'docs/CHAT.md', 'integrations/claude-code/agents/reins-chat.md', 'integrations/chat-serve/preface.md', 'integrations/hermes-desktop/README.md', 'integrations/hermes-desktop/hub.json', 'dist/hermes-desktop/reins/plugin.js', 'dist/electron/watcher-cli.js', 'dist/kit/index.js', 'dist/kit/index.d.ts', 'dist/agent/keys.browser.js', 'dist/bundle/reins.js', 'dist/electron/index.js', 'dist/electron/preload.cjs', 'dist/electron/cli.js', 'dist/bundle/reins-adopt.iife.js'];
     const missing = need.filter((f) => !files.includes(f));
     if (missing.length) throw new Error(`tarball lacks ${missing.join(', ')}`);
     const stray = files.filter((f) => /(^|\/)(src|test)\/|\.tsbuildinfo$|^packages\//.test(f));
@@ -189,6 +189,96 @@ try {
     });
   }
 
+  // ---- two agents, a credential each ----
+  // `reins-hub --agent <kid>=<file>` gives each agent a key of its own, `--kid` picks it, and
+  // `--no-surface-sockets` closes the socket to pages. All from the installed package.
+  {
+    const home2 = path.join(tmp, 'reins-home-two');
+    const env2 = { ...process.env, REINS_HOME: home2 };
+    for (const k of ['REINS_TOKEN', 'REINS_TOKEN_FILE']) delete env2[k];
+    const port2 = String(await freePort());
+    const keyFile = (kid) => path.join(tmp, `${kid}.token`);
+    const hubArgs = [path.join(installed, 'dist', 'hub', 'cli.js'), '--port', port2, '--profile', 'guarded', '--allow-origin', 'app://notes', '--agent', `claude=${keyFile('claude')}`, '--agent', `hermes=${keyFile('hermes')}`, '--no-surface-sockets'];
+    const hub = spawn(process.execPath, hubArgs, { cwd: agentDir, env: env2, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let hubOut = '';
+    hub.stdout.setEncoding('utf8').on('data', (d) => (hubOut += d));
+    hub.stderr.setEncoding('utf8').on('data', (d) => (hubOut += d));
+    const tool = (args) => run(process.execPath, [toolsCli, '--port', port2, ...args], { cwd: agentDir, env: env2, timeout: 60_000 });
+    try {
+      await check('reins-hub --agent <kid>=<file> makes a key file for each agent, and --no-surface-sockets says so', async () => {
+        for (const until = Date.now() + 20_000; Date.now() < until && !hubOut.includes('announced in:') && hub.exitCode === null; ) await new Promise((r) => setTimeout(r, 100));
+        for (const want of ['reins-hub listening on', 'agent "claude": key file', 'agent "hermes": key file', 'surfaces: none on the socket', 'no credential "default"']) {
+          if (!hubOut.includes(want)) throw new Error(`the hub did not print ${JSON.stringify(want)}: ${hubOut.slice(0, 600)}`);
+        }
+        if (!existsSync(keyFile('claude')) || !existsSync(keyFile('hermes'))) throw new Error('a key file is missing');
+        if ((await readFile(keyFile('claude'), 'utf8')) === (await readFile(keyFile('hermes'), 'utf8'))) throw new Error('both agents got the same key');
+      });
+      await check('reins-tools --kid <kid> --token-file <file>: each agent connects as its own credential', async () => {
+        for (const kid of ['claude', 'hermes']) {
+          const r = tool(['reins_surfaces', '--session', kid, '--kid', kid, '--token-file', keyFile(kid), '--name', kid]);
+          if (r.status !== 0 || out(r) !== 'no surfaces') throw new Error(`${kid}: exit ${r.status}: ${out(r).slice(0, 300)}`);
+        }
+      });
+      await check('a key under the wrong kid, or under no kid, is refused', async () => {
+        const crossed = tool(['reins_surfaces', '--session', 'crossed', '--kid', 'claude', '--token-file', keyFile('hermes')]);
+        if (crossed.status !== 1 || !out(crossed).includes('E_AUTH')) throw new Error(`crossed: exit ${crossed.status}: ${out(crossed).slice(0, 300)}`);
+        const plain = tool(['reins_surfaces', '--session', 'plain', '--token-file', keyFile('claude')]);
+        if (plain.status !== 1 || !out(plain).includes('E_AUTH')) throw new Error(`no kid: exit ${plain.status}: ${out(plain).slice(0, 300)}`);
+      });
+      await check('with --no-surface-sockets a page that names an admitted origin is refused at the socket', async () => {
+        const { WebSocket } = await import('ws');
+        const got = await new Promise((resolve) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${port2}`, 'reins.v1', { headers: { Origin: 'app://notes' } });
+          ws.once('open', () => (ws.close(), resolve('open')));
+          ws.once('unexpected-response', (_req, res) => resolve(`http ${res.statusCode}`));
+          ws.once('error', (e) => resolve(`error ${e.message}`));
+        });
+        if (got !== 'http 403') throw new Error(got);
+        return got;
+      });
+    } finally {
+      for (const id of ['claude', 'hermes', 'crossed', 'plain']) tool(['stop', '--session', id]);
+      hub.kill();
+      await Promise.race([new Promise((r) => hub.once('exit', r)), new Promise((r) => setTimeout(r, 5000))]);
+    }
+  }
+
+  // ---- origins that say little ----
+  {
+    const port3 = String(await freePort());
+    const runHub = async (extra) => {
+      const env3 = { ...process.env, REINS_HOME: path.join(tmp, 'reins-home-three') };
+      for (const k of ['REINS_TOKEN', 'REINS_TOKEN_FILE']) delete env3[k];
+      const hub = spawn(process.execPath, [path.join(installed, 'dist', 'hub', 'cli.js'), '--port', port3, '--profile', 'guarded', '--no-announce', '--token-file', path.join(tmp, 'three.token'), ...extra], { cwd: agentDir, env: env3, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      let text = '';
+      hub.stdout.setEncoding('utf8').on('data', (d) => (text += d));
+      hub.stderr.setEncoding('utf8').on('data', (d) => (text += d));
+      for (const until = Date.now() + 20_000; Date.now() < until && !text.includes('token file:') && hub.exitCode === null; ) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 300));
+      hub.kill();
+      await Promise.race([new Promise((r) => hub.once('exit', r)), new Promise((r) => setTimeout(r, 5000))]);
+      return text;
+    };
+    await check('reins-hub warns at start when its socket admits file:// or null without requiring a key, and not otherwise', async () => {
+      const open = await runHub(['--allow-origin', 'file://', '--allow-origin', 'null']);
+      if (!open.includes('warning: the surface allowlist has "null"') || !open.includes('warning: the surface allowlist has "file://"')) throw new Error(open.slice(0, 600));
+      const closed = await runHub(['--allow-origin', 'file://', '--allow-origin', 'null', '--no-surface-sockets']);
+      const keyed = await runHub(['--allow-origin', 'file://', '--surface-key', `notes=${path.join(tmp, 'notes.key')}`, '--require-key']);
+      const web = await runHub(['--allow-origin', 'http://localhost:5173']);
+      for (const [name, text] of [['--no-surface-sockets', closed], ['--require-key', keyed], ['a web origin', web]]) {
+        if (!text.includes('reins-hub listening on')) throw new Error(`${name}: the hub did not start: ${text.slice(0, 300)}`);
+        if (text.includes('warning: the surface allowlist')) throw new Error(`${name}: warned without reason: ${text.slice(0, 400)}`);
+      }
+    });
+    await check('reins-hub starts with the configuration that ships for the Hermes Desktop plugin, and warns about file://', async () => {
+      // The file as the plugin's README names it, in the installed package.
+      const text = await runHub(['--config', path.join(installed, 'integrations', 'hermes-desktop', 'hub.json')]);
+      if (!text.includes('reins-hub listening on')) throw new Error(`the hub did not start: ${text.slice(0, 400)}`);
+      if (!text.includes('warning: the surface allowlist has "file://"')) throw new Error(`no warning about file://: ${text.slice(0, 400)}`);
+      return 'started; warned';
+    });
+  }
+
   // ---- types ----
   const tsc = require.resolve('typescript/lib/tsc.js');
   const typeRoots = path.join(root, 'node_modules', '@types');
@@ -227,8 +317,8 @@ try {
   // ---- bundles ----
   const bundleDir = path.join(installed, 'dist', 'bundle');
   const bundles = (await readdir(bundleDir)).filter((f) => f.endsWith('.js'));
-  await check('dist/bundle has the five bundles and their maps', async () => {
-    const want = ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js'];
+  await check('dist/bundle has the seven bundles and their maps', async () => {
+    const want = ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js'];
     const missing = want.filter((f) => !bundles.includes(f) || !existsSync(path.join(bundleDir, `${f}.map`)));
     if (missing.length) throw new Error(`missing ${missing.join(', ')}`);
   });
@@ -252,6 +342,13 @@ try {
     const text = await readFile(path.join(bundleDir, 'reins-driver.iife.js'), 'utf8');
     const g = new Function(`${text}\nreturn Reins;`)();
     if (typeof g?.createDriver !== 'function') throw new Error('Reins.createDriver is missing');
+  });
+  await check('reins-adopt.iife.js defines the global ReinsAdopt, and reins-electron.js exports electronLink', async () => {
+    const text = await readFile(path.join(bundleDir, 'reins-adopt.iife.js'), 'utf8');
+    const g = new Function(`${text}\nreturn ReinsAdopt;`)();
+    if (typeof g?.start !== 'function') throw new Error('ReinsAdopt.start is missing');
+    const mod = await import(pathToUrl(path.join(bundleDir, 'reins-electron.js')));
+    if (typeof mod.electronLink !== 'function') throw new Error('electronLink is missing');
   });
 } catch (err) {
   fail('smoke setup', err?.message ?? err);

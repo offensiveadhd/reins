@@ -17,6 +17,12 @@ export interface HubOptions extends BrokerConfig {
   port?: number;
   /** Append the audit log to this file, unless `audit` is given. */
   auditFile?: string;
+  /**
+   * Default true. With false the socket takes agents only: every surface of this hub is
+   * linked in-process (`hub.broker.accept(link, { origin })`, as an Electron app does for
+   * its windows), and a `hello` with role `surface` on the socket is refused with `E_ORIGIN`.
+   */
+  surfaceSockets?: boolean;
 }
 
 export interface Hub {
@@ -54,12 +60,14 @@ export async function startHub(opts: HubOptions): Promise<Hub> {
   const port = opts.port ?? DEFAULT_PORT;
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error('port must be an integer from 0 to 65535');
 
-  const { host: _host, port: _port, auditFile, ...config } = opts;
+  const { host: _host, port: _port, auditFile, surfaceSockets, ...config } = opts;
+  const agentsOnly = surfaceSockets === false;
   const audit = config.audit ?? (auditFile !== undefined ? fileAudit(auditFile, config.auditKey !== undefined ? { key: config.auditKey } : {}) : undefined);
   const broker = new Broker(audit ? { ...config, audit } : config);
   const limits = { ...DEFAULT_LIMITS, ...(opts.limits ?? {}) };
 
-  const surfaceOrigins = [...opts.surfaces.origins];
+  // With no surface on the socket, a surface origin is no reason to let an upgrade through.
+  const surfaceOrigins = agentsOnly ? [] : [...opts.surfaces.origins];
   const agentOrigins = opts.agents.flatMap((a) => (Array.isArray(a.origins) ? a.origins : []));
 
   const wss = new WebSocketServer({
@@ -90,7 +98,7 @@ export async function startHub(opts: HubOptions): Promise<Hub> {
     if (origin !== undefined && !originAllowed(origin, surfaceOrigins) && !originAllowed(origin, agentOrigins)) return reject(socket, 403, 'Forbidden');
     wss.handleUpgrade(req, socket, head, (ws) => {
       wsLink(ws as unknown as WebSocketLike).then(
-        (link) => broker.accept(link, origin !== undefined ? { origin, remote } : { remote }),
+        (link) => broker.accept(link, { ...(origin !== undefined && { origin }), remote, ...(agentsOnly && { role: 'agent' as const }) }),
         () => {},
       );
     });

@@ -1,0 +1,22 @@
+{
+  "name": "reins-site",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The public website for Reins: landing page, wiki and playground. A static build, no framework.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:drafts": "node build.mjs --drafts",
+    "preview": "node tools/serve.mjs",
+    "verify": "node tools/verify.mjs",
+    "publish-site": "node tools/publish.mjs",
+    "social-card": "node tools/social-card.mjs"
+  },
+  "devDependencies": {
+    "markdown-it": "^15.0.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

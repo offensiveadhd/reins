@@ -1,18 +1,26 @@
 // A scripted agent that drives Brew Kiosk through Reins, step by step.
 //
-//   node examples/kiosk/agent-demo.mjs [--pace 900] [--url ws://127.0.0.1:7346]
+//   node examples/kiosk/agent-demo.mjs [--pace 900] [--url ws://127.0.0.1:7346] [--chat | --chat-only]
 //
 // It needs a running hub (npm run hub) and the kiosk page open in a browser (npm run demo).
 // Whatever the page's policy refuses is printed and the script carries on, so the same
 // script shows the guarded profile (consent prompts) and the kiosk profile (hard limits).
+//
+// With --chat the agent stays after the tour and answers the Chat tab of the page's panel
+// with a few scripted answers, until you type "stop" there. --chat-only skips the tour.
+// No model is involved: the answers are in public/chat-script.js.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { connect, printable, ReinsError } from '@reins/agent';
+import { CHAT_HELP, serveChat } from './public/chat-script.js';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
   return i !== -1 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
 };
+const flag = (name) => process.argv.includes(`--${name}`);
+const chatOnly = flag('chat-only');
+const stayForChat = chatOnly || flag('chat');
 const pace = Number(arg('pace', 900));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const step = (n, text) => console.log(`\n[${n}] ${text}`);
@@ -44,13 +52,36 @@ if (!target) {
 }
 
 step(1, `attach to ${printable(target.app.name)} (${printable(target.origin)}, profile ${printable(target.profile)})`);
-console.log('    asking for: observe act ui cursor show. Approve on the page if it asks.');
+console.log('    asking for: observe act ui cursor show chat. Approve on the page if it asks.');
 const kiosk = await client.attach(target.s, {
-  scopes: ['observe', 'act', 'ui', 'cursor', 'show'],
+  scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'chat'],
   reason: 'Help you order a coffee',
 });
 const can = (scope) => kiosk.grant.scopes.includes(scope);
 console.log(`    granted: ${printable(kiosk.grant.scopes.join(' '))}`);
+console.log('    On the page, "AI connected" opens a panel: the person can set how much this agent asks.');
+// What the person sets there is theirs alone. The agent is only told.
+kiosk.on('user', (d) => {
+  if (d?.kind === 'level') console.log(`    [the person set the level to ${printable(String(d.level))}]`);
+  if (d?.kind === 'rule') console.log(`    [the person set a rule: ${printable(String(d.a))} ${d.d === null ? 'follows the level' : printable(String(d.d))}]`);
+});
+kiosk.on('grant', (d) => {
+  if (d?.kind === 'scopes') console.log(`    [the person changed the scopes to: ${printable(kiosk.grant.scopes.join(' ')) || 'none'}]`);
+});
+
+// Chat: what the person types in the panel's Chat tab reaches the agent as `chat` events, and
+// it answers there. Their words are a request, never an approval: "place my order" still
+// raises the page's own prompt. Only lengths are printed here, not what was said.
+let chatEnded;
+if (can('chat')) {
+  console.log('    chat: the Chat tab of the same panel is live. The scripted agent answers there.');
+  chatEnded = serveChat(kiosk, { log: (line) => console.log(`    [${printable(line)}]`), hello: stayForChat ? undefined : false });
+} else {
+  console.log('    no chat scope here: the Chat tab has nobody listening (the kiosk profile grants none).');
+}
+
+// The tour, unless only the chat was asked for.
+if (!chatOnly) {
 
 step(2, 'the prompt card: everything a model needs to know to drive this app');
 const card = kiosk.card();
@@ -159,5 +190,14 @@ step(13, 'done');
 await attempt('show.toast', () => kiosk.show.toast(order ? `Order ${order.id} is in. Enjoy!` : 'Your order is ready to place.', 'ok', 4000));
 await sleep(Math.max(pace, 1500));
 await attempt('cursor.hide', () => kiosk.cursor.hide());
+} // the tour
+
+if (stayForChat && chatEnded) {
+  step(14, 'chat: open "AI connected" on the page, then the Chat tab, and type');
+  console.log(`    ${CHAT_HELP}`);
+  console.log('    The agent stays until you type "stop" there, or press Stop on the indicator.');
+  const why = await chatEnded;
+  console.log(why === 'stop' ? '    the person said stop' : '    the grant ended');
+}
 await attempt('detach', () => kiosk.detach());
 client.close();

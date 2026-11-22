@@ -13,12 +13,15 @@ const profile = PROFILES.includes(requested) ? requested : 'guarded';
 // profile, which has nobody to ask, refuses to start.
 const { default: surfaceKey } = await import('/surface-key.js').catch(() => ({ default: '' }));
 
+// Where the hub listens: the demo server knows (`--hub-port`), the default is 7346.
+const { default: hubUrl } = await import('/hub.js').catch(() => ({ default: 'ws://127.0.0.1:7346' }));
+
 const hud = document.getElementById('reins-hud');
 let driver;
 try {
   driver = createDriver({
     app: { id: 'brew-kiosk', name: 'Brew Kiosk', version: '1.0.0', description: 'Self-service coffee ordering.' },
-    hub: 'ws://127.0.0.1:7346',
+    hub: hubUrl,
     key: surfaceKey || undefined,
     // One page, so no agent navigation at all: that also keeps `?profile=` out of an agent's reach.
     policy: { profile, nav: [] },
@@ -49,6 +52,7 @@ const STATUS_TEXT = {
 let agentName = '';
 let commands = 0;
 let refused = 0;
+let chats = 0;
 let last = '';
 
 function node(tag, className, text) {
@@ -65,12 +69,15 @@ function renderHud() {
   head.append(node('span', `hud-dot is-${status}`), node('strong', '', 'Reins'));
   const what = status === 'controlled' && agentName ? `${agentName} attached` : STATUS_TEXT[status] ?? status;
   head.append(node('span', '', what));
+  // The level the person set for the agent, in the panel that opens from "AI connected".
+  const level = driver.agents()[0]?.level;
+  if (level && level !== 'ask') head.append(node('span', `hud-level is-${level}`, `level ${level}`));
   if (status !== 'idle' && status !== 'connecting' && status !== 'offline' && driver.hubVerified === false) {
     head.append(node('span', 'hud-warn', 'hub unverified'));
   }
 
   const detail = node('p', 'hud-line hud-detail');
-  detail.append(node('span', '', `${commands} commands, ${refused} held${last ? `, last ${last}` : ''}`));
+  detail.append(node('span', '', `${commands} commands, ${refused} held${chats ? `, ${chats} chat messages` : ''}${last ? `, last ${last}` : ''}`));
 
   const modes = node('p', 'hud-line hud-detail');
   modes.append(node('span', '', 'policy'));
@@ -98,7 +105,15 @@ driver.on('detach', () => {
 driver.on('command', (e) => {
   commands += 1;
   if (!e?.ok) refused += 1;
-  last = `${e?.a ?? e?.m ?? ''}${e?.ok ? '' : ` (${e?.code ?? 'error'})`}`;
+  last = `${e?.a ?? e?.m ?? ''}${e?.ok ? '' : ` (${e?.code ?? 'error'})`}${e?.by ? `, ${e.by === 'person' ? 'you approved' : `by ${e.by}`}` : ''}`;
+  renderHud();
+});
+// What the person sets in the panel. The page can read it; only the person can change it.
+for (const event of ['level', 'rule', 'scopes']) driver.on(event, renderHud);
+// Chat: the page hears that a message was said, by whom and how long it is. Never the text,
+// and it cannot post one: the transcript lives in the driver's panel.
+driver.on('chat', () => {
+  chats += 1;
   renderHud();
 });
 renderHud();

@@ -39,8 +39,21 @@ function codePoints(s: string): number {
   return n;
 }
 
+/**
+ * A string as a JSON string that is one line to every reader. `JSON.stringify` escapes the
+ * line feed and the other C0 controls, and leaves U+007F to U+009F, U+2028 and U+2029 as
+ * they are, although a reader may end a line at U+0085, U+2028 or U+2029 and a terminal acts
+ * on the rest. Here they are written as `\uXXXX` too. The result is JSON for the same string.
+ * Every text a page chose that is printed quoted (a name or a value in the tree, an enum
+ * value on the prompt card) is printed with this.
+ */
+export function jsonLine(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return JSON.stringify(s).replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 function child(path: string, key: string): string {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? `${path}.${key}` : `${path}[${jsonLine(key)}]`;
 }
 
 // ───────────────────────────── checkSchema ─────────────────────────────
@@ -60,7 +73,7 @@ function checkAt(s: unknown, path: string, depth: number): string | null {
   const type = own(s, 'type');
   if (typeof type !== 'string' || !hasOwn(ALLOWED_KEYS, type)) return `${path}: unknown type`;
   const allowed = ALLOWED_KEYS[type]!;
-  for (const k of Object.keys(s)) if (!allowed.includes(k)) return `${path}: keyword ${JSON.stringify(k)} not allowed for ${type}`;
+  for (const k of Object.keys(s)) if (!allowed.includes(k)) return `${path}: keyword ${jsonLine(k)} not allowed for ${type}`;
   if (s.description !== undefined && typeof s.description !== 'string') return `${path}: description must be a string`;
   switch (type) {
     case 'string': {
@@ -102,7 +115,7 @@ function checkAt(s: unknown, path: string, depth: number): string | null {
       const props = own(s, 'properties');
       if (!isPlainObject(props)) return `${path}: properties must be an object`;
       for (const k of Object.keys(props)) {
-        if (FORBIDDEN_KEYS.has(k) || !PROP_NAME.test(k)) return `${path}: invalid property name ${JSON.stringify(k)}`;
+        if (FORBIDDEN_KEYS.has(k) || !PROP_NAME.test(k)) return `${path}: invalid property name ${jsonLine(k)}`;
         const err = checkAt(props[k], child(path, k), depth + 1);
         if (err) return err;
       }
@@ -148,7 +161,7 @@ function validateAt(s: Schema, v: unknown, path: string, depth: number): string 
   switch (s.type) {
     case 'string': {
       if (typeof v !== 'string') return `${path}: expected string, got ${typeName(v)}`;
-      if (s.enum !== undefined && !s.enum.includes(v)) return `${path}: must be one of ${s.enum.map((x) => JSON.stringify(x)).join(', ')}`;
+      if (s.enum !== undefined && !s.enum.includes(v)) return `${path}: must be one of ${s.enum.map((x) => jsonLine(x)).join(', ')}`;
       if (s.minLength !== undefined || s.maxLength !== undefined) {
         const n = codePoints(v);
         if (s.minLength !== undefined && n < s.minLength) return `${path}: shorter than ${s.minLength}`;
@@ -213,7 +226,7 @@ function range(min: number | undefined, max: number | undefined): string {
 function typeSig(s: Schema): string {
   switch (s.type) {
     case 'string':
-      return s.enum ? s.enum.map((x) => JSON.stringify(x)).join('|') : 'str';
+      return s.enum ? s.enum.map((x) => jsonLine(x)).join('|') : 'str';
     case 'integer':
       return `int${range(s.minimum, s.maximum)}`;
     case 'number':

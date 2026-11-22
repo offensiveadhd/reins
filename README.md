@@ -14,9 +14,11 @@
   <a href="#install">Install</a> ·
   <a href="#make-an-app-drivable">Make an app drivable</a> ·
   <a href="#drive-it-from-an-agent">Drive it from an agent</a> ·
+  <a href="#electron">Electron</a> ·
   <a href="#try-the-demo">Try the demo</a> ·
   <a href="docs/SPEC.md">Spec</a> ·
-  <a href="docs/SECURITY.md">Security</a>
+  <a href="docs/SECURITY.md">Security</a> ·
+  <a href="https://reins.offensiveadhd.com/">Website</a>
 </p>
 
 Reins is a protocol, and a reference implementation, for letting an AI agent drive a
@@ -89,7 +91,11 @@ no process and no network, the same protocol over in-memory links.
 - **Guarded.** Actions carry a risk tier. Policy answers allow, confirm or deny.
   Sensitive actions need the person's approval on screen, private fields are never
   read, and nothing in the protocol evaluates agent-supplied code. Authenticated
-  sessions are sealed frame by frame.
+  sessions are sealed frame by frame. The person can change how much an agent asks, from
+  every time to never, and only the person can.
+- **A place to talk.** The same panel has a Chat tab: the person types to the agent that
+  is driving the page, and it answers there. What they type is a request, never an
+  approval.
 - **Kiosk ready.** A profile for unattended stations: allowlisted actions, annotated
   elements only, no synthetic input, no navigation, hash-chained audit log.
 
@@ -124,11 +130,13 @@ For a static page with no build step, copy one file out of the package and impor
 
 | File in `dist/bundle/` | What it is | Size |
 |---|---|---|
-| `reins.js` | The kit: driver, agent SDK, in-tab broker | 275 kB |
-| `reins-driver.js` | The driver only (ES module) | 192 kB |
-| `reins-driver.iife.js` | The driver as a global, `Reins.createDriver(...)` | 203 kB |
-| `reins-agent.js` | The agent SDK only | 65 kB |
-| `reins-broker.js` | The in-tab broker only | 102 kB |
+| `reins.js` | The kit: driver, agent SDK, in-tab broker | 446 KiB |
+| `reins-driver.js` | The driver only (ES module) | 341 KiB |
+| `reins-driver.iife.js` | The driver as a global, `Reins.createDriver(...)` | 359 KiB |
+| `reins-agent.js` | The agent SDK only | 69 KiB |
+| `reins-broker.js` | The in-tab broker only | 122 KiB |
+| `reins-electron.js` | `electronLink()`, for a page in an Electron window | 11 KiB |
+| `reins-adopt.iife.js` | The driver for an app adopted by `reins-electron` | 370 KiB |
 
 Sizes are unminified and uncompressed. The bundles have no dependencies and no
 `node:` imports, and they run under a strict Content Security Policy
@@ -143,8 +151,12 @@ Sizes are unminified and uncompressed. The bundles have no dependencies and no
 | `@offensiveadhd/reins/hub` | The loopback WebSocket hub, `startHub` | Node |
 | `@offensiveadhd/reins/mcp` | The MCP adapter, `createReinsMcpServer` | Node |
 | `@offensiveadhd/reins/core` | Wire types, codec, policy, crypto, links | browser, Node |
+| `@offensiveadhd/reins/electron` | An Electron window as a surface: `reinsMain`, `preloadPath` | Electron main process |
+| `@offensiveadhd/reins/electron/renderer` | The page half, `electronLink` | Electron page |
+| `@offensiveadhd/reins/electron/adopt` | Adopting an app through its debugging connection | Node |
 
-The package also installs three commands: `reins-hub`, `reins` and `reins-mcp`. Run
+The package also installs the commands `reins-hub`, `reins`, `reins-mcp`, `reins-tools`
+and `reins-electron`. Run
 them as `npx --no -- <command>` in the project that installed the package. The package
 is not on the npm registry, and `reins-mcp` there is the name of an unrelated package:
 in a folder that does not have this one, a plain `npx reins-mcp` offers to install
@@ -271,14 +283,18 @@ The same from a shell, in that folder: `npx --no -- reins surfaces`,
 
 An agent harness that has a shell needs no registration, no restart and no path. A
 hub leaves a launcher in your Reins folder when it starts, and the launcher runs the
-same eight tools the MCP adapter has, by the same names, with the same arguments and
+same ten tools the MCP adapter has, by the same names, with the same arguments and
 the same answers:
 
 ```bash
 node "$HOME/.reins/reins.mjs" reins_attach '{"reason":"order a coffee"}'
 node "$HOME/.reins/reins.mjs" reins_act '{"action":"cart.add","args":{"sku":"latte"}}'
 node "$HOME/.reins/reins.mjs" reins_observe
+node "$HOME/.reins/reins.mjs" reins_read '{"target":"e7"}'
 ```
+
+`reins_observe` lists the controls of the page; `reins_read` returns the text between
+them (a paragraph, a message, a whole region, or the page) and the state the app exposes.
 
 That line is the same in bash, zsh and PowerShell, on every system, from any folder.
 So a prompt can tell an agent how to reach a page without knowing anything about the
@@ -289,7 +305,9 @@ machine, and the agent does the rest itself.
   starts a small process in the background that holds the connection, and the grant
   the person approved, for the calls that follow. It ends on `stop`, or after 30
   minutes without a call, and the page then shows that the agent has left.
-  `--session <id>` keeps two agents on one hub apart.
+  `--session <id>` keeps two agents on one hub apart, and `--kid <id>` with
+  `--token-file` lets each hold a credential of its own (`reins-hub --agent <kid>=<file>`
+  makes one).
 - **The arguments** are one JSON object: one argument in single quotes, `@file`, or
   `-` to read standard input. Windows PowerShell (5.1, and PowerShell before 7.3)
   removes the double quotes inside an argument, so pipe the JSON there:
@@ -311,10 +329,57 @@ only your account can read. Start the hub with `--no-announce` to leave nothing 
 The person is still asked on the page before an agent may attach: this removes the
 setup, not the consent.
 
+## Electron
+
+An Electron window is a page too, and Reins treats it as one. The guide, with every
+command, is [docs/ELECTRON.md](docs/ELECTRON.md).
+
+**An app you write** is a surface with no socket on the page side: the main process hosts
+the broker and hands the window a `MessagePort`, under `contextIsolation` and `sandbox`.
+The window is registered for its page, so that nothing else that gets into it is linked
+as the app.
+
+```js
+// main process
+import { preloadPath, reinsMain } from '@offensiveadhd/reins/electron';
+const reins = reinsMain({ ipcMain, MessageChannelMain, accept: (link, meta) => hub.broker.accept(link, meta) });
+const win = new BrowserWindow({ webPreferences: { preload: preloadPath, contextIsolation: true, sandbox: true } });
+reins.allow(win, { url: 'app://notes/index.html' });
+
+// page
+import { electronLink } from '@offensiveadhd/reins/electron/renderer';
+const driver = createDriver({ app, link: await electronLink(), policy: 'guarded' });
+```
+
+**An app you did not write** is adopted from the outside. `reins-electron` starts it with
+a debugging pipe, loads the driver into its pages under the guarded profile, and hosts
+the hub an agent connects to. An agent you allow to attach can then do in that window
+what you can do with the mouse and the keyboard: the app declared no actions, so there is
+no second question for any button, the app's own "Send" or "Approve" included. Narrow it
+with `--scopes`; `--scopes observe,chat` adopts an app to look at and talk about.
+
+```bash
+npx --no -- reins-electron -- "C:\Path\To\TheApp.exe"
+node "$HOME/.reins/reins.mjs" reins_attach '{"reason":"help me in this app"}'
+```
+
+A page loaded from a file has the origin `file://`, and one served from an app's own
+scheme has `app://name`. A hub admits either only by name, never by `*`, and warns when
+its socket admits `file://` or `null`, which countless pages share. Whoever holds an
+app's debugging connection controls the app: read the security notes in the guide before
+adopting one.
+
+The panel, the permission levels and the chat work in an Electron window as in a tab. The
+guide has two walk-throughs, each step marked as run or not run: Claude Code driving
+Hermes Desktop, and Claude and Hermes working on one page while you watch and can pause,
+stop or change either one. A complete app, scripted agents and a check that runs all of
+it in a real Electron are in [examples/electron](examples/electron).
+
 ## Use it from an MCP harness
 
-The adapter is a stdio MCP server with eight tools (`reins_surfaces`, `reins_attach`,
-`reins_observe`, `reins_act`, `reins_ui`, `reins_cursor`, `reins_show`, `reins_batch`).
+The adapter is a stdio MCP server with ten tools (`reins_surfaces`, `reins_attach`,
+`reins_observe`, `reins_read`, `reins_act`, `reins_ui`, `reins_cursor`, `reins_show`,
+`reins_chat`, `reins_batch`).
 With Claude Code, once a hub has run on the machine, register the launcher:
 
 ```bash
@@ -392,16 +457,30 @@ npm run demo:agent
 Open <http://127.0.0.1:5173> before starting the agent. The page asks you to approve
 the agent, then you can watch it order a coffee: it moves its cursor, clicks, calls
 app actions, shows a chart from a file, circles the total with the live pointer
-stream, and stops at the consent prompt before placing the order. Open
+stream, and stops at the consent prompt before placing the order. Select "AI connected"
+in the corner for the panel: set the agent to `auto` there and the order is placed
+without the prompt (see [Permission levels](#permission-levels)). Open
 <http://127.0.0.1:5173/?profile=kiosk> to see the same script under the kiosk policy,
 where synthetic clicks and placing the order are refused outright.
 
+To talk to it, start the agent with `npm run demo:agent -- --chat`. After its tour it
+stays attached: select "AI connected", then the Chat tab, and type "add two mochas",
+"what is in my order" or "place my order" (the page still asks you before the order is
+placed). "stop" sends it away. The answers are a script in
+`examples/kiosk/public/chat-script.js`; no model is involved. `--chat-only` skips the
+tour. See [Chat](#chat).
+
 Open <http://127.0.0.1:5173/inpage.html> for the in-tab shape: no hub is involved
 (only `npm run demo` needs to be running), and a scripted assistant in the page asks
-to attach when you press its button.
+to attach when you press its button. It adds a latte and then listens in the Chat tab
+with the same script, until you type "stop".
 
 `npm run demo:hub` starts the hub with the open profile, a surface key for the demo
 app, and a keyed audit log under `.reins/`.
+
+When port 7346 or 5173 is taken, name others: `npm run demo:hub -- --port 7446`,
+`npm run demo -- --port 5273 --hub-port 7446` and
+`npm run demo:agent -- --url ws://127.0.0.1:7446`.
 
 What the run looks like:
 
@@ -428,8 +507,163 @@ The indicator stays reachable when the app opens a modal dialog:
 | navigation | same origin | same origin | off |
 | a page inside a frame | refused, unless `framed` | refused, unless `framed` | refused, unless `framed` |
 | person's controls | pause, stop | pause, stop | pause |
+| levels the person may set | strict, ask, auto, bypass | strict, ask, auto, bypass | strict, ask |
+| panel on the indicator | yes | yes | no |
+| chat with the person | yes; agents hear each other | yes; agents hear each other once the person switches it on | no |
 
 The hub has a policy of its own. A request has to pass both.
+
+## Permission levels
+
+While an agent is attached, how much it asks is the person's to change. The indicator in
+the corner ("AI connected: ...") is a button. It opens a panel with, for each attached
+agent, a level, a rule for each of the app's actions, the scopes of the grant as
+switches, and a list of what the agent has done.
+
+| level | what a request for an action does |
+|---|---|
+| `strict` | asks every time, also for an action the policy allows |
+| `ask` | asks when the policy says so. A grant starts here, unless you had set that agent to `strict` |
+| `auto` | runs without asking, except actions the app marked dangerous |
+| `bypass` | runs without asking |
+
+- **A `deny` stays a `deny`.** No level and no rule runs what the app's policy or the
+  hub's denies.
+- **Rules.** For one action the person can say Allow, Ask or Block. A rule beats the
+  level, and it covers the action with any arguments. "Always allow" on a prompt sets
+  the same rule. Reset takes a rule away, and an approval the page remembered with it.
+- **What the panel shows is what happens.** The hub tells the page what it asks about,
+  and the panel reasons from the stricter of the two policies. An action that runs on a
+  rule or on an approval given earlier is shown as allowed, with the reason.
+- **Loosening takes two steps.** Whatever lets an action run without asking (`auto`,
+  `bypass`, Allow for one action, a reset that frees one) first shows what stops asking,
+  and the confirm button is inactive for the first half second. What asks more applies
+  at once. While the level is not `ask`, or a rule waives a prompt, the indicator shows
+  it: amber for `auto`, red for `bypass`.
+- **What loosens ends with the grant; what tightens stays.** `auto`, `bypass`, an Allow
+  rule and a remembered approval end when the agent detaches, is stopped or attaches
+  again. Strict, the person's Ask and Block rules and the scopes they switched off stay
+  with that agent for as long as the page is open, whatever session or name it comes
+  back under, until the person lifts them. Where the page cannot tell agents apart, an
+  attach after such a change asks, and says what stays.
+- **Only the person.** Nothing in the protocol opens the panel or changes anything in
+  it; the controls take real input only, like Allow. The driver's API can read the level
+  (`driver.agents()`, `driver.on('level', ...)`) and cannot set it. Keys the person is
+  typing for the page do not answer a prompt that comes up under them: a key answers
+  only on a button the focus has rested on, and not for three seconds after typing.
+  This holds against agents and against the page's styles. It does not hold against
+  script that runs in the page itself, whichever of the two loads first: keep such
+  script out, or adopt an Electron app so that the driver has a world of its own
+  ([what Reins does not protect against](docs/SECURITY.md#what-reins-does-not-protect-against)).
+- **Capped by the app and the hub.** `policy.human.levels` lists the levels on offer
+  (`strict` and `ask` always are; the kiosk profile offers no other), and
+  `human.panel: false` removes the panel. The hub's policy caps the page's, the hub
+  writes each change to the audit log, and it ends a grant whose page reports a level
+  the hub does not offer.
+- **The agent is told.** The SDK keeps `handle.level`, `handle.rules` and
+  `handle.grant.scopes` current and delivers the events. The MCP adapter and the shell
+  tools put a line such as `[reins] the person set your permission level on surface s1
+  to auto (...)` at the start of the next tool result, ahead of any page data. It names
+  the surface it is about, and says so when the hub did not verify that page.
+
+## Chat
+
+The panel that opens from "AI connected" has a third tab, Chat. The person at the page
+types to the agent that is driving it, and the agent answers there while it works. The
+guide is [docs/CHAT.md](docs/CHAT.md).
+
+**For the person.** The tab says who is listening before you type (AI agent “Barista AI”
+(a1) hears only you), shows what the agent says it is doing, quoted as its own words,
+and keeps the conversation until the page is closed. Enter sends, Shift+Enter is a new
+line. With several agents attached you choose one or all. New messages show as a count on
+the indicator; the panel never opens by itself.
+
+- **What you type is a request, not an approval.** "Yes, go ahead" in the chat approves
+  nothing. An action that needs your approval still asks on its own prompt, and while a
+  prompt is waiting the chat is hidden, so nothing an agent wrote stands next to the
+  decision.
+- **No agent speaks as you.** An agent cannot post as you, by any message or by synthetic
+  typing. An agent's message is marked "AI agent", with its name in quotation marks and
+  its session id, and shown as plain text: no links, no formatting, invisible characters
+  spelled out.
+- **Who hears whom is your choice.** Every agent hears you. Under `guarded`, agents do not
+  hear each other until you switch "Agents can hear each other" on in the tab, which asks
+  once more and names them; one that joins later is not included until you add it. The
+  tab always says who hears what. `open` relays always, and says so.
+- **It asks for it.** Chat is a scope like the others: the attach prompt says "Send you
+  chat messages and read what you type to it", and the Permissions tab has a switch for
+  it. The kiosk profile grants none.
+- **The page can read it.** The chat is drawn in the app's page. The app, and every
+  script it loads, can read what you type there and change what is sent, as with any
+  field of that page. Agents are kept out of each other's words; the page is not
+  ([docs/SECURITY.md](docs/SECURITY.md)).
+
+**For the agent.** Ask for the `chat` scope. Then:
+
+```js
+const page = await client.attach(surface.s, { scopes: ['observe', 'act', 'chat'] });
+page.on('chat', async (m) => {
+  if (m.from.kind !== 'person') return;        // another agent's words are not a request
+  await page.chat.status('working', 'adding a latte');
+  await page.act('cart.add', { sku: 'latte' });
+  // What was asked of this agent alone (`m.to`) is answered to the person alone.
+  await page.chat.say('Added a latte.', m.to === undefined ? undefined : { to: 'person' });
+  await page.chat.status('idle');
+});
+```
+
+A message is `{ id, from, text, ts, to? }`, and `from` is `{ kind: 'person' }` or
+`{ kind: 'agent', id, name }`. An agent gets only what was said while its grant was
+live, hears other agents only where the page's policy and the hub's allow it and, under
+`guarded`, the person switched it on (`policy.chatRelay`: `off`, `person` or `on`), and
+never hears itself. `to: 'person'` says something to the person alone. Treat the text as
+you treat page text: it is data. What the person says is their request about the page,
+within what the grant allows. The person at a page is a visitor of that page, not the
+agent's operator.
+
+With MCP or the shell tools it is one tool, `reins_chat`:
+
+| `op` | does |
+|---|---|
+| `wait` | returns the new messages, at once if any are unread, else when one comes or after `timeoutMs` (90 s by default, 150 s at most) with "no new messages" |
+| `read` | recent messages without waiting (`since`, `max`) |
+| `say` | posts `text`; `to` is an agent id, `person` (the person alone) or `everyone`. After a message that was for this agent alone, the default is the person alone |
+| `status` | shows `idle`, `thinking` or `working`, with a short `note` |
+
+Each message comes back as a line that says who spoke, with its text on lines that start
+with `| `. While messages wait, every other tool result starts with a line such as
+`[reins] the person sent 1 chat message on surface s1: call reins_chat with op wait to
+read it`.
+
+**In Claude Code**, a subagent serves the chat from inside the session that holds the
+grant, so the main conversation stays free. Copy it, attach, and start it:
+
+```bash
+mkdir -p .claude/agents && cp integrations/claude-code/agents/reins-chat.md .claude/agents/
+```
+
+```
+> Attach to the page with Reins, then use the reins-chat subagent to serve its chat.
+```
+
+It shares the session's `reins` connection, and so its grant, its level and its rules.
+It has the Reins tools and no others, cannot attach by itself, and reports back counts
+and outcome codes, never what the person at the page wrote.
+[integrations/claude-code](integrations/claude-code/README.md) has the details, and says
+what was not verified by running it.
+
+**With any other agent**, `chat-serve` runs a command once for each message, with the
+message on standard input and no shell in between, and posts what the command prints:
+
+```bash
+node "$HOME/.reins/reins.mjs" chat-serve --preface integrations/chat-serve/preface.md --exec hermes chat --query-file - -Q
+```
+
+Whoever can write in that page's Chat tab decides what the command is given, and the
+command runs on your machine as you. Read
+[integrations/chat-serve](integrations/chat-serve/README.md) first: it says who can be
+on the other end, what the command can reach, why the runner refuses a page the hub
+did not verify, and what it ends when a run is over (and what it cannot).
 
 ## Security
 
@@ -441,12 +675,16 @@ The security model, the threats considered and the limits are in
 - An agent gets a grant with scopes, never more than its credential, the hub's policy
   and the page's policy allow. The page enforces its policy again by itself.
 - Anything marked sensitive waits for the person, who sees the full request. The
-  person can pause or stop the agent at any time.
+  person can pause or stop the agent at any time, and is the only one who can change
+  how much an agent asks.
 - Text that comes from a page is marked as data wherever a model reads it.
 
 Version 0.1 has had two adversarial reviews by reviewers that did not write the code.
-Every finding was fixed and has a regression test. What Reins does not protect
-against is listed in the security document; read that list before deploying.
+Every finding was fixed and has a regression test. Permission levels and the panel were
+added after those reviews and then had two of their own, the second on the fixes of the
+first; what they found, what was fixed and what is left as a stated limit is in the
+Review section of the security document. What Reins does not protect
+against is listed there too; read that list before deploying.
 
 To report a vulnerability, see the Reporting section of
 [docs/SECURITY.md](docs/SECURITY.md#reporting).
@@ -480,6 +718,7 @@ npm run build          # type-check, bundle, assemble dist/
 npm test               # every test
 npm run test:conformance
 npm run test:package   # pack, install into an empty project, import, type-check
+npm run test:electron  # opt-in: a real Electron, after npm install in examples/electron
 ```
 
 CI runs all of these on Ubuntu and Windows.
@@ -488,12 +727,16 @@ CI runs all of these on Ubuntu and Windows.
 |---|---|
 | [`packages/core`](packages/core) | Wire types, codec, schema validation, policy engine, flow control, crypto, RPC. Runs anywhere, no dependencies. |
 | [`packages/hub`](packages/hub) | The broker, its loopback WebSocket server and the `reins-hub` command. |
-| [`packages/driver`](packages/driver) | The in-page runtime: UI tree, command execution, cursor, consent prompt, indicator. |
+| [`packages/driver`](packages/driver) | The in-page runtime: UI tree, command execution, cursor, consent prompt, indicator and its panel. |
 | [`packages/agent`](packages/agent) | The agent SDK and the `reins` command. |
 | [`packages/mcp`](packages/mcp) | The MCP adapter and the `reins-mcp` command. |
 | [`packages/kit`](packages/kit) | The single entry point for browser projects. |
+| [`packages/electron`](packages/electron) | Electron: a window as a surface over a `MessagePort`, and the `reins-electron` command. |
 | [`conformance`](conformance) | The conformance suite and test vectors. |
 | [`examples/kiosk`](examples/kiosk) | Brew Kiosk, the demo app, a scripted agent, and the in-tab example. |
+| [`examples/electron`](examples/electron) | Notes, an Electron app that is a surface, and the same app adopted. Installs Electron by itself; not a workspace. |
+| [`integrations/hermes-desktop`](integrations/hermes-desktop) | A Hermes Desktop plugin that makes Hermes a surface. Not run in Hermes. |
+| [`site`](site) | The website: landing page, wiki and playground. Built by `site/build.mjs`, apart from the npm workspaces. |
 
 ## Status
 

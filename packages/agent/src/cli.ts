@@ -22,7 +22,9 @@ options:
   --url <ws url>        hub URL (default ws://127.0.0.1:7346)
   --surface <id>        surface id (default: the only surface)
   --token-file <path>   file holding the key (default: the one the running hub announced)
-  --name <agent name>   name shown to the user`;
+  --name <agent name>   name shown to the user
+  --kid <id>            the credential to authenticate as (default "default"); its key
+                        is the one in --token-file`;
 
 interface Parsed {
   cmd: string | undefined;
@@ -31,6 +33,7 @@ interface Parsed {
   surface?: string;
   tokenFile?: string;
   name?: string;
+  kid?: string;
   help: boolean;
 }
 
@@ -52,6 +55,10 @@ function parse(argv: string[]): Parsed {
     else if (a === '--surface') out.surface = opt(a);
     else if (a === '--token-file') out.tokenFile = opt(a);
     else if (a === '--name') out.name = opt(a);
+    else if (a === '--kid') {
+      out.kid = opt(a);
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(out.kid)) bad('--kid is 1 to 64 letters, digits, ".", "_" or "-"');
+    }
     else if (a === '--help' || a === '-h') out.help = true;
     else rest.push(a);
   }
@@ -82,8 +89,19 @@ async function pickSurface(client: ReinsClient, wanted: string | undefined): Pro
   }
   if (list.length === 1) return list[0]!.s;
   if (list.length === 0) throw new ReinsError('E_NO_SURFACE', 'no surfaces connected');
-  const names = list.map((s) => `${s.s} (${s.app.name}, ${s.origin})`).join('; ');
+  // What the hub knows first; the name the page chose last, and quoted, so that it cannot pass for the hub's words.
+  const names = list.map((s) => `${s.s} ${s.verified === true ? 'verified' : 'unverified'} ${String(s.origin).replace(/\s+/g, '%20')} app=${json(String(s.app?.name ?? ''))}`).join('; ');
   throw new ReinsError('E_BAD_ARGS', `several surfaces, pick one with --surface: ${names}`);
+}
+
+/**
+ * JSON whose lines only this program ends: the characters JSON leaves as they are although
+ * a reader may take them for a line break or a terminal for a control (U+007F to U+009F,
+ * U+2028, U+2029) are written as `\uXXXX` too. It parses to the same value.
+ */
+function json(v: unknown, indent?: number): string {
+  // eslint-disable-next-line no-control-regex
+  return (JSON.stringify(v, null, indent) ?? 'null').replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 function parseTarget(t: string): string | { x: number; y: number } {
@@ -93,7 +111,7 @@ function parseTarget(t: string): string | { x: number; y: number } {
 
 async function run(p: Parsed, client: ReinsClient): Promise<string | undefined> {
   const cmd = p.cmd!;
-  if (cmd === 'surfaces') return JSON.stringify(await client.surfaces(), null, 2);
+  if (cmd === 'surfaces') return json(await client.surfaces(), 2);
   const s = await pickSurface(client, p.surface);
   const h: SurfaceHandle = await client.attach(s, { scopes: SCOPES_FOR[cmd]!, reason: `reins ${cmd}` });
   try {
@@ -112,7 +130,7 @@ async function run(p: Parsed, client: ReinsClient): Promise<string | undefined> 
           }
           if (args === null || typeof args !== 'object' || Array.isArray(args)) bad('args must be a JSON object');
         }
-        return JSON.stringify((await h.act(p.args[0]!, args)) ?? null);
+        return json((await h.act(p.args[0]!, args)) ?? null);
       }
       case 'click':
         await h.click(p.args[0]!);
@@ -121,7 +139,7 @@ async function run(p: Parsed, client: ReinsClient): Promise<string | undefined> 
         await h.type(p.args[0]!, p.args.slice(1).join(' '));
         return JSON.stringify({ ok: true });
       case 'move':
-        return JSON.stringify(await h.cursor.move(parseTarget(p.args[0]!)));
+        return json(await h.cursor.move(parseTarget(p.args[0]!)));
       case 'toast':
         await h.show.toast(p.args.join(' '));
         return JSON.stringify({ ok: true });
@@ -164,7 +182,7 @@ async function main(): Promise<number> {
         bad(`unknown command ${JSON.stringify(p.cmd.slice(0, 40))}; run reins --help`);
     }
     const key = p.tokenFile !== undefined ? await readTokenFile(p.tokenFile) : undefined;
-    client = await connect({ ...(p.url !== undefined && { url: p.url }), ...(key !== undefined && { key }), ...(p.name !== undefined && { name: p.name }) });
+    client = await connect({ ...(p.url !== undefined && { url: p.url }), ...(key !== undefined && { key }), ...(p.name !== undefined && { name: p.name }), ...(p.kid !== undefined && { kid: p.kid }) });
     const out = await run(p, client);
     if (out !== undefined) process.stdout.write(printable(out) + '\n');
     return 0;

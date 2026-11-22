@@ -1,10 +1,15 @@
-import { DEFAULT_LIMITS, DEFAULT_PORT, Peer, ReinsError, WS_SUBPROTOCOL, applyOps, capScopes, clientConnect, renderCard, renderObservation, wsLink } from '@reins/core';
+import { DEFAULT_LEVEL, DEFAULT_LIMITS, DEFAULT_PORT, LEVELS, Peer, ReinsError, WS_SUBPROTOCOL, applyOps, capScopes, chatMessage, clientConnect, renderCard, renderObservation, wsLink } from '@reins/core';
 import type {
   AttachResult,
+  ChatMessage,
+  ChatReadResult,
+  ChatState,
+  Decision,
   ErrorCode,
   EvtFrame,
   Grant,
   HubInfo,
+  Level,
   Limits,
   Link,
   Manifest,
@@ -52,7 +57,23 @@ export interface ReinsClient {
 export interface SurfaceHandle {
   readonly info: SurfaceInfo;
   readonly manifest: Manifest;
+  /** `grant.scopes` follows the person's scope switches: it holds the scopes in force now. */
   readonly grant: Grant;
+  /**
+   * The permission level the person last set for this grant on the page: `ask` until told
+   * otherwise. It says how much the person is asked, and is theirs alone to change.
+   */
+  readonly level: Level;
+  /** The rules the person set for single actions, by action name: `allow`, `confirm` (ask every time) or `deny`. */
+  readonly rules: Readonly<Record<string, Decision>>;
+  /**
+   * The person switched "Agents can hear each other" on for this agent in the page's chat:
+   * the other agents they switched on receive what it says there, unless it says it to the
+   * person alone, and it receives what they say. False until the hub says so. On a page whose
+   * policy lets all agents hear each other without the person's switch it stays false: there
+   * every message without `to` reaches the other agents.
+   */
+  readonly chatRelay: boolean;
   /** The full current UI tree as of the last `observe`. Empty before the first one. */
   readonly nodes: UiNode[];
   /** False once the grant ended or the surface went away. */
@@ -61,6 +82,8 @@ export interface SurfaceHandle {
   observe(opts?: { full?: boolean; boxes?: boolean }): Promise<Observation>;
   observeText(opts?: { full?: boolean }): Promise<string>;
   read(h?: Target, max?: number): Promise<string>;
+  /** `read`, with whether the text was cut at `max`. */
+  readText(h?: Target, max?: number): Promise<{ text: string; truncated: boolean }>;
   state(name?: string): Promise<Record<string, unknown>>;
   act<R = unknown>(action: string, args?: object): Promise<R>;
   click(h: Target): Promise<void>;
@@ -81,7 +104,28 @@ export interface SurfaceHandle {
   };
   go(url: string): Promise<void>;
   pointer(): Promise<PointerStream>;
+  /**
+   * The chat room in the page's panel (scope `chat`). What the person says there is their
+   * request to this agent, within what the grant allows: it approves no prompt and changes no
+   * permission. What another agent says is that agent's text. Both are data to a model.
+   */
+  chat: {
+    /**
+     * Say something. The person sees it. Without `to`, the other agents hear it where the
+     * page relays and the person lets them. `to: "person"` is for the person alone: no agent
+     * is sent it. Any other `to` names one agent of the room by its session id.
+     */
+    say(text: string, opts?: { to?: string }): Promise<{ id: number }>;
+    /**
+     * What this agent may read, oldest first: the latest `max`, or with `since` what came
+     * after that id. Ids count this agent's own messages only, from 1 on each page load.
+     */
+    read(opts?: { since?: number; max?: number }): Promise<ChatReadResult>;
+    /** What the agent is doing, shown next to its name: `idle`, `thinking` or `working`, with a short note. */
+    status(state: ChatState, note?: string): Promise<void>;
+  };
   subscribe(topics: Topic[]): Promise<void>;
+  /** `on('chat', fn)` gets each `ChatMessage` of the room as it comes, without a subscription. */
   on(event: Topic, fn: (d: any) => void): () => void;
   detach(): Promise<void>;
 }
@@ -299,6 +343,9 @@ class Handle implements SurfaceHandle {
   #info: SurfaceInfo;
   #c: Client;
   #events = new Emitter<Topic>();
+  #level: Level = DEFAULT_LEVEL;
+  #rules = new Map<string, Decision>();
+  #chatRelay = false;
   #gone: string | undefined;
   #nodes: UiNode[] = [];
   #rev: number | undefined;
@@ -310,6 +357,15 @@ class Handle implements SurfaceHandle {
     this.#info = r.surface;
     this.manifest = r.manifest;
     this.grant = r.grant;
+    // What the person tightened for this agent before stays for this grant (SPEC 8): the
+    // level `strict` and the rules `confirm` and `deny`. Nothing else is read from it.
+    const kept = r.kept;
+    if (kept && typeof kept === 'object') {
+      if (kept.level === 'strict') this.#level = 'strict';
+      if (kept.rules && typeof kept.rules === 'object') {
+        for (const [name, d] of Object.entries(kept.rules)) if (d === 'confirm' || d === 'deny') this.#rules.set(name, d);
+      }
+    }
   }
 
   get info(): SurfaceInfo {
@@ -321,6 +377,15 @@ class Handle implements SurfaceHandle {
   get attached(): boolean {
     return this.#gone === undefined;
   }
+  get level(): Level {
+    return this.#level;
+  }
+  get rules(): Readonly<Record<string, Decision>> {
+    return Object.fromEntries(this.#rules);
+  }
+  get chatRelay(): boolean {
+    return this.#chatRelay;
+  }
 
   card(): string {
     return renderCard(this.manifest, { surface: this.#info, scopes: this.grant.scopes });
@@ -329,11 +394,33 @@ class Handle implements SurfaceHandle {
   /** An event from the hub about this surface. */
   deliver(topic: Topic, d: unknown): void {
     const k = (d as { kind?: string } | undefined)?.kind;
-    if (topic === 'grant') this.#end(k ?? 'revoked');
-    else if (topic === 'surface') {
+    if (topic === 'grant') {
+      if (k === 'scopes') {
+        // The person switched scopes of this grant off or back on: these are in force now.
+        const list = (d as { scopes?: unknown }).scopes;
+        if (Array.isArray(list)) this.grant.scopes = capScopes(list.filter((x): x is Scope => typeof x === 'string'));
+      } else if (k === undefined || k === 'revoked' || k === 'expired') this.#end(k ?? 'revoked');
+      // A kind this SDK does not know ends nothing.
+    } else if (topic === 'user') {
+      const u = d as { level?: unknown; a?: unknown; d?: unknown; on?: unknown } | undefined;
+      if (k === 'relay') {
+        if (typeof u?.on === 'boolean') this.#chatRelay = u.on;
+      } else if (k === 'level') {
+        const level = LEVELS.find((l) => l === u?.level);
+        if (level !== undefined) this.#level = level;
+      } else if (k === 'rule' && typeof u?.a === 'string') {
+        if (u.d === null) this.#rules.delete(u.a);
+        else if (u.d === 'allow' || u.d === 'confirm' || u.d === 'deny') this.#rules.set(u.a, u.d);
+      }
+    } else if (topic === 'surface') {
       const surface = (d as { surface?: SurfaceInfo } | undefined)?.surface;
       if (k === 'gone') this.#end('gone');
       else if (k === 'changed' && surface) this.#info = surface;
+    } else if (topic === 'chat') {
+      // Listeners get a message rebuilt from its checked fields, or nothing.
+      const m: ChatMessage | undefined = chatMessage(d);
+      if (m !== undefined) this.#events.emit('chat', m);
+      return;
     }
     this.#events.emit(topic, d);
   }
@@ -393,7 +480,12 @@ class Handle implements SurfaceHandle {
   // ── reads ──
 
   async read(h?: Target, max?: number): Promise<string> {
-    return (await this.#call<{ text: string }>('read', { h, max })).text;
+    return (await this.readText(h, max)).text;
+  }
+
+  async readText(h?: Target, max?: number): Promise<{ text: string; truncated: boolean }> {
+    const r = await this.#call<{ text: string; truncated?: boolean }>('read', { h, max });
+    return { text: typeof r.text === 'string' ? r.text : '', truncated: r.truncated === true };
   }
 
   async state(name?: string): Promise<Record<string, unknown>> {
@@ -449,6 +541,14 @@ class Handle implements SurfaceHandle {
   async go(url: string): Promise<void> {
     await this.#call('nav.go', { url });
   }
+
+  readonly chat = {
+    say: (text: string, opts: { to?: string } = {}): Promise<{ id: number }> => this.#call<{ id: number }>('chat.say', { text, to: opts.to }),
+    read: (opts: { since?: number; max?: number } = {}): Promise<ChatReadResult> => this.#call<ChatReadResult>('chat.read', { since: opts.since, max: opts.max }),
+    status: async (state: ChatState, note?: string): Promise<void> => {
+      await this.#call('chat.status', { state, note });
+    },
+  };
 
   async pointer(): Promise<PointerStream> {
     const r = await this.#call<{ ch: number; credit: number }>('stream.open', { kind: 'pointer' });

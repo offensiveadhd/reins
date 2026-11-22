@@ -3,13 +3,14 @@
  * reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
  *           [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
  *           [--surface-key <appId>=<path>]... [--require-key] [--no-announce]
+ *           [--agent <kid>=<path>]... [--no-surface-sockets]
  */
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PolicyProfile } from '@reins/core';
 import { MIN_KEY_CHARS } from './broker.js';
 import { headedFileAudit, loadConfig } from './cli-support.js';
-import { announceHub, shellEntry, withdrawHub, writeLauncher } from './home.js';
+import { announceHub, originWarnings, shellEntry, withdrawHub, writeLauncher } from './home.js';
 import { loadOrCreateSecret as loadSecret } from './secret-file.js';
 import { startHub } from './server.js';
 import type { HubOptions } from './server.js';
@@ -17,6 +18,14 @@ import type { HubOptions } from './server.js';
 const USAGE = `usage: reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
                  [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
                  [--surface-key <appId>=<path>]... [--require-key] [--no-announce]
+                 [--agent <kid>=<path>]... [--no-surface-sockets]
+
+--agent adds a credential of its own for one agent, with its key in that file (created
+when missing): the agent then starts with --kid <kid> --token-file <path>. The first
+--agent replaces the default token file; --token-file, when given too, stays the
+credential "default".
+--no-surface-sockets makes the socket take agents only, for a hub whose pages are all
+linked in-process (an Electron app's main process).
 
 A running hub announces itself in the user's Reins folder (~/.reins, or REINS_HOME) and
 leaves a launcher there, so an agent on this machine can reach it from a shell:
@@ -53,6 +62,8 @@ interface Args {
   audit?: string;
   auditKeyFile?: string;
   surfaceKeys: { app: string; file: string }[];
+  agents: { kid: string; file: string }[];
+  surfaceSockets: boolean;
   requireKey: boolean;
   announce: boolean;
   /** Started by `reins-tools up`, which may restart this hub to admit another origin. */
@@ -60,7 +71,7 @@ interface Args {
 }
 
 function parseArgs(argv: string[]): Args {
-  const out: Args = { origins: [], surfaceKeys: [], requireKey: false, announce: true, managed: false };
+  const out: Args = { origins: [], surfaceKeys: [], agents: [], surfaceSockets: true, requireKey: false, announce: true, managed: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const eq = arg.indexOf('=');
@@ -110,6 +121,21 @@ function parseArgs(argv: string[]): Args {
         out.surfaceKeys.push({ app, file });
         break;
       }
+      case '--agent': {
+        // The file may itself contain "=": split at the first one after the flag's own.
+        const v = value();
+        const at = v.indexOf('=');
+        const kid = at > 0 ? v.slice(0, at) : '';
+        const file = at > 0 ? v.slice(at + 1) : '';
+        if (!/^[A-Za-z0-9._-]{1,64}$/.test(kid) || file === '') die(`--agent takes <kid>=<path>, the kid being 1 to 64 letters, digits, ".", "_" or "-"\n${USAGE}`);
+        if (out.agents.some((a) => a.kid === kid)) die(`--agent ${kid} is given twice`);
+        out.agents.push({ kid, file });
+        break;
+      }
+      case '--no-surface-sockets':
+        if (eq > 0) die(`--no-surface-sockets takes no value\n${USAGE}`);
+        out.surfaceSockets = false;
+        break;
       case '--require-key':
         if (eq > 0) die(`--require-key takes no value\n${USAGE}`);
         out.requireKey = true;
@@ -157,16 +183,30 @@ async function main(): Promise<void> {
 
   const lines: string[] = [];
 
+  // Credentials of their own, one key file each, next to whatever the config file lists.
+  for (const { kid, file } of args.agents) {
+    if (opts.agents.some((a) => a.kid === kid)) die(`--agent ${kid}: the config file already has a credential with that kid`);
+    const path = resolve(file);
+    const { key, created } = loadOrCreateSecret(path, `agent key (${kid})`);
+    opts.agents.push({ kid, key });
+    lines.push(`agent "${kid}": key file ${path} (${created ? 'created' : 'reused'}); start it with --kid ${kid} --token-file <that file>`);
+  }
+  if (!args.surfaceSockets) {
+    opts.surfaceSockets = false;
+    lines.push('surfaces: none on the socket (--no-surface-sockets); pages are linked in-process');
+  }
+
   let tokenLine: string;
   let tokenFile: string | undefined;
-  if (opts.agents.length === 0) {
+  if (opts.agents.length === 0 || (args.tokenFile !== undefined && !opts.agents.some((a) => a.kid === 'default'))) {
     const file = resolve(args.tokenFile ?? '.reins/token');
     tokenFile = file;
     const { key, created } = loadOrCreateSecret(file, 'token');
-    opts.agents = [{ kid: 'default', key }];
+    opts.agents = [...opts.agents, { kid: 'default', key }];
     tokenLine = `token file: ${file} (agent kid "default", ${created ? 'created' : 'reused'})`;
   } else {
-    tokenLine = `agents: ${opts.agents.length} configured in ${resolve(args.config ?? '')}`;
+    const fromConfig = opts.agents.length - args.agents.length;
+    tokenLine = fromConfig > 0 ? `agents: ${fromConfig} configured in ${resolve(args.config ?? '')}` : `agents: ${opts.agents.map((a) => a.kid).join(', ')} (no credential "default": an agent names its own with --kid)`;
   }
 
   // Surface keys: one file per app id, holding the key.
@@ -224,6 +264,9 @@ async function main(): Promise<void> {
   out.write(`reins-hub listening on ${hub.url}\n`);
   out.write(`profile: ${profile}\n`);
   out.write(`allowed surface origins: ${opts.surfaces.origins.join(', ')}\n`);
+  for (const w of originWarnings(opts.surfaces.origins, { requireKey: opts.surfaces.requireKey === true, surfaceSockets: opts.surfaceSockets !== false })) {
+    process.stderr.write(`reins-hub: warning: ${w}\n`);
+  }
   out.write(`${tokenLine}\n`);
   for (const l of lines) out.write(`${l}\n`);
 

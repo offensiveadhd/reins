@@ -1,4 +1,5 @@
 import type { Observation, TreeOp, UiNode } from './protocol.js';
+import { jsonLine } from './schema.js';
 import { deepEqual } from './util.js';
 
 /*
@@ -120,22 +121,25 @@ export function applyOps(nodes: UiNode[], ops: TreeOp[]): UiNode[] {
 
 const BARE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/;
 
-/** Page-supplied tokens are printed bare only when they cannot break the line format. */
+/**
+ * Page-supplied tokens are printed bare only when they cannot break the line format. What is
+ * quoted is quoted with `jsonLine`: no character in it ends the line for any reader.
+ */
 function token(s: string): string {
-  return BARE.test(s) ? s : JSON.stringify(s);
+  return BARE.test(s) ? s : jsonLine(s);
 }
 
 /** URLs print bare when they are printable ASCII without spaces or quotes. */
 const BARE_URL = /^[!#-~]+$/;
 function urlToken(s: string): string {
-  return BARE_URL.test(s) ? s : JSON.stringify(s);
+  return BARE_URL.test(s) ? s : jsonLine(s);
 }
 
 function nodeLine(n: UiNode): string {
   let s = `${token(String(n.h))} ${token(String(n.role))}`;
-  if (n.name !== undefined && n.name !== '') s += ` ${JSON.stringify(String(n.name))}`;
+  if (n.name !== undefined && n.name !== '') s += ` ${jsonLine(String(n.name))}`;
   if (n.id !== undefined) s += ` #${token(String(n.id))}`;
-  if (n.val !== undefined) s += ` = ${JSON.stringify(String(n.val))}`;
+  if (n.val !== undefined) s += ` = ${jsonLine(String(n.val))}`;
   if (n.st && n.st.length) s += ` [${n.st.map((x) => token(String(x))).join(' ')}]`;
   if (n.box) s += ` @${n.box.map((x) => Math.round(Number(x))).join(',')}`;
   return s;
@@ -201,7 +205,7 @@ export function renderOps(ops: TreeOp[], prev?: UiNode[]): string {
 export function renderObservation(o: Observation, prev?: UiNode[]): string {
   const parts = [`# rev ${Number(o.rev)}`];
   if (o.base !== undefined) parts.push(`since ${Number(o.base)}`);
-  parts.push(`url ${urlToken(String(o.url ?? ''))}`, `title ${JSON.stringify(String(o.title ?? ''))}`);
+  parts.push(`url ${urlToken(String(o.url ?? ''))}`, `title ${jsonLine(String(o.title ?? ''))}`);
   if (Array.isArray(o.vp)) parts.push(`vp ${Number(o.vp[0])}x${Number(o.vp[1])}`);
   if (o.paused) parts.push('paused');
   const head = parts.join(' | ');

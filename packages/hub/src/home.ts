@@ -18,6 +18,27 @@ import { HOME_DIR, LAUNCHER_FILE, hubFileName, parseHubFile, randomToken } from 
 import type { HubFile } from '@reins/core';
 import { ensureOwnerDir } from './secret-file.js';
 
+/**
+ * What to tell whoever starts a hub whose socket admits surfaces from an origin that does
+ * not say which page it is (SPEC 5, "Origins"): one line for each such entry, none when
+ * every surface has to prove a key or the socket takes no surfaces at all.
+ */
+export function originWarnings(origins: readonly string[], o: { requireKey?: boolean; surfaceSockets?: boolean } = {}): string[] {
+  if (o.surfaceSockets === false || o.requireKey === true) return [];
+  const out: string[] = [];
+  if (origins.includes('null')) {
+    out.push(
+      'the surface allowlist has "null": every sandboxed frame on every website, and every data: page, has that origin. Any of them may connect as a surface and claim to be any app at any file or app URL. Require surface keys (--require-key with --surface-key <appId>=<file>), or link the page in-process.',
+    );
+  }
+  if (origins.some((x) => x === 'file://' || x === 'file:///')) {
+    out.push(
+      'the surface allowlist has "file://": every local HTML file opened in a Chromium browser has that origin and may connect as a surface. Require surface keys (--require-key with --surface-key <appId>=<file>), or link the app\'s window in-process and close the socket to surfaces (--no-surface-sockets).',
+    );
+  }
+  return out;
+}
+
 /** The user's Reins folder: `REINS_HOME`, else `.reins` in the home folder. */
 export function reinsHome(env: NodeJS.ProcessEnv = process.env): string {
   const named = env['REINS_HOME'];

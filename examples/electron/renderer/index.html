@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <!-- Strict on purpose: no inline script, no eval, and no network at all. The page's link
+         to Reins is a MessagePort from the main process, which no policy here has to allow. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Notes</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <main>
+      <h1>Notes</h1>
+      <p id="reins-status" data-reins="ignore">Starting.</p>
+      <form id="add-form" aria-label="New note">
+        <input id="note-input" data-reins-id="note.input" type="text" placeholder="Write a note" aria-label="New note" autocomplete="off" maxlength="200">
+        <button id="note-add" data-reins-id="note.add" type="submit">Add</button>
+      </form>
+      <ul id="notes" data-reins-id="notes.list" aria-label="Notes"></ul>
+      <p>
+        <button id="publish" data-reins-id="notes.publish" type="button">Publish</button>
+        <span id="published" role="status"></span>
+      </p>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -37,6 +37,23 @@
       "types": "./dist/mcp/index.d.ts",
       "default": "./dist/mcp/index.js"
     },
+    "./electron": {
+      "types": "./dist/electron/index.d.ts",
+      "default": "./dist/electron/index.js"
+    },
+    "./electron/renderer": {
+      "types": "./dist/electron/renderer.d.ts",
+      "default": "./dist/electron/renderer.js"
+    },
+    "./electron/bridge": {
+      "types": "./dist/electron/bridge.d.ts",
+      "default": "./dist/electron/bridge.js"
+    },
+    "./electron/adopt": {
+      "types": "./dist/electron/adopt.d.ts",
+      "default": "./dist/electron/adopt.js"
+    },
+    "./electron/preload": "./dist/electron/preload.cjs",
     "./bundle/*": "./dist/bundle/*",
     "./package.json": "./package.json"
   },
@@ -44,7 +61,8 @@
     "reins-hub": "./dist/hub/cli.js",
     "reins": "./dist/agent/cli.js",
     "reins-mcp": "./dist/mcp/cli.js",
-    "reins-tools": "./dist/mcp/shell-cli.js"
+    "reins-tools": "./dist/mcp/shell-cli.js",
+    "reins-electron": "./dist/electron/cli.js"
   },
   "browser": {
     "./dist/agent/keys.js": "./dist/agent/keys.browser.js"
@@ -53,13 +71,19 @@
     "dist",
     "docs/SPEC.md",
     "docs/SECURITY.md",
+    "docs/CHAT.md",
+    "docs/ELECTRON.md",
+    "integrations/claude-code",
+    "integrations/chat-serve",
+    "integrations/hermes-desktop/README.md",
+    "integrations/hermes-desktop/hub.json",
     "LICENSE",
     "NOTICE",
     "README.md"
   ],
   "workspaces": [
     "packages/*",
-    "examples/*"
+    "examples/kiosk"
   ],
   "scripts": {
     "prepare": "npm run build",
@@ -68,6 +92,8 @@
     "test": "vitest run",
     "test:conformance": "vitest run conformance",
     "test:package": "node scripts/smoke-package.mjs",
+    "test:electron": "node scripts/smoke-electron.mjs",
+    "test:browser": "node scripts/browser-check.mjs",
     "hub": "node packages/hub/dist/cli.js",
     "reins": "node packages/agent/dist/cli.js",
     "demo": "node examples/kiosk/serve.mjs",

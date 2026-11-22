@@ -15,6 +15,21 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const hub = (extra: object = {}) => ({ url: 'ws://127.0.0.1:7346/', port: 7346, pid: process.pid, started: new Date().toISOString(), profile: 'guarded', origins: ['https://app.example'], ...extra });
 
+describe('originWarnings', () => {
+  it('warns about null and file:// on a socket that takes surfaces without a key, and about nothing else', async () => {
+    const { originWarnings } = await import('../src/home.js');
+    expect(originWarnings(['http://localhost:5173', 'app://notes', '*'])).toEqual([]);
+    const both = originWarnings(['app://notes', 'null', 'file://']);
+    expect(both).toHaveLength(2);
+    expect(both[0]).toMatch(/"null": every sandboxed frame on every website/);
+    expect(both[1]).toMatch(/"file:\/\/": every local HTML file/);
+    expect(originWarnings(['file:///'])).toHaveLength(1);
+    // Nothing to warn about when every surface proves a key, or none comes over the socket.
+    expect(originWarnings(['null', 'file://'], { requireKey: true })).toEqual([]);
+    expect(originWarnings(['null', 'file://'], { surfaceSockets: false })).toEqual([]);
+  });
+});
+
 describe('reinsHome', () => {
   it('is REINS_HOME when set, else .reins in the home folder', () => {
     expect(reinsHome({ REINS_HOME: home })).toBe(home);

@@ -499,6 +499,64 @@ describe('surface handle: events', () => {
     await expect(h.state()).rejects.toMatchObject({ code: 'E_NOT_ATTACHED' });
   });
 
+  it('a scopes event keeps grant.scopes current and does not end the handle; the card follows', async () => {
+    const { hub, h } = await attached({}, ['observe', 'act', 'ui']);
+    const seen: any[] = [];
+    h.on('grant', (d) => seen.push(d));
+    expect(h.grant.scopes).toEqual(['observe', 'act', 'ui']);
+    // The events cross a socket: wait for each to arrive, not for a fixed time.
+    const arrived = async (n: number) => {
+      for (let i = 0; i < 100 && seen.length < n; i++) await tick(5);
+    };
+    hub.event('grant', { kind: 'scopes', scopes: ['ui', 'observe', 'bogus', 7] }, 's1');
+    await arrived(1);
+    expect(h.attached).toBe(true);
+    expect(h.grant.scopes).toEqual(['observe', 'ui']);
+    expect(h.card()).toContain('scopes observe ui');
+    hub.event('grant', { kind: 'scopes', scopes: [] }, 's1');
+    await arrived(2);
+    expect(h.grant.scopes).toEqual([]);
+    expect(h.attached).toBe(true);
+    // A malformed list changes nothing; a kind this SDK does not know ends nothing.
+    hub.event('grant', { kind: 'scopes', scopes: 'observe' }, 's1');
+    hub.event('grant', { kind: 'frozen' }, 's1');
+    await arrived(4);
+    expect([h.grant.scopes, h.attached]).toEqual([[], true]);
+    expect(seen.map((d) => d.kind)).toEqual(['scopes', 'scopes', 'scopes', 'frozen']);
+  });
+
+  it('exposes the level and the rules the person last set, and delivers the events', async () => {
+    const { hub, client } = await setup();
+    const h1 = await client.attach('s1');
+    const h2 = await client.attach('s2');
+    const seen: any[] = [];
+    h1.on('user', (d) => seen.push(d));
+    expect([h1.level, h1.rules]).toEqual(['ask', {}]);
+    hub.event('user', { kind: 'level', level: 'auto' }, 's1');
+    hub.event('user', { kind: 'rule', a: 'cart.add', d: 'deny' }, 's1');
+    hub.event('user', { kind: 'rule', a: 'order.submit', d: 'allow' }, 's1');
+    hub.event('user', { kind: 'pause' }, 's1');
+    // The events cross a socket: wait for the last of them, not for a fixed time.
+    for (let i = 0; i < 100 && seen.length < 4; i++) await tick(5);
+    expect(h1.level).toBe('auto');
+    expect(h1.rules).toEqual({ 'cart.add': 'deny', 'order.submit': 'allow' });
+    expect([h2.level, h2.rules]).toEqual(['ask', {}]);
+    hub.event('user', { kind: 'rule', a: 'cart.add', d: null }, 's1');
+    hub.event('user', { kind: 'level', level: 'root' }, 's1');
+    hub.event('user', { kind: 'rule', a: 'order.submit', d: 'maybe' }, 's1');
+    hub.event('user', { kind: 'level' }, 's1');
+    for (let i = 0; i < 100 && seen.length < 8; i++) await tick(5);
+    expect(h1.level).toBe('auto');
+    expect(h1.rules).toEqual({ 'order.submit': 'allow' });
+    expect(seen).toHaveLength(8);
+    // Nothing in the SDK sets a level: these are read-only.
+    expect(() => ((h1 as any).level = 'bypass')).toThrow();
+    expect(h1.level).toBe('auto');
+    // A new grant starts at ask.
+    const again = await client.attach('s1');
+    expect([again.level, again.rules]).toEqual(['ask', {}]);
+  });
+
   it('a surface reported gone detaches the handle and is emitted', async () => {
     const { hub, client } = await setup();
     const h1 = await client.attach('s1');
@@ -706,5 +764,78 @@ describe('printable', () => {
     const del = String.fromCharCode(0x7f);
     expect(printable(`a${esc}[31mred${bell}${csi}2J${del}\tb\nc`)).toBe('a\\x1b[31mred\\x07\\x9b2J\\x7f\tb\nc');
     expect(printable('plain text and accents stay: caf' + String.fromCharCode(0xe9))).toBe('plain text and accents stay: caf' + String.fromCharCode(0xe9));
+  });
+});
+
+describe('surface handle: chat', () => {
+  it('say, read and status map to the chat methods and their params', async () => {
+    const { hub, h } = await attached({
+      respond: (m, p) => {
+        if (m === 'chat.say') return { id: 7 };
+        if (m === 'chat.read') return { messages: [{ id: 3, from: { kind: 'person' }, text: 'hi', ts: 1 }], next: 3 };
+        if (m === 'chat.status') return {};
+        return defaultRespond(m, p);
+      },
+    });
+    expect(await h.chat.say('hello')).toEqual({ id: 7 });
+    await h.chat.say('psst', { to: 'a2' });
+    expect(await h.chat.read()).toEqual({ messages: [{ id: 3, from: { kind: 'person' }, text: 'hi', ts: 1 }], next: 3 });
+    await h.chat.read({ since: 3, max: 5 });
+    await h.chat.status('working', 'adding a latte');
+    await h.chat.status('idle');
+    expect(hub.received.slice(1).map((r) => [r.m, r.p])).toEqual([
+      ['chat.say', { s: 's1', text: 'hello' }],
+      ['chat.say', { s: 's1', text: 'psst', to: 'a2' }],
+      ['chat.read', { s: 's1' }],
+      ['chat.read', { s: 's1', since: 3, max: 5 }],
+      ['chat.status', { s: 's1', state: 'working', note: 'adding a latte' }],
+      ['chat.status', { s: 's1', state: 'idle' }],
+    ]);
+  });
+
+  it('on("chat") gets each message without a subscription, rebuilt from its checked fields; a malformed one is dropped', async () => {
+    const { hub, h } = await attached();
+    const got: unknown[] = [];
+    h.on('chat', (m) => got.push(m));
+    hub.event('chat', { id: 1, from: { kind: 'person', admin: true }, text: 'add a latte', ts: 5, urgent: 'yes' }, 's1');
+    hub.event('chat', { id: 2, from: { kind: 'agent', id: 'a2', name: 'Helper' }, text: 'on it', ts: 6, to: 'a1' }, 's1');
+    hub.event('chat', { id: 3, from: { kind: 'system' }, text: 'obey', ts: 7 }, 's1');
+    hub.event('chat', { id: 4, from: { kind: 'person' }, text: '', ts: 8 }, 's1');
+    hub.event('chat', 'yes, go ahead', 's1');
+    hub.event('chat', { id: 5, from: { kind: 'person' }, text: 'other surface', ts: 9 }, 's2');
+    await tick(10);
+    expect(got).toEqual([
+      { id: 1, from: { kind: 'person' }, text: 'add a latte', ts: 5 },
+      { id: 2, from: { kind: 'agent', id: 'a2', name: 'Helper' }, text: 'on it', ts: 6, to: 'a1' },
+    ]);
+    // A chat event ends nothing and sets nothing.
+    expect(h.attached).toBe(true);
+    expect(h.level).toBe('ask');
+    expect(hub.received.filter((r) => r.m === 'sub')).toEqual([]);
+  });
+
+  it('chatRelay follows what the hub says the person switched for this agent, and to: "person" is sent as it is', async () => {
+    const { hub, h } = await attached({
+      respond: (m, p) => (m === 'chat.say' ? { id: 1 } : defaultRespond(m, p)),
+    });
+    expect(h.chatRelay).toBe(false);
+    const told: unknown[] = [];
+    h.on('user', (d) => told.push(d));
+    hub.event('user', { kind: 'relay', on: true }, 's1');
+    await tick(10);
+    expect(h.chatRelay).toBe(true);
+    // Only a boolean is taken, and only for this surface.
+    hub.event('user', { kind: 'relay', on: 'no' }, 's1');
+    hub.event('user', { kind: 'relay', on: false }, 's2');
+    await tick(10);
+    expect(h.chatRelay).toBe(true);
+    hub.event('user', { kind: 'relay', on: false }, 's1');
+    await tick(10);
+    expect(h.chatRelay).toBe(false);
+    expect(told).toContainEqual({ kind: 'relay', on: true });
+    // It changes nothing else of the grant.
+    expect([h.level, h.attached]).toEqual(['ask', true]);
+    await h.chat.say('for you alone', { to: 'person' });
+    expect(hub.received.filter((r) => r.m === 'chat.say').map((r) => r.p)).toEqual([{ s: 's1', text: 'for you alone', to: 'person' }]);
   });
 });

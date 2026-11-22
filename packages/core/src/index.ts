@@ -1,8 +1,11 @@
 export * from './protocol.js';
 export { encodeFrame, decodeFrame, encodePointer, decodePointer, binaryKind, utf8Length } from './codec.js';
-export { validate, checkSchema, schemaSignature } from './schema.js';
+export { validate, checkSchema, schemaSignature, jsonLine } from './schema.js';
 export { validateManifest, canonicalJson, manifestDigest, renderCard } from './manifest.js';
-export { resolvePolicy, decideAction, stricter, capScopes, methodScope, navAllowed, originAllowed } from './policy.js';
+export { resolvePolicy, decideAction, decideAct, stricter, capScopes, capLevels, allowRulePermitted, actionDecisions, hubDecision, keptSettings, methodScope, navAllowed, originAllowed, urlOrigin, urlHasOrigin } from './policy.js';
+export type { ActQuery, ActVerdict } from './policy.js';
+export { chatText, chatWellFormed, chatNote, chatMessage, chatAudience, chatRelayMode, chatIdShown, chatPlain, chatDataLines, stricterRelay, isChatState } from './chat.js';
+export type { ChatAudience, ChatAudienceQuery } from './chat.js';
 export { diffNodes, applyOps, renderTree, renderOps, renderObservation } from './observe.js';
 export { mergeDiff, mergeApply } from './merge.js';
 export { TokenBucket, CreditWindow, CreditGranter, PointerCoalescer, playbackRate } from './flow.js';

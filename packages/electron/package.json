@@ -1,0 +1,39 @@
+{
+  "name": "@reins/electron",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Reins for Electron: a window as a surface over a MessagePort, and the reins-electron command that adopts an app through its debugging connection.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./renderer": {
+      "types": "./dist/renderer.d.ts",
+      "default": "./dist/renderer.js"
+    },
+    "./bridge": {
+      "types": "./dist/bridge.d.ts",
+      "default": "./dist/bridge.js"
+    },
+    "./adopt": {
+      "types": "./dist/adopt.d.ts",
+      "default": "./dist/adopt.js"
+    },
+    "./preload": "./dist/preload.cjs"
+  },
+  "bin": {
+    "reins-electron": "./dist/cli.js"
+  },
+  "files": ["dist"],
+  "dependencies": {
+    "@reins/core": "*",
+    "@reins/driver": "*",
+    "@reins/hub": "*",
+    "ws": "^8.18.0"
+  }
+}

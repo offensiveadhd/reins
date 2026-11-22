@@ -105,6 +105,27 @@
     "total": 4,
     "armMs": 500
   },
+  "panel": {
+    "confirmArmMs": 500,
+    "settleMs": 500,
+    "activityEntries": 50,
+    "maxSessions": 32
+  },
+  "chat": {
+    "maxTextChars": 4000,
+    "maxNoteChars": 80,
+    "transcriptMessages": 200,
+    "readDefault": 20,
+    "readMax": 50,
+    "readBytes": 131072,
+    "statusTtlMs": 120000,
+    "personPerSecondPerAgent": 5,
+    "personBurstPerAgent": 10,
+    "undeliveredNoticesPerSecond": 20,
+    "mcpWaitDefaultMs": 90000,
+    "mcpWaitMaxMs": 150000,
+    "mcpKeepaliveMs": 45000
+  },
   "pointer": {
     "dropBufferBytes": 262144,
     "stallBufferBytes": 1048576,
@@ -161,6 +182,9 @@
   "commandFrameBudgetMs": 6,
   "audit": {
     "maxBacklog": 1000,
-    "refusalsPerSecond": 20
+    "refusalsPerSecond": 20,
+    "personRecordsPerSecond": 20,
+    "personChangesPerSecond": 20,
+    "droppedRelayRecordsPerSecond": 20
   }
 }

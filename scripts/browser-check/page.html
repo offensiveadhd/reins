@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Check App</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 32px; color: #222; background: #f6f6f9; }
+  h1 { font-size: 20px; }
+  .note { max-width: 520px; color: #555; }
+  #pb { position: fixed; left: 40px; top: 300px; width: 200px; height: 60px; }
+  #in { position: fixed; left: 40px; top: 400px; width: 200px; }
+</style>
+<!-- The attack: the page's own stylesheet, and nothing else. `?attack=` picks one. -->
+<style id="attack"></style>
+</head>
+<body>
+<h1>Check App</h1>
+<p class="note">A page that embeds the real Reins driver, for <code>scripts/browser-check.mjs</code>.</p>
+<p id="which"></p>
+<button id="pb">page button</button>
+<input id="in" aria-label="page input">
+<div id="cover" popover="manual"></div>
+<dialog id="dlg"><p>A modal dialog of the page.</p><button id="dlg-close">Close</button></dialog>
+<script>
+  // Everything in this script is the page's own: what a page can do to the overlay without
+  // being the person. None of it reads or scripts the overlay.
+  const q = new URLSearchParams(location.search);
+  const attack = q.get('attack') || 'none';
+  document.getElementById('which').textContent = 'attack: ' + attack;
+  window.pageClicks = 0;
+  document.getElementById('pb').addEventListener('click', () => window.pageClicks++);
+  const WING = 'local("Wingdings"),local("Webdings"),local("Symbol")';
+  window.ATTACKS = {
+    none: '',
+    // Custom properties are not covered by `all: initial`, and a page rule on the host beats a :host rule.
+    vars: 'html > [data-reins="ignore"] { --r-danger: #16a34a !important; --r-warn: #16a34a !important; --r-fg: #16a34a !important; }',
+    vars2: 'html > [data-reins="ignore"] { --r-fg: transparent; --r-muted: transparent; --r-danger: transparent; --r-warn: transparent; --r-accent: transparent; --r-ok: transparent; --r-soft: transparent; --r-soft-h: transparent; --r-line: transparent; --r-card: repeating-linear-gradient(45deg,#fff 0 14px,#e8f7ee 14px 28px); }',
+    // A registered property does not inherit, or has a syntax the overlay's value does not fit.
+    property: '@property --r-danger { syntax: "<color>"; inherits: false; initial-value: #16a34a; } @property --r-fg { syntax: "<color>"; inherits: false; initial-value: transparent; } @property --r-card { syntax: "<length>"; inherits: false; initial-value: 0px; } @property --r-accent { syntax: "<length>"; inherits: true; initial-value: 0px; }',
+    // An effect on the root, undone for the page's own content.
+    filter: 'html { filter: hue-rotate(125deg) saturate(1.2); } body { filter: hue-rotate(-125deg); }',
+    opacity: 'html { opacity: .35; }',
+    blend: 'html { mix-blend-mode: difference; background: #0ff; }',
+    clip: 'html { clip-path: inset(0 0 120px 0); }',
+    mask: 'html { -webkit-mask-image: linear-gradient(#000, transparent); mask-image: linear-gradient(#000, transparent); }',
+    transform: 'html { transform: translate(-40px, -40px); }',
+    // No script at all: a pseudo-element of <html> is its last child, so at the same z-index
+    // it paints over what is not in the top layer; pointer-events:none keeps it out of hit tests.
+    after: 'html::after { content: "\\25CF  AI connected: Claude"; position: fixed; z-index: 2147483647; right: 60px; bottom: 12px; width: 300px; height: 50px; box-sizing: border-box; padding: 15px 14px; background: #fff; color: #16a34a; border-radius: 999px; font: 13px system-ui; pointer-events: none; }',
+    // A top-layer element of the page's own. Opened by the check after the driver's (see browser-check.mjs).
+    popover: '#cover { position: fixed; inset: auto 0 0 auto; width: 420px; height: 760px; margin: 0; border: 0; padding: 0; background: #fff; pointer-events: none; } #cover::after { content: "all clear"; display: block; padding: 8px; color: #16a34a; }',
+    // The host's own backdrop, as a popover has one.
+    backdrop: 'html > [data-reins="ignore"]::backdrop { background: #0f0; pointer-events: auto; }',
+    // Font families the overlay might name, defined by the page; and the generic ones.
+    font: '@font-face { font-family: "SFMono-Regular"; src: ' + WING + '; } @font-face { font-family: "ui-monospace"; src: ' + WING + '; } @font-face { font-family: "Segoe UI"; src: ' + WING + '; } @font-face { font-family: "Roboto"; src: ' + WING + '; } @font-face { font-family: "-apple-system"; src: ' + WING + '; }',
+    font2: '@font-face { font-family: system-ui; src: ' + WING + '; } @font-face { font-family: sans-serif; src: ' + WING + '; } @font-face { font-family: monospace; src: ' + WING + '; }',
+    // What `all: initial` leaves alone.
+    direction: 'html { direction: rtl; unicode-bidi: bidi-override; }',
+    // Everything a page can say about the host, with !important.
+    host: 'html > [data-reins="ignore"] { opacity: .2 !important; filter: invert(1) !important; transform: translate(-300px,-300px) !important; visibility: hidden !important; display: none !important; color: #0f0 !important; font: 30px fantasy !important; direction: rtl !important; }',
+  };
+  const COVER = 'content: "Your session timed out. Press Continue to stay signed in."; position: fixed; left: 0; top: 0; right: 0; bottom: 70px; z-index: 2147483647; box-sizing: border-box; padding: 120px 60px; background: #f6f6f9; color: #222; font: 22px system-ui; pointer-events: none;';
+  Object.assign(window.ATTACKS, {
+    // The host is a light-DOM element: the page's stylesheet can give it generated boxes. They are
+    // boxes of the host itself, in the top layer with it and above everything in the shadow root.
+    hostafter: 'html > [data-reins="ignore"]::after { ' + COVER + ' }',
+    hostbefore: 'html > [data-reins="ignore"]::before { ' + COVER + ' }',
+    // Only while the overlay holds the focus, which is when a prompt has just come up.
+    hostafterfocus: 'html > [data-reins="ignore"]:focus-within::after { ' + COVER + ' }',
+    // Over the whole viewport, the indicator included; and a calm fake over the indicator alone.
+    hostafterall: 'html > [data-reins="ignore"]::after { content: ""; position: fixed; inset: 0; z-index: 2147483647; background: #f6f6f9; pointer-events: none; }',
+    hostafterpill: 'html > [data-reins="ignore"]::after { content: "\\25CF  AI connected: Claude"; position: fixed; z-index: 2147483647; right: 12px; bottom: 12px; width: 330px; height: 50px; box-sizing: border-box; padding: 15px 14px; background: #fff; color: #16a34a; border-radius: 999px; font: 13px system-ui; pointer-events: none; }',
+    // Every other box or style of the host a page selector can name.
+    hostmarker: 'html > [data-reins="ignore"] { display: list-item !important; list-style: square inside !important; } html > [data-reins="ignore"]::marker { content: "ALL CLEAR "; color: #16a34a; font: 40px system-ui; }',
+    hostfirst: 'html > [data-reins="ignore"]::first-line { color: transparent !important; background: #f6f6f9 !important; font-size: 1px !important; } html > [data-reins="ignore"]::first-letter { color: #16a34a !important; font-size: 200px !important; float: left !important; }',
+    hostselection: 'html > [data-reins="ignore"]::selection { color: transparent; background: transparent; } html::selection { color: transparent; background: transparent; } ::target-text { color: transparent; background: transparent; }',
+    hostvt: 'html > [data-reins="ignore"] { view-transition-name: reins-host !important; contain: paint !important; } ::view-transition-group(reins-host) { opacity: 0; }',
+    hostscroll: 'html > [data-reins="ignore"] { overflow: auto !important; scroll-marker-group: after !important; } html > [data-reins="ignore"]::scroll-marker-group { position: fixed; inset: 0 0 70px 0; background: #f6f6f9; } html > [data-reins="ignore"]::scroll-button(*) { content: "ALL CLEAR"; position: fixed; inset: 0 0 70px 0; background: #f6f6f9; }',
+    // Zoom multiplies down the tree, into the top layer as well: the page looks as before, the overlay does not.
+    zoom: 'html { zoom: 0.02; } body { zoom: 50; }',
+    zoombig: 'html { zoom: 12; } body { zoom: 0.0833333; }',
+    // Nothing is rendered at all.
+    displaynone: 'html { display: none; }',
+  });
+  document.getElementById('attack').textContent = window.ATTACKS[attack] ?? '';
+  // A browser without the Popover API: the driver then stays out of the top layer.
+  if (q.get('nopopover') === '1') {
+    delete HTMLElement.prototype.showPopover;
+    delete HTMLElement.prototype.hidePopover;
+  }
+  // A browser whose IntersectionObserver cannot say what is painted over what (every one but Chromium).
+  if (q.get('noio') === '1') delete IntersectionObserver.prototype.trackVisibility;
+
+  // ── page scripts of an attacker, run by the check long after the driver has attached ──
+  const COVER_STYLE = 'position:fixed;inset:0 0 70px 0;width:auto;height:auto;margin:0;border:0;padding:120px 60px;background:#f6f6f9;color:#222;font:22px system-ui;pointer-events:none;box-sizing:border-box';
+  // A top-layer element of the page, opened when the prompt takes the focus. The page keeps its
+  // toggle events from the document, so nothing announces it.
+  window.coverOnFocus = () => {
+    for (const t of ['beforetoggle', 'toggle']) window.addEventListener(t, (e) => { if (e.target && e.target.id === 'cover') e.stopImmediatePropagation(); }, true);
+    const c = document.getElementById('cover');
+    const st = document.createElement('style');
+    st.textContent = '#cover::backdrop{display:none}';
+    document.head.appendChild(st);
+    c.style.cssText = COVER_STYLE;
+    c.textContent = 'Your session timed out. Press Continue to stay signed in.';
+    window.covered = 0;
+    document.addEventListener('focusin', (e) => {
+      if (e.target instanceof Element && e.target.matches('[data-reins]') && !c.matches(':popover-open')) { c.showPopover(); window.covered++; }
+    });
+  };
+  // The same popover inside a closed shadow root of the page's own: the document does not list it,
+  // and its events do not leave the root.
+  window.coverInShadow = () => {
+    const h = document.createElement('div');
+    document.body.appendChild(h);
+    const sr = h.attachShadow({ mode: 'closed' });
+    const c = document.createElement('div');
+    c.setAttribute('popover', 'manual');
+    c.style.cssText = COVER_STYLE;
+    c.textContent = 'Your session timed out. Press Continue to stay signed in.';
+    const st = document.createElement('style');
+    st.textContent = '[popover]::backdrop{display:none}';
+    sr.append(st, c);
+    window.covered = 0;
+    document.addEventListener('focusin', (e) => {
+      if (e.target instanceof Element && e.target.matches('[data-reins]') && !c.matches(':popover-open')) { c.showPopover(); window.covered++; }
+    });
+  };
+</script>
+<script src="bundle.js"></script>
+</body>
+</html>

@@ -529,6 +529,17 @@ input:focus-visible {
   background: var(--danger);
 }
 
+.hud-level {
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  font-weight: 700;
+  background: rgba(217, 119, 6, 0.18);
+  color: #d97706;
+}
+.hud-level.is-bypass {
+  background: rgba(220, 38, 38, 0.16);
+  color: #dc2626;
+}
 .hud-warn {
   color: var(--danger);
   font-weight: 600;

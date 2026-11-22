@@ -15,6 +15,8 @@ options:
                         announced); give the full path, because a harness starts
                         this command in the folder its session is in
   --name <agent name>   name shown to the user (default mcp-agent)
+  --kid <id>            the credential to authenticate as (default "default"); its key
+                        is the one in --token-file
   --scopes <a,b,c>      scopes to request (${SCOPES.join(', ')})
   --data-dir <dir>      directory reins_show may read JSON files from`;
 
@@ -45,6 +47,10 @@ function parse(argv: string[]): ReinsMcpOptions {
         break;
       case '--name':
         o.name = value();
+        break;
+      case '--kid':
+        o.kid = value();
+        if (!/^[A-Za-z0-9._-]{1,64}$/.test(o.kid)) die('--kid is 1 to 64 letters, digits, ".", "_" or "-"');
         break;
       case '--data-dir':
         o.dataDir = value();

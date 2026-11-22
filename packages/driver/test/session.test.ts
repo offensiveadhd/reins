@@ -290,14 +290,15 @@ describe('human control', () => {
     expect(pill.hidden).toBe(true);
     await h.attach(undefined, 'a1', 'Claude <b>x</b>');
     expect(pill.hidden).toBe(false);
-    expect(pill.textContent).toContain('AI connected: Claude <b>x</b>');
+    expect(pill.textContent).toContain('AI connected: “Claude <b>x</b>” (a1)');
     expect(pill.querySelector('b')).toBeNull();
-    const buttons = Array.from(pill.querySelectorAll('button')).map((b) => b.textContent);
+    // The controls are Pause and Stop; the indicator's own text is the button that opens the panel.
+    const buttons = Array.from(pill.querySelectorAll('.ctrls button')).map((b) => b.textContent);
     expect(buttons).toEqual(['Pause', 'Stop']);
-    (pill.querySelector('button') as HTMLButtonElement).click();
+    (pill.querySelector('.ctrls button') as HTMLButtonElement).click();
     expect(h.d.status).toBe('controlled');
     h.d.pause();
-    expect(pill.querySelector('button')!.textContent).toBe('Resume');
+    expect(pill.querySelector('.ctrls button')!.textContent).toBe('Resume');
   });
 
   it('kiosk shows Pause only', async () => {
@@ -326,7 +327,7 @@ describe('built-in consent prompt', () => {
     const { root } = overlay();
     const card = root.querySelector('.card') as HTMLElement;
     expect(card).toBeTruthy();
-    expect(card.textContent).toContain('Claude wants to control this page');
+    expect(card.textContent).toContain('“Claude” (a1) wants to control this page');
     expect(card.textContent).toContain('See what is on this page');
     expect(card.textContent).toContain('help with the order');
     const allow = Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'Allow')!;
@@ -377,7 +378,7 @@ describe('built-in consent prompt', () => {
     expect(await p1).toBe('E_CONSENT');
     expect(root.querySelector('.card')!.textContent).toContain('Request withdrawn');
     await sleep(1600);
-    expect(root.querySelector('.card')!.textContent).toContain('Second wants to control this page');
+    expect(root.querySelector('.card')!.textContent).toContain('“Second” (a2) wants to control this page');
     h.d.disconnect();
     expect(await p2).toBe('E_GONE');
     expect(root.querySelector('.card')).toBeNull();

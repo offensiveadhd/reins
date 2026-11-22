@@ -7,6 +7,7 @@
  */
 import { ReinsError } from '@reins/core';
 import type { Point, UiKey } from '@reins/core';
+import { isTrusted, listen, unlisten } from './primordials.js';
 import { isEditable } from './tree.js';
 
 type Win = Window & typeof globalThis;
@@ -372,16 +373,18 @@ export class HumanWatch {
   start(): void {
     if (this.#on) return;
     this.#on = true;
-    for (const t of HUMAN_EVENTS) this.#win.addEventListener(t, this.#handler, { capture: true, passive: true });
+    // Through the functions kept at load, like the overlay's own listeners (primordials.ts).
+    for (const t of HUMAN_EVENTS) listen(this.#win, t, this.#handler, { capture: true, passive: true });
   }
   stop(): void {
     if (!this.#on) return;
     this.#on = false;
-    for (const t of HUMAN_EVENTS) this.#win.removeEventListener(t, this.#handler, { capture: true });
+    for (const t of HUMAN_EVENTS) unlisten(this.#win, t, this.#handler, { capture: true });
   }
 
   #event(e: Event): void {
-    if (!e.isTrusted) return;
+    // The native trusted flag: an object that says it is trusted is not the person.
+    if (!isTrusted(e)) return;
     if ((e.type === 'pointermove' || e.type === 'mousemove') && !((e as MouseEvent).buttons > 0)) return;
     if (this.#isOverlay(e)) return;
     this.mark();

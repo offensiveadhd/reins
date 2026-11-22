@@ -3,8 +3,12 @@
  * the hub process and inside a page over in-memory links.
  */
 import {
+  CHAT_MAX_TEXT,
+  CHAT_TO_PERSON,
   CreditWindow,
+  DEFAULT_LEVEL,
   DEFAULT_LIMITS,
+  LEVELS,
   PTR_FLAG_DROPPABLE,
   PTR_FLAG_END,
   PTR_INITIAL_CREDIT,
@@ -14,8 +18,13 @@ import {
   SUPPORTED_VERSIONS,
   TOPICS,
   TokenBucket,
+  actionDecisions, keptSettings,
+  allowRulePermitted,
   canonicalJson,
+  capLevels,
   capScopes,
+  chatMessage,
+  chatText,
   decideAction,
   decodeFrame,
   decodePointer,
@@ -32,16 +41,20 @@ import {
   resolvePolicy,
   sha256,
   timingSafeEqual,
+  urlHasOrigin,
   validateManifest,
 } from '@reins/core';
 import type {
   ActionDef,
+  ChatFrom,
+  ChatMessage,
   ErrorCode,
   EvtFrame,
   FlowFrame,
   Frame,
   HelloFrame,
   HubInfo,
+  Level,
   Limits,
   Link,
   Manifest,
@@ -119,6 +132,18 @@ export interface LinkMeta {
   /** The connection's Origin header, or the embedding page's origin for in-page links. */
   origin?: string;
   remote?: string;
+  /**
+   * The only role this link may take; a `hello` with the other one is refused with
+   * `E_ORIGIN`. A hub that links its surfaces in-process accepts its socket with `agent`.
+   */
+  role?: Role;
+  /**
+   * The code that built this link vouches for what is at its far end: the page of `origin`
+   * that it linked itself (an Electron main process and a window it registered; a command
+   * and a page it adopted). Nothing else can be there, so a surface on such a link is
+   * listed as `verified`, as one that proved a key is. Never set for a socket.
+   */
+  vouched?: boolean;
 }
 
 // ───────────────────────────── constants ─────────────────────────────
@@ -167,6 +192,35 @@ const AUDIT_QUEUE_MAX = 10_000;
 const AUDIT_RETRY_MS = 1_000;
 /** Refusal records per second, per connection and for failed connections overall. */
 const REFUSALS_PER_SEC = 20;
+/**
+ * Changes to what the person set (a level, a rule, the scopes) that one grant may report in
+ * a second. A person does not make more; a grant whose surface reports more is ended.
+ */
+const PERSON_CHANGES_PER_SEC = 20;
+/**
+ * Chat messages of the person the hub relays to one agent: this many a second, after a burst.
+ * A budget of its own for each agent that listens: nothing an agent sends uses it up.
+ */
+const PERSON_CHAT_RATE = 5;
+const PERSON_CHAT_BURST = 10;
+/** "Not delivered" notices a surface is sent in a second (`chat.undelivered`). */
+const UNDELIVERED_PER_SEC = 20;
+/** Senders one grant keeps a relay budget for before those that left are forgotten. */
+const CHAT_SENDERS_MAX = 64;
+
+/**
+ * The params of `chat.say` as they are forwarded, and digested for the audit record: the text
+ * as the room keeps it (trimmed) and `to`. Padding and any other param change neither what
+ * is on record nor what is said. A text that is no chat text is left as it came, and refused.
+ */
+function chatSayParams(p: Record<string, unknown>): Record<string, unknown> {
+  const text = chatText(p.text);
+  if (text === undefined) return p;
+  const out: Record<string, unknown> = { text };
+  if (p.s !== undefined) out.s = p.s;
+  if (p.to !== undefined) out.to = p.to;
+  return out;
+}
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_REASON_CHARS = 500;
 const MAX_AGENT_NAME = 64;
@@ -204,7 +258,10 @@ function isPositiveInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 }
 
-/** Methods whose every call is audited, besides refusals. `cursor.*`, `show.clear` and pointer frames are not. */
+/**
+ * Methods whose every call is audited, besides refusals. `cursor.*`, `show.clear`, `chat.read`,
+ * `chat.status` and pointer frames are not.
+ */
 function audited(m: string): boolean {
   return (
     m === 'act' ||
@@ -212,6 +269,7 @@ function audited(m: string): boolean {
     m === 'show.toast' ||
     m === 'show.highlight' ||
     m === 'stream.open' ||
+    m === 'chat.say' ||
     m.startsWith('ui.') ||
     m.startsWith('nav.')
   );
@@ -223,11 +281,15 @@ function audited(m: string): boolean {
  *   ui       observe   (the tree changed: a page-content signal)
  *   state    observe   (app state patches)
  *   nav      observe   (full URL and title)
- *   user     any live grant  (pause / resume / override: tells the agent to stand back)
- *   grant    never forwarded: `revoked` from a surface ends grants at the hub
+ *   user     any live grant  (pause / resume / override: tells the agent to stand back);
+ *            `level` and `rule` are checked, audited and go to the one agent they name
+ *   grant    by kind: `revoked` from a surface ends grants at the hub, `scopes` narrows or
+ *            restores one grant and is told to its agent; any other kind is dropped
  *   surface  never accepted from a surface: the hub alone sends it
+ *   chat     chat    (a message of the page's room). Never broadcast: it goes to the one grant
+ *            its `ag` names, checked and rebuilt by `#chatEvent`
  */
-const TOPIC_SCOPE: Readonly<Record<string, Scope | null>> = { ui: 'observe', state: 'observe', nav: 'observe', user: null };
+const TOPIC_SCOPE: Readonly<Record<string, Scope | null>> = { ui: 'observe', state: 'observe', nav: 'observe', user: null, chat: 'chat' };
 
 /** Methods the hub answers itself. */
 const HUB_METHOD_NAMES: ReadonlySet<string> = new Set(['hub.info', 'surfaces.list', 'surface.attach', 'surface.detach', 'stream.open', 'stream.close']);
@@ -326,13 +388,37 @@ interface SurfaceConn extends Conn {
   readonly actions: Map<string, ActionDef>;
   /** By agent id. */
   readonly grants: Map<string, GrantRec>;
+  /** Bounds the `person` audit records one surface can cause. */
+  readonly person: RefusalLimiter;
+  /** Bounds the records of relays of one agent's words to another that the hub dropped. */
+  readonly chat: RefusalLimiter;
+  /** Bounds the `chat.undelivered` notices this surface is sent. */
+  readonly undelivered: TokenBucket;
 }
 
 interface GrantRec {
   readonly id: string;
   readonly agent: AgentConn;
   readonly surface: SurfaceConn;
-  readonly scopes: Scope[];
+  /** The scopes in force: `granted`, without those the person switched off on the page. */
+  scopes: Scope[];
+  /** The scopes granted at attach. A surface's report never widens the grant beyond them. */
+  readonly granted: readonly Scope[];
+  /** The level the surface last reported for this grant. A new grant starts at `ask`. */
+  level: Level;
+  /** The person's rules the surface reported and this hub took, by action name. A new grant has none. */
+  readonly rules: Map<string, 'allow' | 'confirm' | 'deny'>;
+  /** Changes reported in the one-second window that began at `changesAt` (PERSON_CHANGES_PER_SEC). */
+  changes: number;
+  changesAt: number;
+  /**
+   * The surface reported that the person lets this agent hear, and be heard by, the other
+   * agents they switched on in the chat. Read where this hub's `chatRelay` is `person`.
+   */
+  relay: boolean;
+  /** What this hub still relays to this agent: of the person's messages, and of each other agent's, by its id. */
+  chatPerson?: TokenBucket;
+  readonly chatIn: Map<string, TokenBucket>;
   readonly exp: number;
   used: number;
   timer?: Timer;
@@ -357,7 +443,12 @@ interface Handshake {
   abort?: () => void;
 }
 
-type GrantEnd = 'agent' | 'surface' | 'expired' | 'idle' | 'revoked' | 'replaced' | 'hub';
+/**
+ * `level`: the surface reported a level that this hub's policy does not offer. `reports`:
+ * it reported more changes in a second than a person makes. `audit`: it reported a change
+ * that lets the agent do or hear more while the audit log could not be written.
+ */
+type GrantEnd = 'agent' | 'surface' | 'expired' | 'idle' | 'revoked' | 'replaced' | 'hub' | 'level' | 'reports' | 'audit';
 
 type Admitted =
   | { ok: true; role: 'agent'; cred: AgentCredential; proof: string }
@@ -374,6 +465,8 @@ interface AuditInput {
   kid?: string;
   method?: string;
   action?: string;
+  value?: string;
+  chars?: number;
   ms?: number;
   ref?: number;
   count?: number;
@@ -590,6 +683,8 @@ export class Broker {
 
   accept(link: Link, meta: LinkMeta = {}): void {
     const origin = typeof meta.origin === 'string' ? meta.origin : undefined;
+    const only = meta.role === 'agent' || meta.role === 'surface' ? meta.role : undefined;
+    const vouched = meta.vouched === true;
     if (this.#closed) {
       this.#refuse(link, 'E_BUSY', 'hub is shutting down');
       return;
@@ -648,6 +743,8 @@ export class Broker {
       if (f.t !== 'hello') return refuse('E_BAD_FRAME', 'expected hello');
       const hello = f;
       const kid = hello.role === 'agent' && hello.auth ? hello.auth.kid.slice(0, 64) : undefined;
+      // Whoever accepted this link bound it to one role: where it comes from does not take the other.
+      if (only !== undefined && hello.role !== only) return refuse('E_ORIGIN', `this connection does not take the ${hello.role === 'surface' ? 'surface' : 'agent'} role`, hello.role, kid);
       if (!SUPPORTED_VERSIONS.includes(hello.v)) return refuse('E_VERSION', 'no common protocol version', hello.role, kid);
       // From here the answer may wait out a failure delay: give it room.
       clearTimeout(entry.timer);
@@ -674,7 +771,7 @@ export class Broker {
             link.limitInbound?.();
             const id = `s${++this.#surfaceSeq}`;
             this.#welcome(link, hello.v, id, 'surface', undefined);
-            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id);
+            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id, vouched);
             return;
           }
           // Keyed: `welcome` in clear, then seal and confirm. Nothing from `hello` is acted on
@@ -704,7 +801,7 @@ export class Broker {
                 return;
               }
               if (r.role === 'agent') this.#addAgent(sealed, hello, r.cred, id, origin);
-              else this.#addSurface(sealed, r, id);
+              else this.#addSurface(sealed, r, id, vouched);
             },
             () => {
               if (done) return;
@@ -816,7 +913,9 @@ export class Broker {
     } catch {
       return { ok: false, code: 'E_BAD_ARGS', msg: 'invalid surface url' };
     }
-    if (url.origin !== origin) return { ok: false, code: 'E_ORIGIN', msg: 'surface url does not match origin' };
+    // Compared as SPEC 5 defines the origin of a URL, not as this engine's URL parser reports it:
+    // for a file: or app-scheme page the parser says `null` in Node and something else in a page.
+    if (!urlHasOrigin(sh.url, origin)) return { ok: false, code: 'E_ORIGIN', msg: 'surface url does not match origin' };
     let manifest: Manifest;
     try {
       manifest = validateManifest(sh.manifest);
@@ -895,7 +994,7 @@ export class Broker {
   }
 
   /** Register a surface session (confirmed when keyed); `welcome` (with session `id`) has been sent. */
-  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string): void {
+  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string, vouched = false): void {
     const s: SurfaceConn = {
       id,
       role: 'surface',
@@ -904,9 +1003,13 @@ export class Broker {
       title: r.title,
       manifest: r.manifest,
       digest: r.digest,
-      verified: r.key !== undefined,
+      // It proved a key, or the code that linked it in-process vouches for it.
+      verified: r.key !== undefined || vouched,
       actions: new Map(r.manifest.actions.map((x) => [x.name, x])),
       grants: new Map(),
+      person: new RefusalLimiter(this.#now, (count) => this.#audit({ kind: 'person', outcome: 'suppressed', surface: id, count })),
+      chat: new RefusalLimiter(this.#now, (count) => this.#audit({ kind: 'chat', outcome: 'suppressed', surface: id, method: 'relay', count })),
+      undelivered: new TokenBucket(UNDELIVERED_PER_SEC, UNDELIVERED_PER_SEC, this.#now),
       lastPing: 0,
       peer: undefined as unknown as Peer,
     };
@@ -949,6 +1052,8 @@ export class Broker {
     for (const st of [...this.#streams.values()]) if (st.surface === s) this.#dropStream(st, false);
     const mark = `\n${s.id}|`;
     for (const k of [...this.#buckets.keys()]) if (k.includes(mark)) this.#buckets.delete(k);
+    s.person.flush();
+    s.chat.flush();
     this.#audit({ kind: 'disconnect', outcome: code, role: 'surface', surface: s.id });
     if (!this.#closed) this.#broadcastSurface('gone', s);
   }
@@ -1002,15 +1107,31 @@ export class Broker {
     if (this.#surfaces.get(s.id) !== s) return;
     const topic = f.topic as string;
     if (topic === 'grant') {
+      // What a surface says about a grant is acted on by kind, and never relayed as it came.
       const d = f.d;
-      if (!isObject(d) || d.kind !== 'revoked') return;
-      if (f.ag !== undefined) {
-        const g = s.grants.get(f.ag);
-        if (g) this.#endGrant(g, 'revoked');
-      } else {
-        // Stop without a named agent revokes every grant on this surface.
-        for (const g of [...s.grants.values()]) this.#endGrant(g, 'revoked');
-      }
+      if (!isObject(d)) return;
+      if (d.kind === 'revoked') {
+        if (f.ag !== undefined) {
+          const g = s.grants.get(f.ag);
+          if (g) this.#endGrant(g, 'revoked');
+        } else {
+          // Stop without a named agent revokes every grant on this surface.
+          for (const g of [...s.grants.values()]) this.#endGrant(g, 'revoked');
+        }
+      } else if (d.kind === 'scopes') this.#personScopes(s, f.ag, d.scopes);
+      // Any other kind is dropped.
+      return;
+    }
+    if (topic === 'user' && isObject(f.d) && f.d.kind === 'relay') {
+      this.#personRelay(s, f.ag, f.d);
+      return;
+    }
+    if (topic === 'user' && isObject(f.d) && (f.d.kind === 'level' || f.d.kind === 'rule')) {
+      this.#personSetting(s, f.ag, f.d);
+      return;
+    }
+    if (topic === 'chat') {
+      this.#chatEvent(s, f);
       return;
     }
     if (!(TOPICS as readonly string[]).includes(topic) || !hasOwn(TOPIC_SCOPE, topic)) return;
@@ -1034,6 +1155,261 @@ export class Broker {
     }
   }
 
+  /** The live grant a surface event names with `ag`, or undefined. */
+  #namedGrant(s: SurfaceConn, ag: string | undefined): GrantRec | undefined {
+    const g = ag === undefined ? undefined : s.grants.get(ag);
+    return g !== undefined && this.#live(g) ? g : undefined;
+  }
+
+  /**
+   * A report that changes nothing this hub holds: one that repeats the value it has, or one
+   * it does not take. Its record is bounded per surface: beyond the rate such records are
+   * counted and summarised. No change of what the hub holds or relays goes through here.
+   */
+  #personNoted(g: GrantRec, outcome: 'ok' | 'refused', method: 'level' | 'rule' | 'scopes' | 'relay', value: string, action?: string): void {
+    if (g.surface.person.allow()) this.#audit({ kind: 'person', outcome, agent: g.agent.id, surface: g.surface.id, method, value, action });
+  }
+
+  /**
+   * A report that changes what this hub holds for the grant, and what it tells the agent: it
+   * is always recorded, whatever else the surface sent in the same second. Returns false,
+   * and ends the grant, when the grant reports more changes in a second than a person makes:
+   * that one is recorded as refused and is neither kept nor relayed. `loosens`: the change
+   * lets the agent do or hear more than before; such a change also ends the grant when the
+   * audit log cannot be written.
+   */
+  #personChange(g: GrantRec, method: 'level' | 'rule' | 'scopes' | 'relay', value: string, loosens: boolean, action?: string): boolean {
+    // Fail closed. A change that lets the agent do or hear more is in force on the surface
+    // already; a hub that cannot put it on record does not let the grant go on under it. A
+    // change that only tightens is taken: its record waits with the others.
+    if (loosens && this.#auditUnavailable()) {
+      this.#audit({ kind: 'person', outcome: 'refused', agent: g.agent.id, surface: g.surface.id, method, value, action });
+      this.#endGrant(g, 'audit');
+      return false;
+    }
+    const t = this.#now();
+    if (t - g.changesAt >= 1000 || t < g.changesAt) {
+      g.changesAt = t;
+      g.changes = 0;
+    }
+    const ok = g.changes < PERSON_CHANGES_PER_SEC;
+    this.#audit({ kind: 'person', outcome: ok ? 'ok' : 'refused', agent: g.agent.id, surface: g.surface.id, method, value, action });
+    if (ok) g.changes++;
+    else this.#endGrant(g, 'reports');
+    return ok;
+  }
+
+  /**
+   * A surface reports the level the person set for one grant, or a rule for one action
+   * (`evt user {kind:"level"|"rule"}` with `ag`). Malformed reports are dropped.
+   *
+   *  - A level this hub's policy does not offer (`auto` or `bypass` that `human.levels` lacks)
+   *    ends the grant: an honest surface was told the levels at attach and offers no other.
+   *    `strict` and `ask` are always on offer.
+   *  - A rule `allow` this hub's policy would not let waive anything (the hub denies the
+   *    action, or wants it confirmed and offers no level that would waive that) is recorded as
+   *    refused and neither kept nor relayed. The grant goes on: the hub still marks or refuses
+   *    every request for that action itself.
+   *  - A report that repeats what the hub holds changes nothing and is not relayed.
+   *  - Anything else is a change: kept, always recorded, and told to that agent alone, in an
+   *    event built from the checked values.
+   */
+  #personSetting(s: SurfaceConn, ag: string | undefined, d: Record<string, unknown>): void {
+    const g = this.#namedGrant(s, ag);
+    if (!g) return;
+    const offered = capLevels(this.#policy.human.levels);
+    let payload: Record<string, unknown>;
+    if (d.kind === 'level') {
+      const level = LEVELS.find((l) => l === d.level);
+      if (level === undefined) return;
+      if (!offered.includes(level)) {
+        this.#audit({ kind: 'person', outcome: 'refused', agent: g.agent.id, surface: s.id, method: 'level', value: level });
+        this.#endGrant(g, 'level');
+        return;
+      }
+      if (g.level === level) return this.#personNoted(g, 'ok', 'level', level);
+      if (!this.#personChange(g, 'level', level, LEVELS.indexOf(level) > LEVELS.indexOf(g.level))) return;
+      g.level = level;
+      payload = { kind: 'level', level };
+    } else {
+      const def = typeof d.a === 'string' ? s.actions.get(d.a) : undefined;
+      const rule = d.d;
+      if (!def || (rule !== null && rule !== 'allow' && rule !== 'confirm' && rule !== 'deny')) return;
+      if (rule === 'allow') {
+        const mine = decideAction(this.#policy, def);
+        if (mine === 'deny' || (mine === 'confirm' && !allowRulePermitted(def.risk, offered))) return this.#personNoted(g, 'refused', 'rule', 'allow', def.name);
+      }
+      if ((g.rules.get(def.name) ?? null) === rule) return this.#personNoted(g, 'ok', 'rule', rule ?? 'none', def.name);
+      // How much a rule holds an action back: `deny` most, then `confirm`, none, `allow`.
+      const holds = (r: unknown): number => (r === 'deny' ? 2 : r === 'confirm' ? 1 : r === 'allow' ? -1 : 0);
+      if (!this.#personChange(g, 'rule', rule ?? 'none', holds(rule) < holds(g.rules.get(def.name)), def.name)) return;
+      if (rule === null) g.rules.delete(def.name);
+      else g.rules.set(def.name, rule);
+      payload = { kind: 'rule', a: def.name, d: rule };
+    }
+    try {
+      g.agent.peer.event('user', payload, { s: s.id });
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * A surface reports that the person lets one agent hear, and be heard by, the other agents
+   * they switched on in the chat, or no longer does (`evt user {kind:"relay"}` with `ag`).
+   * A malformed report, and one for a grant that was never granted `chat`, is dropped.
+   *
+   *  - `on` under a hub policy that relays nothing (`chatRelay: "off"`), or for a grant whose
+   *    `chat` scope is switched off, is recorded as refused and not kept. The grant goes on:
+   *    the hub decides for itself what it relays, whatever a surface reports.
+   *  - A report that repeats what the hub holds changes nothing and is not relayed.
+   *  - Anything else is a change: kept, always recorded, and told to that agent alone, in an
+   *    event built from the checked value.
+   */
+  #personRelay(s: SurfaceConn, ag: string | undefined, d: Record<string, unknown>): void {
+    const g = this.#namedGrant(s, ag);
+    if (!g || typeof d.on !== 'boolean' || !g.granted.includes('chat')) return;
+    const on = d.on;
+    if (on && (this.#policy.chatRelay === 'off' || !g.scopes.includes('chat'))) return this.#personNoted(g, 'refused', 'relay', 'on');
+    if (g.relay === on) return this.#personNoted(g, 'ok', 'relay', on ? 'on' : 'off');
+    if (!this.#personChange(g, 'relay', on ? 'on' : 'off', on)) return;
+    g.relay = on;
+    try {
+      g.agent.peer.event('user', { kind: 'relay', on }, { s: s.id });
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Does this hub's policy let `listener` be sent what `sender` says: always under `on`, never under `off`, and under `person` when the person switched both on. */
+  #hears(listener: GrantRec, sender: GrantRec): boolean {
+    const mode = this.#policy.chatRelay;
+    return mode === 'on' || (mode === 'person' && listener.relay && sender.relay);
+  }
+
+  /**
+   * The budget of what this hub still relays to one grant from one sender. The person's
+   * messages have their own, which nothing an agent sends uses up. An agent's words reach
+   * another agent no faster than that agent's own `chat` rate lets it speak, with room for a
+   * second's worth that arrives late: a surface that relays what `chat.say` let through is
+   * never cut short, and one that sends more is.
+   */
+  #chatBudget(g: GrantRec, sender: GrantRec | undefined): TokenBucket {
+    if (!sender) return (g.chatPerson ??= new TokenBucket(PERSON_CHAT_RATE, PERSON_CHAT_BURST, this.#now));
+    const id = sender.agent.id;
+    let b = g.chatIn.get(id);
+    if (!b) {
+      if (g.chatIn.size >= CHAT_SENDERS_MAX) for (const k of [...g.chatIn.keys()]) if (!g.surface.grants.has(k)) g.chatIn.delete(k);
+      const rate = this.#policy.rates.chat;
+      b = new TokenBucket(rate, rate * 2, this.#now);
+      g.chatIn.set(id, b);
+    }
+    return b;
+  }
+
+  /**
+   * A message of the person was not relayed to the agent it was for. The surface is told, so
+   * that the page shows the message as not delivered to that agent (`chat.undelivered` with
+   * `ag` and the message's id), and the hub puts it on record, without the text.
+   */
+  #chatUndelivered(s: SurfaceConn, g: GrantRec, m: ChatMessage, why: string): void {
+    if (s.person.allow()) this.#audit({ kind: 'person', outcome: why, agent: g.agent.id, surface: s.id, method: 'chat', chars: m.text.length });
+    if (!s.undelivered.take() || s.peer.closed) return;
+    s.peer.request('chat.undelivered', { id: m.id }, { ag: g.agent.id }).catch(noop);
+  }
+
+  /**
+   * A surface sends one message of its chat room to one agent (`evt chat` with `ag`). It is
+   * relayed only to the grant it names, only while that grant is live and holds `chat`, and
+   * only in an event rebuilt from the checked fields. Everything else is dropped:
+   *
+   *  - no `ag`, or an `ag` that names no live grant on this surface: a surface speaks to its
+   *    own grants and to nobody else, and a chat message is never broadcast;
+   *  - a message that is not well-shaped, or addressed (`to`) to anyone but that agent: one
+   *    for another agent, and an agent's message for the person alone (`to: "person"`);
+   *  - another agent's words when this hub's policy does not let this agent hear them
+   *    (`chatRelay`: never under `off`, and under `person` only when the person switched both
+   *    agents on), when their sender holds no live `chat` grant here, or when they would go
+   *    back to their sender.
+   *
+   * The sender's name is the one this hub gave that agent, never the one in the event. What
+   * the person said is on record as a `person` record with a digest and a length, never the
+   * text, before it is relayed; where the audit log cannot take the record, the message is
+   * not relayed. What an agent said was recorded when its `chat.say` passed.
+   *
+   * Each sender has its own budget for each agent that listens (`#chatBudget`). A message of
+   * the person the hub does not relay is told to the surface (`#chatUndelivered`); a relay of
+   * an agent's words beyond that agent's budget is dropped and counted in a `chat` record.
+   */
+  #chatEvent(s: SurfaceConn, f: EvtFrame): void {
+    const g = this.#namedGrant(s, f.ag);
+    if (!g || !g.scopes.includes('chat')) return;
+    const m = chatMessage(f.d);
+    if (!m) return;
+    if (m.to !== undefined && m.to !== g.agent.id) return;
+    const d: ChatMessage = { id: m.id, from: { kind: 'person' }, text: m.text, ts: m.ts };
+    if (m.to !== undefined) d.to = m.to;
+    if (m.from.kind === 'agent') {
+      const sender = this.#namedGrant(s, m.from.id);
+      if (!sender || sender === g || !sender.scopes.includes('chat')) return;
+      if (!this.#hears(g, sender)) {
+        // The surface relays what this hub's policy does not let this agent hear: not sent,
+        // and on record, within the same bound as relays dropped for their budget.
+        if (s.chat.allow()) this.#audit({ kind: 'chat', outcome: 'refused', agent: sender.agent.id, surface: s.id, method: 'relay' });
+        return;
+      }
+      // Fails closed, like the person's own message below: nothing is relayed that could not be put on record.
+      if (this.#auditUnavailable()) return;
+      if (!this.#chatBudget(g, sender).take()) {
+        if (s.chat.allow()) this.#audit({ kind: 'chat', outcome: 'dropped', agent: sender.agent.id, surface: s.id, method: 'relay' });
+        return;
+      }
+      d.from = { kind: 'agent', id: sender.agent.id, name: sender.agent.name };
+    } else {
+      if (!this.#chatBudget(g, undefined).take()) return this.#chatUndelivered(s, g, m, 'E_RATE');
+      // Fails closed, like an audited request: what cannot be put on record is not relayed.
+      if (this.#auditUnavailable()) return this.#chatUndelivered(s, g, m, 'E_INTERNAL');
+      // The same shape a `chat.say` request is digested in, so that one text gives one digest.
+      const said: Record<string, unknown> = { text: m.text };
+      if (m.to !== undefined) said.to = m.to;
+      this.#audit({ kind: 'person', outcome: 'ok', agent: g.agent.id, surface: s.id, method: 'chat', chars: m.text.length }, canonicalJson(said));
+    }
+    try {
+      g.agent.peer.event('chat', d, { s: s.id });
+    } catch {
+      // Too large once `s` was added: not sent. The person's message is shown as not delivered.
+      if (d.from.kind === 'person') this.#chatUndelivered(s, g, m, 'E_TOO_LARGE');
+    }
+  }
+
+  /**
+   * A surface reports the scopes now in force for one grant (`evt grant {kind:"scopes"}`
+   * with `ag`): the person switched some off, or back on. The grant then carries the
+   * reported scopes that were granted at attach, never more. Without `cursor` the agent's
+   * pointer streams on the surface are closed.
+   */
+  #personScopes(s: SurfaceConn, ag: string | undefined, list: unknown): void {
+    const g = this.#namedGrant(s, ag);
+    if (!g || !Array.isArray(list)) return;
+    const a = g.agent;
+    const scopes = capScopes(list.filter((x): x is Scope => typeof x === 'string'), [...g.granted]);
+    const value = scopes.length > 0 ? scopes.join(' ') : 'none';
+    // The scopes the grant already carries: nothing changes, and nothing is relayed.
+    if (scopes.length === g.scopes.length && scopes.every((x) => g.scopes.includes(x))) return this.#personNoted(g, 'ok', 'scopes', value);
+    if (!this.#personChange(g, 'scopes', value, scopes.some((x) => !g.scopes.includes(x)))) return;
+    g.scopes = scopes;
+    // Out of the chat, it hears no other agent when it comes back: the person says so again first.
+    if (!scopes.includes('chat')) g.relay = false;
+    if (!scopes.includes('cursor')) for (const st of [...a.streams.values()]) if (st.surface === s) this.#dropStream(st, true);
+    try {
+      a.peer.event('grant', { kind: 'scopes', scopes: [...scopes] }, { s: s.id });
+      // What the agent may know about the surface follows its `observe` scope.
+      a.peer.event('surface', { kind: 'changed', surface: this.#surfaceInfo(s, a) });
+    } catch {
+      // ignore
+    }
+  }
+
   /** A surface reports a same-origin navigation. Returns whether it was accepted. */
   #applyNav(s: SurfaceConn, d: unknown): boolean {
     if (!isObject(d) || typeof d.url !== 'string' || typeof d.title !== 'string' || d.url.length > MAX_URL_CHARS) return false;
@@ -1043,7 +1419,8 @@ export class Broker {
     } catch {
       return false;
     }
-    if (u.origin !== s.origin) return false;
+    // By SPEC 5, not by this engine's URL parser, which says `null` for every file: and app-scheme URL.
+    if (!urlHasOrigin(d.url, s.origin)) return false;
     const title = d.title.slice(0, MAX_TITLE_CHARS);
     if (u.href !== s.url || title !== s.title) {
       s.url = u.href;
@@ -1117,13 +1494,13 @@ export class Broker {
       for (const st of [...a.streams.values()]) if (st.surface === s) this.#dropStream(st, why !== 'surface');
     }
     if (!this.#closed) {
-      if (why === 'agent' || why === 'expired' || why === 'idle' || why === 'hub') {
-        const reason = why === 'idle' ? 'expired' : why;
+      if (why === 'agent' || why === 'expired' || why === 'idle' || why === 'hub' || why === 'level' || why === 'reports' || why === 'audit') {
+        const reason = why === 'idle' ? 'expired' : why === 'level' || why === 'reports' || why === 'audit' ? 'hub' : why;
         if (!s.peer.closed) s.peer.request('detach', { why: reason }, { ag: a.id }).catch(noop);
       }
-      if (why === 'expired' || why === 'idle' || why === 'revoked') {
+      if (why === 'expired' || why === 'idle' || why === 'revoked' || why === 'level' || why === 'reports' || why === 'audit') {
         try {
-          a.peer.event('grant', { kind: why === 'revoked' ? 'revoked' : 'expired' }, { s: s.id });
+          a.peer.event('grant', { kind: why === 'expired' || why === 'idle' ? 'expired' : 'revoked' }, { s: s.id });
         } catch {
           // ignore
         }
@@ -1164,11 +1541,15 @@ export class Broker {
     const rec: AuditInput = { kind, outcome, agent: a.id, method: m.slice(0, 64) };
     if (typeof p.s === 'string') rec.surface = p.s.slice(0, 32);
     if (m === 'act' && typeof p.a === 'string') rec.action = p.a.slice(0, 64);
+    // A chat message is on record by its length and, in `args`, its digest: never its text.
+    if (m === 'chat.say' && typeof p.text === 'string') rec.chars = p.text.length;
     return rec;
   }
 
   async #agentRequest(a: AgentConn, m: string, p: Record<string, unknown>): Promise<unknown> {
     const started = this.#now();
+    // A chat message is forwarded and recorded as its text and `to`, and as nothing else.
+    if (m === 'chat.say') p = chatSayParams(p);
     const kind: AuditKind = m === 'surface.attach' ? 'attach' : m === 'surface.detach' ? 'detach' : 'request';
     const { s: _s, ...args } = p;
     // Params the audit cannot digest (nested too deeply) are refused, never forwarded.
@@ -1280,7 +1661,13 @@ export class Broker {
       await this.#acceptRecord(a, 'surface.attach', p, ctx);
       if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
       if (this.#agents.get(a.id) !== a) fail('E_GONE', 'agent gone');
-      const params: Record<string, unknown> = { agent: { id: a.id, name: a.name }, scopes };
+      // `levels`: what this hub's policy lets the person switch the grant to. The surface offers no more.
+      // `decisions`: what this hub's policy decides for each action of the surface, so that the
+      // person's panel knows which actions the hub confirms (`c:1`) and which it refuses.
+      // `cred`: the id of the agent's credential. It is what stays the same when an agent
+      // attaches again under another session id or name, so the surface can keep what the
+      // person tightened for it.
+      const params: Record<string, unknown> = { agent: { id: a.id, name: a.name }, scopes, levels: [...this.#policy.human.levels], decisions: actionDecisions(this.#policy, s.manifest.actions), chatRelay: this.#policy.chatRelay, cred: a.cred.kid.slice(0, 64) };
       if (typeof reason === 'string') params.reason = reason;
       const opts: { ag: string; timeoutMs: number; c?: 1 } = { ag: a.id, timeoutMs: this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs };
       if (decision === 'confirm') opts.c = 1;
@@ -1313,11 +1700,44 @@ export class Broker {
       if (!granted.includes('cursor')) for (const st of [...a.streams.values()]) if (st.surface === s) this.#dropStream(st, true);
     }
     const now = this.#now();
-    const g: GrantRec = { id: `g${++this.#grantSeq}`, agent: a, surface: s, scopes: granted, exp: now + ttl, used: now };
+    // A new grant, also one that replaces another, starts at the level `ask`, without rules and
+    // with every granted scope on, except for what the surface says stays of what the person
+    // tightened for this agent before (`kept`): the level `strict`, rules `confirm` and
+    // `deny` for actions the surface declares, scopes switched off. Nothing else is read from
+    // it: no surface loosens a grant with its attach answer.
+    const kept = keptSettings(r.kept, granted, s.actions.keys());
+    const inForce = granted.filter((x) => !kept.off.includes(x));
+    const g: GrantRec = {
+      id: `g${++this.#grantSeq}`,
+      agent: a,
+      surface: s,
+      scopes: inForce,
+      granted: [...granted],
+      level: kept.level ?? DEFAULT_LEVEL,
+      rules: new Map(kept.rules),
+      changes: 0,
+      changesAt: Number.NEGATIVE_INFINITY,
+      relay: false,
+      chatIn: new Map(),
+      exp: now + ttl,
+      used: now,
+    };
     a.grants.set(s.id, g);
     s.grants.set(a.id, g);
     this.#schedule(g);
-    return { grant: { id: g.id, s: s.id, scopes: [...granted], exp: g.exp }, surface: this.#surfaceInfo(s, a), manifest: s.manifest };
+    if (!inForce.includes('cursor')) for (const st of [...a.streams.values()]) if (st.surface === s) this.#dropStream(st, true);
+    // On record with the grant they start: what the person set earlier and that still holds.
+    if (kept.level) this.#audit({ kind: 'person', outcome: 'kept', agent: a.id, surface: s.id, method: 'level', value: kept.level });
+    for (const [name, d] of kept.rules) this.#audit({ kind: 'person', outcome: 'kept', agent: a.id, surface: s.id, method: 'rule', value: d, action: name });
+    if (kept.off.length) this.#audit({ kind: 'person', outcome: 'kept', agent: a.id, surface: s.id, method: 'scopes', value: inForce.length ? inForce.join(' ') : 'none' });
+    const result: Record<string, unknown> = { grant: { id: g.id, s: s.id, scopes: [...inForce], exp: g.exp }, surface: this.#surfaceInfo(s, a), manifest: s.manifest };
+    if (kept.level || kept.rules.size) {
+      const k: { level?: 'strict'; rules?: Record<string, 'confirm' | 'deny'> } = {};
+      if (kept.level) k.level = kept.level;
+      if (kept.rules.size) k.rules = Object.fromEntries(kept.rules);
+      result.kept = k;
+    }
+    return result;
   }
 
   #detach(a: AgentConn, p: Record<string, unknown>): unknown {
@@ -1346,6 +1766,17 @@ export class Broker {
       if (d === 'confirm') c = 1;
     }
     if (m === 'nav.go' && (typeof p.url !== 'string' || !navAllowed(this.#policy, p.url, s.url))) fail('E_DENIED', 'navigation not allowed');
+    if (m === 'chat.say') {
+      if (chatText(p.text) === undefined) fail('E_BAD_ARGS', `text must be 1 to ${CHAT_MAX_TEXT} characters`);
+      // `to: "person"` is for the person alone and always allowed. Any other `to` addresses
+      // an agent: refused, before the name is looked at, for an agent this hub lets no other
+      // agent hear, so that the answer says nothing about who else is attached.
+      if (p.to !== undefined && p.to !== CHAT_TO_PERSON) {
+        if (typeof p.to !== 'string' || p.to.length < 1 || p.to.length > 64) fail('E_BAD_ARGS', 'to must be an agent id, or person');
+        const mode = this.#policy.chatRelay;
+        if (mode === 'off' || (mode === 'person' && !g.relay)) fail('E_DENIED', 'no other agent hears you under this hub policy');
+      }
+    }
     const fwd: Record<string, unknown> = { ...p };
     delete fwd.s;
     const timeoutMs = m === 'act' ? this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs : this.#limits.reqTimeoutMs;

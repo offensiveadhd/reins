@@ -73,7 +73,7 @@ function serve(link: Link): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any
     return r.r;
   };
   const attach = (scopes = ALL_SCOPES, ag = 'a1', extra: { c?: 1; name?: string } = {}) =>
-    ok('attach', { agent: { id: ag, name: extra.name ?? 'Claude' }, scopes, reason: 'help' }, extra.c ? { ag, c: 1 } : { ag });
+    ok('attach', { agent: { id: ag, name: extra.name ?? 'Claude' }, scopes, reason: 'help', cred: `cred-${ag}` }, extra.c ? { ag, c: 1 } : { ag });
   return { link, frames, send, code, ok, attach, helloP };
 }
 

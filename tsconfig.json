@@ -6,6 +6,7 @@
     { "path": "packages/driver" },
     { "path": "packages/agent" },
     { "path": "packages/mcp" },
-    { "path": "packages/kit" }
+    { "path": "packages/kit" },
+    { "path": "packages/electron" }
   ]
 }
