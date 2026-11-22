@@ -1,0 +1,174 @@
+<main id="main" class="pg">
+
+  <div class="wrap pg-head">
+    <div>
+      <p class="eyebrow">Playground · the in-tab shape</p>
+      <h1>Reins, running in this tab</h1>
+      <p class="lede">Nothing on this page is a mock-up. The page hosts the real broker, driver and agent SDK from <code>dist/bundle/reins.js</code>, joined by in-memory links: no hub process and no network. A scripted assistant drives the small coffee kiosk below. The prompts, the indicator and the panel it opens (permission levels, activity, chat), Pause and Stop are the driver's own, and the inspector beside it shows every <code>reins.v1</code> frame that crosses a link.</p>
+    </div>
+    <nav class="pg-profiles" aria-label="Policy profile">
+      <span>Policy profile</span>
+      <div class="seg" id="pg-profile">
+        <a href="?profile=guarded" data-profile="guarded">guarded</a>
+        <a href="?profile=kiosk" data-profile="kiosk">kiosk</a>
+        <a href="?profile=open" data-profile="open">open</a>
+      </div>
+    </nav>
+  </div>
+
+  <div class="wrap">
+    <noscript><p class="noscript-note">The playground runs the Reins bundle in your browser, so it needs JavaScript. Everything else on this site works without it: the <a href="{{root}}wiki/start/in-tab.html">in-tab shape</a> is explained in the wiki, and the <a href="{{root}}index.html">home page</a> has a film of the demo.</p></noscript>
+    <p class="noscript-note" id="pg-error" role="alert" hidden></p>
+  </div>
+
+  <div class="wrap pg-grid">
+
+    <!-- the surface: a demo app with the driver on it -->
+    <section class="pg-panel pg-stage" aria-label="The demo app, driven by the assistant">
+      <div class="pg-bar">
+        <button type="button" class="btn btn-primary btn-sm" id="pg-run" disabled>Run the assistant</button>
+        <button type="button" class="btn btn-sm" id="pg-leave" hidden>Send it away</button>
+        <button type="button" class="btn btn-sm" id="pg-reset" disabled>Reset the app</button>
+        <p class="pg-status" id="pg-status" role="status"><b>Starting.</b> Loading the Reins bundle.</p>
+      </div>
+      <div class="kiosk" id="kiosk">
+        <div class="kiosk-top">
+          <h2>Brew Kiosk</h2>
+          <p>Tap a drink, name your order, and we will call you.</p>
+        </div>
+        <div class="kiosk-body">
+          <div class="kiosk-menu" id="menu-grid" role="group" aria-label="Menu"></div>
+          <div class="kiosk-side">
+            <section class="k-panel" data-reins-id="cart" aria-label="Your order">
+              <h3>Your order</h3>
+              <ul class="k-lines" id="cart-lines"></ul>
+              <p class="k-empty" id="cart-empty">Your order is empty. Pick a drink to begin.</p>
+              <p class="k-total"><span>Total</span><strong id="cart-total" data-reins-id="cart.total" role="status">$0.00</strong></p>
+              <label for="customer-name">Name for the order</label>
+              <input id="customer-name" type="text" maxlength="40" autocomplete="off" data-reins-id="customer.name">
+              <button type="button" class="k-btn" id="place-order" data-reins-id="order.submit" disabled>Place order</button>
+              <p class="k-confirm" id="order-confirmation" data-reins-id="order.confirmation" role="status"></p>
+            </section>
+            <section class="k-panel" data-reins-id="insights" aria-label="Insights">
+              <h3>Insights</h3>
+              <div id="insights-body"></div>
+            </section>
+            <details class="k-panel k-staff" id="staff-panel">
+              <summary data-reins-id="staff.toggle">Staff</summary>
+              <label for="staff-pin">Staff PIN</label>
+              <input id="staff-pin" type="password" autocomplete="one-time-code" inputmode="numeric" data-reins-id="staff.pin">
+              <label for="staff-order">Order id</label>
+              <input id="staff-order" type="text" autocomplete="off" placeholder="A-101" data-reins-id="staff.order">
+              <button type="button" class="k-btn k-btn-quiet" id="staff-refund" data-reins-id="staff.refund">Refund order</button>
+              <p class="k-staff-result" id="staff-result" role="status"></p>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- the inspector, the console, the script log, the audit log -->
+    <section class="pg-panel pg-side" aria-label="Protocol inspector and console">
+      <div class="pg-tabs" role="tablist" aria-label="Inspector views">
+        <button type="button" role="tab" id="tab-wire" aria-controls="panel-wire" aria-selected="true">Wire<span class="count" id="count-wire">0</span></button>
+        <button type="button" role="tab" id="tab-console" aria-controls="panel-console" aria-selected="false" tabindex="-1">Console</button>
+        <button type="button" role="tab" id="tab-script" aria-controls="panel-script" aria-selected="false" tabindex="-1">Script</button>
+        <button type="button" role="tab" id="tab-audit" aria-controls="panel-audit" aria-selected="false" tabindex="-1" hidden>Audit<span class="count" id="count-audit">0</span></button>
+      </div>
+
+      <div class="pg-tabpanel" role="tabpanel" id="panel-wire" aria-labelledby="tab-wire">
+        <div class="pg-tools" id="wire-filters" role="group" aria-label="Show frames of type">
+          <button type="button" class="chip" data-filter="req" aria-pressed="true">req</button>
+          <button type="button" class="chip" data-filter="res" aria-pressed="true">res</button>
+          <button type="button" class="chip" data-filter="evt" aria-pressed="true">evt</button>
+          <button type="button" class="chip" data-filter="flow" aria-pressed="true">flow</button>
+          <button type="button" class="chip" data-filter="binary" aria-pressed="true">binary</button>
+          <button type="button" class="chip" data-filter="handshake" aria-pressed="true">handshake</button>
+          <button type="button" class="chip" data-filter="heartbeat" aria-pressed="true">ping/pong</button>
+          <label class="sr-only" for="wire-find">Show only frames that contain</label>
+          <input type="search" class="wire-find" id="wire-find" placeholder="contains, e.g. chat" autocomplete="off" spellcheck="false">
+          <span class="spacer"></span>
+          <button type="button" class="chip" id="wire-follow" aria-pressed="true">follow</button>
+          <button type="button" class="chip" id="wire-clear">clear</button>
+        </div>
+        <div class="pg-scroll" id="wire-scroll" tabindex="0" role="region" aria-label="Frames, oldest first">
+          <p class="pg-empty" id="wire-empty">No frame has crossed a link yet. The driver connects to the broker as soon as the bundle has loaded.</p>
+          <ol class="frames" id="frames"></ol>
+        </div>
+      </div>
+
+      <div class="pg-tabpanel" role="tabpanel" id="panel-console" aria-labelledby="tab-console" hidden>
+        <div class="pg-scroll">
+          <form class="console" id="console-form">
+            <p class="console-hint">You are a second agent here, with a credential of your own. Send <code>surface.attach</code> first: the page asks you, as it asks any agent. Requests go through the agent SDK, so the Wire tab shows the real frames.</p>
+            <div class="console-row">
+              <div class="field">
+                <label for="console-method">Method</label>
+                <select id="console-method"></select>
+              </div>
+              <button type="submit" class="btn btn-primary" id="console-send" disabled>Send</button>
+            </div>
+            <div class="field">
+              <label for="console-params">Params (JSON)</label>
+              <textarea id="console-params" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+            </div>
+            <p class="console-hint" id="console-note"></p>
+            <ol class="console-out" id="console-out" aria-label="Responses, newest first" aria-live="polite"></ol>
+          </form>
+        </div>
+      </div>
+
+      <div class="pg-tabpanel" role="tabpanel" id="panel-script" aria-labelledby="tab-script" hidden>
+        <div class="pg-scroll" tabindex="0" role="region" aria-label="What the scripted assistant did">
+          <p class="pg-empty" id="script-empty">Press “Run the assistant”. Each step it takes is listed here with the answer it got, the way an agent harness would see it.</p>
+          <ol class="script-log" id="script-log"></ol>
+        </div>
+      </div>
+
+      <div class="pg-tabpanel" role="tabpanel" id="panel-audit" aria-labelledby="tab-audit" hidden>
+        <div class="pg-tools"><span>The broker's audit log, kept in memory by <code>memoryAudit()</code>. Arguments appear only as a digest; every record carries the hash of the one before.</span></div>
+        <div class="pg-scroll" tabindex="0" role="region" aria-label="Audit records">
+          <p class="pg-empty" id="audit-empty">No record yet.</p>
+          <table class="audit" id="audit-table" hidden>
+            <thead><tr><th scope="col">seq</th><th scope="col">kind</th><th scope="col">agent</th><th scope="col">method</th><th scope="col">outcome</th><th scope="col">args digest</th><th scope="col">hash</th></tr></thead>
+            <tbody id="audit-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="wrap pg-notes">
+    <section aria-labelledby="try-title">
+      <h2 id="try-title">Things to try</h2>
+      <p>Run the assistant and let it finish its tour. It then stays attached and listens. Select <strong>“AI connected”</strong> in the corner: its text opens the panel, on your click and on nothing else. The panel lies over part of the inspector: close it with × or Escape to read the frames.</p>
+      <ul>
+        <li><strong>Raise the level and watch a prompt stop appearing.</strong> Add a drink, then type “place my order” in the Chat tab: the page asks you, as it did in the tour. Refuse. Set the assistant to Auto under Permissions (a second step names what stops asking), and ask again: the order is placed with no prompt, and the indicator shows the level. The dangerous <code>order.refund</code> stays “Blocked by app” at every level.</li>
+        <li><strong>Block an action.</strong> Under Permissions set <code>cart.add</code> to Block, then type “add a latte” in the chat. The call comes back <code>E_CONSENT</code> with no prompt, and the assistant says so. Reset takes the rule away; where the action would then run unasked, that has a confirm step too.</li>
+        <li><strong>Press “Always allow” on a prompt.</strong> At the level Ask, “place my order” brings the prompt with three buttons. Always allow takes two presses: the first says what the rule covers, the second sets it. The indicator then shows “1 rule”, and the next order is placed without asking.</li>
+        <li><strong>Switch a scope off.</strong> Under “What it may do”, switch <code>act</code> off for the assistant and ask it for a drink. The request comes back <code>E_SCOPE</code>, the assistant says so, and an <code>evt grant</code> with the scopes now in force crosses the wire. The grant goes on: switch it back on. With <code>chat</code> switched off the assistant is out of the room, and the Chat tab says that no agent is attached with chat.</li>
+        <li><strong>Tighten something, send the assistant away, and run it again.</strong> Set <code>cart.add</code> to Block (or the level to Strict, or switch a scope off), press “Send it away”, then “Run the assistant”. The attach card lists what you set before and says that it stays, the answer to the attach carries <code>kept</code>, and the first <code>cart.add</code> of the new grant comes back <code>E_CONSENT</code>. What loosens does not come back: Auto and an Allow rule end with the grant.</li>
+        <li><strong>Answer a prompt from the keyboard.</strong> The card takes the focus onto itself, not onto a button, so a key meant for the page presses nothing. Tab to Allow, let the focus rest there for half a second, and press Enter. Type a letter first and the card says that keys do not answer for a moment; the pointer works all along.</li>
+        <li><strong>Chat with the assistant.</strong> “add two mochas”, “what is in my order”, “place my order”, “stop”. The answers are the demo's own script, <code>examples/kiosk/public/chat-script.js</code>: no model. A message is a request, never an approval: “place my order” still asks you on the page's prompt, and while that prompt is up the chat is hidden.</li>
+        <li><strong>Attach the Console as a second agent, and try the relay switch.</strong> In the Console tab send <code>surface.attach</code>, then <code>chat.say</code>. You see both agents in the Chat tab, but under <code>guarded</code> they do not hear each other: <code>chat.say</code> to the other agent answers <code>E_DENIED</code>. Switch “Agents can hear each other” on in the Chat tab, confirm, and send it again: an <code>evt chat</code> now reaches the assistant. (<code>to</code> is the other agent's session id, shown after its name: <code>a1</code> when the assistant connected first.)</li>
+        <li><strong>Read what you set, as an agent sees it.</strong> The Script tab logs what the assistant is told, and “what the person set for you” in the Console reads the same from the SDK. In the Wire tab, type <code>user</code>, <code>grant</code> or <code>chat</code> into the filter.</li>
+      </ul>
+      <p>And as before:</p>
+      <ul>
+        <li><strong>Press Pause in the indicator</strong> while the assistant works. Its next command comes back <code>E_PAUSED</code>; reading the page still works. Resume, and it carries on.</li>
+        <li><strong>Press Stop.</strong> The driver revokes the grant: an <code>evt grant</code> with <code>kind: "revoked"</code> crosses the wire and every later request is refused.</li>
+        <li><strong>Refuse the order.</strong> The assistant gets <code>E_CONSENT</code>, and asking again at once gets <code>E_RATE</code>: a cool-off after each refusal.</li>
+        <li><strong>Open the Staff panel</strong> and send <code>observe</code> from the console. The PIN field appears as <code>[private]</code>, with no value, and <code>ui.type</code> into it is refused.</li>
+        <li><strong>Switch the profile to kiosk.</strong> No prompt on attach, no <code>ui</code> and no <code>chat</code> scope, only annotated elements in the tree, and placing the order is refused outright. The indicator opens no panel there and has no Stop: a kiosk visitor is not the owner.</li>
+        <li><strong>Read one request on both links.</strong> An agent sends <code>req act</code> with <code>s</code>, the surface id. The broker checks the grant, the scope and the rate, strips <code>s</code>, and forwards it with <code>ag</code>, the agent's session.</li>
+      </ul>
+    </section>
+    <section aria-labelledby="built-title">
+      <h2 id="built-title">How this page is put together</h2>
+      <p>It is the README's “Run the assistant in the tab”, with one addition: each in-memory link is cut in two and a relay passes every message on unchanged, noting it for the Wire tab. The agent side authenticated with a key, so its session is sealed: each message carries a MAC, and the relay can read it but could not alter, reorder or replay it without the next message failing to verify.</p>
+      {{code file="README.md" under="Run the assistant in the tab" n="1" has="new Broker("}}
+      <p>The demo app's logic and its action definitions are the repository's own files, <code>examples/kiosk/public/app.js</code> and <code>actions.js</code>, copied here when the site is built. <a href="{{root}}wiki/start/in-tab.html">The in-tab shape, step by step</a> · <a href="{{repo}}/tree/main/site/src/assets/playground">The source of this page</a></p>
+    </section>
+  </div>
+
+</main>

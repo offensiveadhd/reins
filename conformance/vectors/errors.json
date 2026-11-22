@@ -19,7 +19,7 @@
     },
     {
       "code": "E_ORIGIN",
-      "where": "5 origin not allowed for an agent credential or on the surface allowlist; surface url of another origin"
+      "where": "5 origin not allowed for an agent credential or on the surface allowlist; surface url of another origin; 3 a surface on a socket that takes agents only"
     },
     {
       "code": "E_TOO_LARGE",
@@ -31,7 +31,7 @@
     },
     {
       "code": "E_BAD_ARGS",
-      "where": "6 params nested too deeply; 9 unknown action, args fail the schema"
+      "where": "6 params nested too deeply; 9 unknown action, args fail the schema, a chat text or note out of bounds; 12 a chat `to` that names no other agent that hears the speaker"
     },
     {
       "code": "E_NO_SURFACE",
@@ -43,15 +43,15 @@
     },
     {
       "code": "E_SCOPE",
-      "where": "8 empty scope intersection, grant lacks scope"
+      "where": "8 empty scope intersection, grant lacks scope, scope switched off by the person"
     },
     {
       "code": "E_DENIED",
-      "where": "5 manifest pin; 8 attach deny; 9 act deny, private target, nav, stream.open without coordinates"
+      "where": "5 manifest pin; 8 attach deny; 9 act deny, private target, nav, stream.open without coordinates; 12 a chat `to` from an agent that no other agent hears"
     },
     {
       "code": "E_CONSENT",
-      "where": "8 attach refused; 9 act refused; 12 third refusal revokes"
+      "where": "8 attach refused; 9 act refused; 12 third refusal revokes, the person's rule deny"
     },
     {
       "code": "E_PAUSED",
@@ -75,7 +75,7 @@
     },
     {
       "code": "E_BUSY",
-      "where": "5 more than 16 pending handshakes; 8 attach in flight; 9 prompt up; 12 prompts; 13 capacity, a peer that does not read"
+      "where": "5 more than 16 pending handshakes; 8 attach in flight, more than 32 grants on a surface; 9 prompt up (chat.say and chat.status included), a permission that changed while the request waited; 12 prompts; 13 capacity, a peer that does not read"
     },
     {
       "code": "E_INTERNAL",

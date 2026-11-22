@@ -9,6 +9,7 @@ import type { EvtFrame, FlowFrame, HelloFrame, Link, Scope } from '@reins/core';
 import { createDriver } from '../src/index.js';
 import type { Driver, DriverOptions } from '../src/index.js';
 import { shadowOf } from '../src/overlay.js';
+import { agentLabel } from '../src/text.js';
 
 export const sleep = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -123,8 +124,10 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
   const hub = new Peer(hubLink, { event: (f) => events.push(f), flow: (f) => flows.push(f) });
   const req = <R = any>(m: string, p: object = {}, o: { ag?: string; c?: 1 } = {}) => hub.request<R>(m, p, { ag: o.ag ?? 'a1', ...(o.c ? { c: 1 as const } : {}) });
   const attach = (scopes: Scope[] = [...SCOPES], ag = 'a1', name = 'Claude', c?: 1) => {
-    const p = req<{ scopes: Scope[]; ttlMs: number }>('attach', { agent: { id: ag, name }, scopes, reason: 'help with the order' }, c ? { ag, c } : { ag });
-    if (!d.hubVerified && co.autoAllow !== false && !opts.consent) void allowWhenArmed(p, `${name} wants to control this page`);
+    // `cred`: the id of the agent's credential, as a hub sends it. One credential for each agent id here.
+    const p = req<{ scopes: Scope[]; ttlMs: number }>('attach', { agent: { id: ag, name }, scopes, reason: 'help with the order', cred: `cred-${ag}` }, c ? { ag, c } : { ag });
+    // The card names the agent as the overlay does everywhere: quoted, with its session id.
+    if (!d.hubVerified && co.autoAllow !== false && !opts.consent) void allowWhenArmed(p, `${agentLabel(name, ag)} wants to control this page`);
     return p;
   };
   return { d, hub, hubLink, hello, events, flows, req, attach };
@@ -157,7 +160,12 @@ export function overlay(): { host: HTMLElement; root: ShadowRoot } {
   return { host, root: host ? shadowOf(host)! : (undefined as unknown as ShadowRoot) };
 }
 
-/** Make a happy-dom event look trusted (impossible for page script in a real browser). */
+/**
+ * Make a happy-dom event look trusted. In a browser no script can: `isTrusted` is a native
+ * accessor on every event that cannot be redefined, and the driver reads it through the
+ * native getter. happy-dom has no such flag, and there the driver takes a real event object
+ * that carries this property (primordials.ts, `isTrusted`). A plain object never counts.
+ */
 export function trusted<E extends Event>(ev: E): E {
   Object.defineProperty(ev, 'isTrusted', { value: true });
   return ev;

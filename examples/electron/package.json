@@ -1,0 +1,19 @@
+{
+  "name": "@reins/example-electron",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Notes: a small Electron app that is a Reins surface, with a scripted agent. Not an npm workspace of the repository: Electron is installed here only.",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "start:file": "electron . --file",
+    "start:foreign": "electron . --foreign",
+    "agent": "node agent-demo.mjs",
+    "two-agents": "node two-agents.mjs",
+    "probe": "electron probe-origins.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.4.1"
+  }
+}

@@ -1,0 +1,74 @@
+name: Pages
+
+# Builds the website in site/ and deploys site/dist to GitHub Pages.
+# The site renders docs/, conformance/ and the READMEs under integrations/ as pages, so a
+# change there rebuilds it. It also takes text from README.md, the demo's scripts from
+# examples/kiosk and runs the built package: after a change to those alone, start this
+# workflow by hand.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'docs/**'
+      - 'conformance/**'
+      - 'integrations/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time. A running deployment is left to finish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Actions are pinned to a commit so a moved tag cannot change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            site/package-lock.json
+      - name: Install and build the package
+        run: npm ci
+      - name: Install the site's build
+        working-directory: site
+        run: npm ci
+      # The build checks every link and anchor in what it wrote, and fails on a dead one.
+      - name: Build the site
+        working-directory: site
+        run: npm run build
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    # GitHub Pages serves a private repository only on a paid plan. While this repository is
+    # private the site is published from offensiveadhd/reins-site (site/README.md, "Going
+    # live"), and this job is skipped so that a merge does not end in a failed deployment.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only this job may publish, and it may do nothing else.
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

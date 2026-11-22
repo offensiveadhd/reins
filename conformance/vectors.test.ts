@@ -5,14 +5,28 @@ import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CHAT_MAX_NOTE,
+  CHAT_MAX_TEXT,
+  CHAT_READ_BYTES,
+  CHAT_READ_DEFAULT,
+  CHAT_READ_MAX,
+  CHAT_RELAY,
+  CHAT_SPEAK_METHODS,
+  CHAT_STATES,
+  CHAT_STATUS_TTL_MS,
+  CHAT_TO_PERSON,
+  CHAT_TRANSCRIPT_MAX,
+  DEFAULT_LEVEL,
   DEFAULT_LIMITS,
   DEFAULT_PORT,
   ERROR_CODES,
   HUB_METHODS,
+  LEVELS,
   MAX_ACTIONS,
   MAX_MANIFEST_BYTES,
   MAX_NAME_CHARS,
   MAX_RESULT_BYTES,
+  MAX_SURFACE_SESSIONS,
   MAX_VALUE_CHARS,
   MAX_VIEWS,
   METHOD_SCOPE,
@@ -27,10 +41,19 @@ import {
   SUPPORTED_VERSIONS,
   WS_SUBPROTOCOL,
   CreditGranter,
+  allowRulePermitted,
   applyOps,
   binaryKind,
   canonicalJson,
+  capLevels,
   capScopes,
+  chatAudience,
+  chatDataLines,
+  chatIdShown,
+  chatMessage,
+  chatNote,
+  chatText,
+  decideAct,
   decideAction,
   decodeFrame,
   decodePointer,
@@ -38,6 +61,7 @@ import {
   diffNodes,
   encodePointer,
   hmacSha256,
+  hubDecision,
   hubProof,
   linkPair,
   manifestDigest,
@@ -47,12 +71,14 @@ import {
   navAllowed,
   peerProof,
   playbackRate,
+  sha256,
   renderCard,
   renderOps,
   renderTree,
   resolvePolicy,
   sealLink,
   stricter,
+  stricterRelay,
   validateManifest,
 } from '@reins/core';
 import type { Link, Manifest, Policy, SurfaceInfo, TreeOp, UiNode } from '@reins/core';
@@ -337,8 +363,12 @@ describe('vectors: methods and scopes (SPEC 8, 9)', () => {
     expect([...HUB_METHODS].sort()).toEqual(v.methods.filter((c: any) => c.hub).map((c: any) => c.m).sort());
   });
 
-  it('VEC-SCOPE read-only methods are the observe-scope methods', () => {
+  it('VEC-SCOPE the read-only methods, and the chat methods served while paused, are those of section 9', () => {
     expect([...READ_ONLY_METHODS].sort()).toEqual([...v.readOnly.methods].sort());
+    expect([...CHAT_SPEAK_METHODS].sort()).toEqual([...v.chatSpeak.methods].sort());
+    // Every one of them is a method with a scope, and none is in both lists.
+    for (const m of [...READ_ONLY_METHODS, ...CHAT_SPEAK_METHODS]) expect(methodScope(m), m).toBeDefined();
+    expect(READ_ONLY_METHODS.filter((m) => CHAT_SPEAK_METHODS.includes(m))).toEqual([]);
   });
 
   it('VEC-SCOPE capScopes intersects in canonical order', () => {
@@ -363,6 +393,7 @@ describe('vectors: policy profiles (SPEC 12)', () => {
       expect(sameOrigin, `${name} navigation`).toBe(want.navigation === 'same origin');
       expect(navAllowed(p, 'http://evil.test/', 'http://localhost:5173/'), `${name} cross origin`).toBe(false);
       expect({ pause: p.human.pause, stop: p.human.stop }, `${name} controls`).toEqual(want.controls);
+      expect(p.chatRelay, `${name} chatRelay`).toBe(want.chatRelay);
     }
   });
 
@@ -390,6 +421,64 @@ describe('vectors: policy profiles (SPEC 12)', () => {
         name,
       ).toEqual(want);
     }
+  });
+});
+
+describe('vectors: levels and rules (SPEC 12)', () => {
+  const v = vector('levels.json');
+
+  it('VEC-POLICY each profile offers the levels and the panel of the section 12 table', () => {
+    for (const [name, want] of Object.entries<any>(vector('policy.json').profiles)) {
+      const p: Policy = resolvePolicy(name as Policy['profile']);
+      expect(p.human.levels, `${name} levels`).toEqual(want.levels);
+      expect(p.human.panel, `${name} panel`).toBe(want.panel);
+    }
+  });
+
+  it('VEC-LEVELS the levels are strict, ask, auto and bypass, least permissive first, and a grant starts at ask', () => {
+    expect([...LEVELS]).toEqual(v.levels);
+    expect(DEFAULT_LEVEL).toBe(v.defaultLevel);
+  });
+
+  it('VEC-LEVELS decideAct reproduces every row of the decision table', () => {
+    expect(v.rows.length).toBe(3 * 3 * 4 * 4 * 4);
+    const none = (x: string) => (x === '-' ? undefined : x);
+    for (const row of v.rows as string[]) {
+      const [decision, risk, level, rule, offered, outcome, by, remember] = row.split(' ');
+      const q: any = { base: decision, risk, level, offered: offered!.split('+') };
+      if (none(rule!) !== undefined) q.rule = rule;
+      const got = decideAct(q);
+      const want: any = { outcome };
+      if (none(by!) !== undefined) want.by = by;
+      if (none(remember!) !== undefined) want.remember = remember === 'yes';
+      expect(got, row).toEqual(want);
+    }
+  });
+
+  it('VEC-LEVELS c:1 makes the policy decision confirm at least, and deny stays deny', () => {
+    for (const c of v.c1) {
+      for (const level of v.levels) {
+        const offered = [...v.levels];
+        const withC = decideAct({ base: c.decision, risk: 'sensitive', c: c.c, level, offered });
+        const plain = decideAct({ base: c.counts, risk: 'sensitive', level, offered });
+        expect(withC, `${c.decision} c=${c.c} ${level}`).toEqual(plain);
+      }
+    }
+  });
+
+  it('VEC-LEVELS the levels on offer are strict and ask, and auto and bypass where both lists name them', () => {
+    for (const c of v.offered.cases) expect(capLevels(c.surface, c.hub ?? []), JSON.stringify(c)).toEqual(c.expect);
+  });
+
+  it('VEC-LEVELS the hub\'s decision for an action is read from `decisions`; anything missing or malformed is confirm', () => {
+    for (const c of v.hub.cases) expect(hubDecision(c.decisions, c.action), JSON.stringify(c)).toBe(c.expect);
+    expect(hubDecision(undefined, v.hub.missing.action)).toBe(v.hub.missing.expect);
+    // The surface cap on grants (section 8) is the one the spec names.
+    expect(MAX_SURFACE_SESSIONS).toBe(vector('limits.json').panel.maxSessions);
+  });
+
+  it('VEC-LEVELS the rule allow may waive a policy prompt only where a level on offer would', () => {
+    for (const c of v.allowRule.cases) expect(allowRulePermitted(c.risk, c.offered), JSON.stringify(c)).toBe(c.expect);
   });
 });
 
@@ -443,6 +532,111 @@ describe('vectors: error codes and limits', () => {
     expect(g.consumed(27)).toBe(0);
     expect(g.consumed(1)).toBe(128);
     expect(g.consumed(127)).toBe(0);
+  });
+});
+
+describe('vectors: chat (SPEC 9, 12, 13)', () => {
+  const v = vector('chat.json');
+  const built = (c: any): string => (c.text !== undefined ? c.text : `${c.before ?? ''}${String(c.unit).repeat(c.times)}${c.after ?? ''}`);
+
+  it('VEC-CHAT the limits and the states are those the spec states', () => {
+    expect({
+      maxTextChars: CHAT_MAX_TEXT,
+      maxNoteChars: CHAT_MAX_NOTE,
+      transcriptMessages: CHAT_TRANSCRIPT_MAX,
+      readDefault: CHAT_READ_DEFAULT,
+      readMax: CHAT_READ_MAX,
+      readBytes: CHAT_READ_BYTES,
+      statusTtlMs: CHAT_STATUS_TTL_MS,
+    }).toEqual(v.limits);
+    expect([...CHAT_STATES]).toEqual(v.states);
+    const l = vector('limits.json').chat;
+    expect([l.maxTextChars, l.maxNoteChars, l.transcriptMessages, l.readDefault, l.readMax, l.readBytes, l.statusTtlMs]).toEqual([
+      CHAT_MAX_TEXT,
+      CHAT_MAX_NOTE,
+      CHAT_TRANSCRIPT_MAX,
+      CHAT_READ_DEFAULT,
+      CHAT_READ_MAX,
+      CHAT_READ_BYTES,
+      CHAT_STATUS_TTL_MS,
+    ]);
+  });
+
+  it('VEC-CHAT a chat text is trimmed, 1 to 4000 characters and well-formed, or it is refused', () => {
+    expect(v.text.cases.length).toBeGreaterThan(8);
+    for (const c of v.text.cases) {
+      const kept = chatText(built(c));
+      if (!c.ok) expect(kept, c.name).toBeUndefined();
+      else {
+        expect(kept?.length, c.name).toBe(c.length);
+        if (c.kept !== undefined) expect(kept, c.name).toBe(c.kept);
+      }
+    }
+    for (const bad of [undefined, null, 7, {}, ['x']]) expect(chatText(bad)).toBeUndefined();
+  });
+
+  it('VEC-CHAT a status note is one line of at most 80 characters, or it is refused', () => {
+    for (const c of v.statusNote.cases) {
+      const kept = chatNote(c.unit !== undefined ? built(c) : c.note);
+      expect(kept, c.name).toBe(c.ok ? c.kept : undefined);
+    }
+  });
+
+  it('VEC-CHAT a message off the wire is rebuilt from its checked fields, or dropped', () => {
+    for (const c of v.message.valid) {
+      const m = chatMessage(c.message);
+      expect(m, c.name).toEqual(c.expect ?? c.message);
+      for (const k of Object.keys(m!)) expect(v.message.fields, c.name).toContain(k);
+    }
+    for (const c of v.message.invalid) expect(chatMessage(c.message), c.name).toBeUndefined();
+  });
+
+  it('VEC-CHAT chatAudience reproduces every row of who hears a message', () => {
+    expect(v.audience.rows.length).toBe(78);
+    for (const row of v.audience.rows as string[]) {
+      const [members, relay, from, to, outcome, result] = row.split(' ');
+      const list = (x: string) => (x === '-' ? [] : x.split('+'));
+      const got = chatAudience({ relay: list(relay!), from: from === 'person' ? 'person' : { agent: from! }, members: list(members!), ...(to !== '-' && { to: to! }) });
+      const want = outcome === 'post' ? { outcome, hear: list(result!) } : outcome === 'refuse' ? { outcome, code: result } : { outcome };
+      expect(got, row).toEqual(want);
+    }
+  });
+
+  it('VEC-CHAT chatRelay has three values, the stricter of two applies, and the two old values read as on and off', () => {
+    expect([...CHAT_RELAY]).toEqual(v.relay.values);
+    expect(CHAT_TO_PERSON).toBe(v.relay.toPerson);
+    expect(v.relay.stricter.length).toBe(9);
+    for (const row of v.relay.stricter as string[]) {
+      const [a, b, want] = row.split(' ') as ['off' | 'person' | 'on', 'off' | 'person' | 'on', string];
+      expect(stricterRelay(a, b), row).toBe(want);
+    }
+    expect(resolvePolicy({ chatRelay: true }).chatRelay).toBe(v.relay.legacy.true);
+    expect(resolvePolicy({ chatRelay: false }).chatRelay).toBe(v.relay.legacy.false);
+    for (const x of v.relay.values) expect(resolvePolicy({ chatRelay: x }).chatRelay).toBe(x);
+    for (const bad of ['yes', 'ON', 1, null, {}]) expect(() => resolvePolicy({ chatRelay: bad as never }), String(bad)).toThrow();
+  });
+
+  it('VEC-CHAT the audit digest of a chat text covers the canonical JSON of {text}, with to when it has one, and nothing else an agent sent', async () => {
+    for (const c of v.auditDigest.cases) {
+      const { canonical, args, chars, sent, ...said } = c;
+      expect(canonicalJson(said)).toBe(canonical);
+      expect(await sha256(canonical)).toBe(args);
+      expect(said.text.length).toBe(chars);
+      if (sent !== undefined) expect(chatText(sent.text)).toBe(said.text);
+    }
+  });
+
+  it('VEC-CHAT chat text handed to a model is cut into "| " lines at every line break and separator, with no control character left raw', () => {
+    expect(v.lines.cases.length).toBeGreaterThan(6);
+    for (const c of v.lines.cases) {
+      const lines = chatDataLines(c.text);
+      expect(lines, JSON.stringify(c.text)).toEqual(c.lines);
+      for (const l of lines) {
+        expect(l.startsWith('| ')).toBe(true);
+        expect(/[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]/.test(l), JSON.stringify(l)).toBe(false);
+      }
+    }
+    for (const c of v.lines.id) expect(chatIdShown(c.id), c.id).toBe(c.shown);
   });
 });
 

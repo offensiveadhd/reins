@@ -376,7 +376,7 @@
   {
     "id": "RQ-5",
     "section": "6",
-    "text": "The hub relays ui, state and nav events only to live grants with observe, user events to every live grant; grant events from a surface are revocations and surface events from a surface are dropped.",
+    "text": "The hub relays ui, state and nav events only to live grants with observe, user events to every live grant; grant events from a surface are acted on by kind and never relayed as they came, and surface events from a surface are dropped.",
     "tests": [
       "RQ-11 events reach only grants with the scope their topic needs; grant and surface events from a surface are not relayed"
     ]
@@ -586,10 +586,11 @@
   {
     "id": "M-9",
     "section": "9",
-    "text": "While paused every method outside READ_ONLY_METHODS fails with E_PAUSED.",
+    "text": "While paused every method outside READ_ONLY_METHODS fails with E_PAUSED, except chat.say and chat.status.",
     "tests": [
       "SF-CTL-1 while paused every method outside the read-only set fails with E_PAUSED",
-      "VEC-SCOPE read-only methods are the observe-scope methods"
+      "VEC-SCOPE the read-only methods, and the chat methods served while paused, are those of section 9",
+      "CH-10 chat.say and chat.status work while control is paused; while a consent prompt is up they are E_BUSY, nothing can be typed or sent and chat.read still answers"
     ]
   },
   {
@@ -604,9 +605,10 @@
   {
     "id": "M-11",
     "section": "9",
-    "text": "While a consent prompt is showing or queued, every method outside READ_ONLY_METHODS from every agent fails with E_BUSY; read-only methods and detach still work.",
+    "text": "While a consent prompt is showing or queued, every method outside READ_ONLY_METHODS from every agent fails with E_BUSY, chat.say and chat.status among them; read-only methods and detach still work.",
     "tests": [
-      "SF-CON-5 while a consent prompt is up, every method outside READ_ONLY_METHODS from every agent fails with E_BUSY; read-only methods and detach still work"
+      "SF-CON-5 while a consent prompt is up, every method outside READ_ONLY_METHODS from every agent fails with E_BUSY; read-only methods and detach still work",
+      "CH-10 chat.say and chat.status work while control is paused; while a consent prompt is up they are E_BUSY, nothing can be typed or sent and chat.read still answers"
     ]
   },
   {
@@ -748,7 +750,8 @@
     "tests": [
       "VEC-POLICY each profile matches the section 12 table",
       "VEC-POLICY decideAction uses the risk tier of each profile",
-      "VEC-POLICY each profile has the remembered approvals, timeouts, rates and pointer rate of the section 12 table"
+      "VEC-POLICY each profile has the remembered approvals, timeouts, rates and pointer rate of the section 12 table",
+      "VEC-POLICY each profile offers the levels and the panel of the section 12 table"
     ]
   },
   {
@@ -804,6 +807,703 @@
       "SF-FRAME-1 a driver inside a frame does not connect: connect() is E_DENIED, no hello is sent and nothing is added to the page",
       "SF-FRAME-2 with policy.framed a driver inside a frame connects and serves an agent",
       "VEC-POLICY each profile matches the section 12 table"
+    ]
+  },
+  {
+    "id": "LV-1",
+    "section": "12",
+    "text": "A grant has a level, one of strict, ask, auto and bypass, and a grant starts at ask, or at strict where the person's strict for that agent was kept (LV-27).",
+    "tests": [
+      "LV-1 a grant starts at the level ask: a sensitive action asks, a safe one runs, and the indicator shows no level",
+      "VEC-LEVELS the levels are strict, ask, auto and bypass, least permissive first, and a grant starts at ask"
+    ]
+  },
+  {
+    "id": "LV-2",
+    "section": "12",
+    "text": "strict and ask are on offer for every grant; auto and bypass where the surface policy and the hub policy both list them. A surface that got no list offers strict and ask alone, never puts a grant at a level that is not on offer, and the hub takes strict and ask whatever its policy lists.",
+    "quotes": [
+      "A surface MUST NOT put a grant at a level that is not on offer for it."
+    ],
+    "tests": [
+      "LV-2 strict and ask are always on offer; auto and bypass only where the policy and the hub's attach list both name them",
+      "LV-2 the hub takes strict and ask whatever its policy lists: neither lets an agent do more",
+      "VEC-LEVELS the levels on offer are strict and ask, and auto and bypass where both lists name them"
+    ]
+  },
+  {
+    "id": "LV-3",
+    "section": "12",
+    "text": "An act request is decided by the six steps of section 12 (decideAct): deny is final, strict asks every time, auto waives a prompt unless the action is dangerous, bypass waives every prompt, and c:1 counts as a policy confirm.",
+    "quotes": [
+      "surface MUST use it or match it exactly"
+    ],
+    "tests": [
+      "VEC-LEVELS decideAct reproduces every row of the decision table",
+      "VEC-LEVELS c:1 makes the policy decision confirm at least, and deny stays deny",
+      "LV-3 the level decides an act request: strict asks every time, auto asks only for a dangerous action, bypass never asks, and deny stays E_DENIED",
+      "LV-3 a request carrying c:1 asks under strict and ask, and auto and bypass waive it as they waive a policy confirm"
+    ]
+  },
+  {
+    "id": "LV-4",
+    "section": "12",
+    "text": "The person's rule for one action: deny is E_CONSENT without a prompt or cool-off, a rule beats the level, and allow for an action the policy asks about can be set only where a level on offer would waive the same prompt; where it cannot, the panel shows Allow switched off and says why.",
+    "tests": [
+      "LV-4 the person's rules: deny is E_CONSENT without a prompt, confirm asks under bypass, allow runs under strict, and allow cannot be set where no level on offer would waive the prompt",
+      "VEC-LEVELS the rule allow may waive a policy prompt only where a level on offer would"
+    ]
+  },
+  {
+    "id": "LV-5",
+    "section": "12",
+    "text": "A waived prompt is not an approval: the action does not run while a consent prompt is showing or queued (E_BUSY) and is not remembered.",
+    "quotes": [
+      "MUST NOT run while a consent prompt is showing or queued"
+    ],
+    "tests": [
+      "LV-5 an action a level let through does not run while a consent prompt is showing or queued (E_BUSY), and is not remembered as approved"
+    ]
+  },
+  {
+    "id": "LV-6",
+    "section": "8, 12",
+    "text": "What lets an agent do more ends with the grant: the levels auto and bypass, a rule allow and a remembered approval. A new grant, also one that replaces another, has none of them. (What the person tightened stays: LV-27.)",
+    "quotes": [
+      "A surface MUST NOT carry the level `auto` or `bypass`, a rule `allow` or a remembered approval from one grant over to another."
+    ],
+    "tests": [
+      "LV-6 what lets an agent do more ends with the grant: after a replacing attach, a detach and Stop the level is ask again, no rule allows and no approval is remembered",
+      "LV-6 a grant that replaces another starts clean at the hub: every granted scope is on again"
+    ]
+  },
+  {
+    "id": "LV-7",
+    "section": "12",
+    "text": "The panel opens and closes on trusted input alone; no protocol message reaches it, and a level, a rule or a scope switch changes only on trusted input from the person. Without human.panel there is no panel.",
+    "quotes": [
+      "A surface MUST NOT change a grant's level, a rule or a scope switch except on trusted input from the person on its own controls."
+    ],
+    "tests": [
+      "LV-7 no method, event or untrusted input opens the panel or changes a level, a rule or a scope switch",
+      "LV-7 a policy without human.panel has no panel: the indicator holds no opening button"
+    ]
+  },
+  {
+    "id": "LV-8",
+    "section": "12",
+    "text": "Whatever lets an action run without asking takes a confirm step that names the agent and what stops asking, armed after 500 ms: auto or bypass above the current level, any level under which an action stops asking, the rule allow always, and Reset where the action would then run unasked. What asks more applies at once; the indicator shows a level that is not ask.",
+    "quotes": [
+      "the indicator MUST show that level",
+      "A surface MUST show a confirm step, and apply the change only when the person confirms it there"
+    ],
+    "tests": [
+      "LV-8 whatever lets an action run without asking takes a confirm step that names the agent and what stops asking, armed after 500 ms; what asks more applies at once",
+      "LV-8 the indicator shows a level that is not ask: a chip with its name and the dot class for auto and bypass"
+    ]
+  },
+  {
+    "id": "LV-9",
+    "section": "8",
+    "text": "Scope switches: the surface refuses a switched-off scope with E_SCOPE; the hub lets the grant carry only the reported scopes that were granted at attach, closes pointer streams when cursor goes, and tells the agent.",
+    "quotes": [
+      "The hub MUST then let the grant carry only those of the reported scopes that were granted at attach"
+    ],
+    "tests": [
+      "LV-9 a scope the person switched off is refused with E_SCOPE; it comes back when switched on, never beyond the grant",
+      "LV-9 the hub lets a grant carry only the reported scopes that were granted at attach, and refuses the rest with E_SCOPE",
+      "LV-9 when cursor is switched off the hub closes that agent's pointer streams on the surface"
+    ]
+  },
+  {
+    "id": "LV-10",
+    "section": "8, 13",
+    "text": "The hub sends its policy's human.levels and, as decisions, what its policy decides for each action of the surface in attach, and ends a grant whose surface reports auto or bypass beyond what that policy offers: detach {why:\"hub\"}, evt grant revoked, both recorded.",
+    "quotes": [
+      "The hub MUST end the grant when the surface reports the level `auto` or `bypass`"
+    ],
+    "tests": [
+      "LV-10 the hub sends its policy's human.levels to the surface in attach",
+      "LV-10 the hub sends what its policy decides for each action of the surface in attach, and acts as it said",
+      "LV-10 the hub ends the grant when the surface reports auto or bypass that its policy does not offer: detach {why:\"hub\"}, evt grant revoked, both recorded"
+    ]
+  },
+  {
+    "id": "LV-11",
+    "section": "6, 13",
+    "text": "Level and rule reports are checked, recorded as person records and told to the named agent alone, built from the checked values; malformed reports and grant events of an unknown kind are dropped. A rule allow that the hub's policy would not let waive anything is recorded as refused and neither kept nor told to the agent, and the grant goes on.",
+    "quotes": [
+      "The hub MUST NOT keep such a rule or tell the agent of it."
+    ],
+    "tests": [
+      "LV-11 a rule allow the hub's policy would not let waive anything is recorded as refused and neither kept nor relayed; the grant goes on",
+      "LV-11 level and rule reports reach the named agent alone, built from the checked values, and are recorded",
+      "LV-11 malformed reports, reports without ag and grant events of an unknown kind are dropped and not relayed"
+    ]
+  },
+  {
+    "id": "LV-12",
+    "section": "12",
+    "text": "The activity list holds times, agent names, method or declared action names and outcomes, never arguments, results or page text.",
+    "quotes": [
+      "The activity list MUST NOT hold arguments, results or page text."
+    ],
+    "tests": [
+      "LV-12 the activity list holds method and action names and outcomes, never arguments, results or page text"
+    ]
+  },
+  {
+    "id": "LV-13",
+    "section": "12",
+    "text": "The surface reports each change to the hub with ag: evt user {kind:\"level\"}, evt user {kind:\"rule\"} and evt grant {kind:\"scopes\"}.",
+    "tests": [
+      "LV-13 the surface reports each change with ag: evt user {kind:\"level\"}, evt user {kind:\"rule\"} and evt grant {kind:\"scopes\"}"
+    ]
+  },
+  {
+    "id": "LV-14",
+    "section": "15",
+    "text": "The MCP adapter tells what the person set as notices: lines starting \"[reins] \" at the start of the next tool result, before any page-data marker, in the adapter's own words. The name of an action is a word the page chose and never appears in a notice: which actions the rules are for is listed last, as page data.",
+    "tests": [
+      "LV-14 what the person set reaches the model as a notice at the start of the next tool result, before the page-data marker",
+      "LV-14 the name of an action never appears in a notice: which action a rule is for comes last, as page data"
+    ]
+  },
+  {
+    "id": "LV-15",
+    "section": "8, 12",
+    "text": "The hub says in attach what its policy decides for each action (decisions). The surface reasons from the stricter of its own decision and the hub's, takes a missing or malformed decision as confirm, and holds the hub to what it said.",
+    "quotes": [
+      "a surface MUST take the stricter of its own policy's decision and the hub's"
+    ],
+    "tests": [
+      "LV-15 the surface reasons from the stricter of its own decision and the hub's, sent in attach as decisions; a hub that sends none may confirm anything",
+      "VEC-LEVELS the hub's decision for an action is read from `decisions`; anything missing or malformed is confirm"
+    ]
+  },
+  {
+    "id": "LV-16",
+    "section": "12",
+    "text": "A remembered approval is shown in the panel as what it is: the action is allowed, because the person approved it earlier. Reset takes the person's rule and the approval away, choosing Ask forgets the approval, and Reset takes the confirm step where the action would then run without asking.",
+    "quotes": [
+      "The panel MUST NOT show an action as asking while an approval the surface remembers would let it run"
+    ],
+    "tests": [
+      "LV-16 Reset takes away the person's rule and a remembered approval, and takes the confirm step where the action would then run without asking"
+    ]
+  },
+  {
+    "id": "LV-17",
+    "section": "12",
+    "text": "When what is under the pointer changes other than by the click the person is making (the list changed, a consent card or its backdrop went away, a confirm step opened or was answered), controls that let an agent do more ignore activation for 500 ms.",
+    "tests": [
+      "LV-17 when a consent card goes away or a confirm step is answered, controls that let an agent do more take no click for 500 ms"
+    ]
+  },
+  {
+    "id": "LV-18",
+    "section": "12",
+    "text": "While the overlay cannot be relied on, no click is taken on Allow or Always allow of a prompt nor on a control of the panel that lets an agent do more; the person is told once it can be relied on again, and every arming delay starts over.",
+    "quotes": [
+      "a surface MUST NOT take a click on Allow or \"Always allow\" of a prompt"
+    ],
+    "tests": [
+      "LV-18 while the overlay cannot be relied on nothing that lets an agent do more takes a click and no prompt is answered with Allow; the person is told once it can"
+    ]
+  },
+  {
+    "id": "LV-19",
+    "section": "12",
+    "text": "While a rule allow of the person waives a prompt, the indicator shows it: a chip that counts those rules and the dot of the level that would waive the same.",
+    "quotes": [
+      "the indicator MUST show that too"
+    ],
+    "tests": [
+      "LV-19 the indicator shows the person's Allow rules that waive a prompt like the level that would do the same"
+    ]
+  },
+  {
+    "id": "LV-20",
+    "section": "12",
+    "text": "Wherever the overlay names an agent in words of its own (a prompt, a confirm step, a heading, the indicator, the activity list), the name is shown inside quotation marks, with quotation marks in the name escaped, followed by its session id.",
+    "quotes": [
+      "agent's name MUST be shown inside quotation marks"
+    ],
+    "tests": [
+      "LV-20 an agent is named in quotation marks with its session id wherever a decision is asked",
+      "LV-12 the activity list holds method and action names and outcomes, never arguments, results or page text"
+    ]
+  },
+  {
+    "id": "LV-21",
+    "section": "8",
+    "text": "A surface holds at most 32 grants (MAX_SURFACE_SESSIONS): an attach from a further agent is E_BUSY before anybody is asked, and an agent that holds a grant can still attach again.",
+    "quotes": [
+      "A surface MUST refuse an attach from a further agent with `E_BUSY`"
+    ],
+    "tests": [
+      "LV-21 a surface holds at most 32 grants: a further attach is E_BUSY before anybody is asked"
+    ]
+  },
+  {
+    "id": "LV-22",
+    "section": "13",
+    "text": "A change of what the person set is always recorded. Reports that change nothing are recorded at most 20 a second per surface and never told to the agent, and a grant whose surface reports more than 20 changes within one second is ended.",
+    "quotes": [
+      "The hub MUST record every change, whatever else the surface sent in the same second."
+    ],
+    "tests": [
+      "LV-22 a change of what the person set is always recorded; repeats are recorded at most 20 a second per surface and never relayed; a grant that reports more than 20 changes in a second is ended"
+    ]
+  },
+  {
+    "id": "LV-23",
+    "section": "12",
+    "text": "A consent prompt takes the focus onto itself, the dialog, where no key presses anything, and gives it back to where the person was, in the page or in the overlay; a pointer click on Deny is taken at once.",
+    "tests": [
+      "LV-23 a consent prompt takes the focus onto the card itself and gives it back to where the person was; a pointer click on Deny is taken at once, a key only as LV-29 says"
+    ]
+  },
+  {
+    "id": "LV-24",
+    "section": "12",
+    "text": "The overlay's stylesheet reads no custom property and names only generic font families; the host resets every property and pins direction and unicode-bidi.",
+    "quotes": [
+      "The overlay's stylesheet MUST NOT read a custom property"
+    ],
+    "tests": [
+      "LV-24 the overlay's stylesheet reads no custom property and names only generic font families, and the host pins what `all` leaves alone"
+    ]
+  },
+  {
+    "id": "LV-25",
+    "section": "12",
+    "text": "The overlay counts as not shown where the person can see and use it while its host, or outside the top layer an ancestor, has a filter, an opacity, a visibility, a clip path, a mask, a transform, a blend mode or content-visibility: hidden, while a zoom reaches it or nothing is rendered at all, while it is not last in the top layer, or while the indicator, the open panel or the prompt is covered; commands that change the page and attach then fail with E_PAUSED.",
+    "quotes": [
+      "A surface MUST treat the overlay as one that cannot be shown where the person can see and use it"
+    ],
+    "tests": [
+      "LV-25 while the page puts a filter, an opacity, a transform, a clip path, a blend mode, visibility or content-visibility on the overlay, every command that changes the page fails with E_PAUSED",
+      "LV-32 the host has no generated boxes and no zoom: the stylesheet takes ::before, ::after and ::marker away, and a zoom on the host or an ancestor, or a page that renders nothing, fails the check"
+    ]
+  },
+  {
+    "id": "LV-26",
+    "section": "12, 14",
+    "text": "The overlay acts on an event only when the browser made it for input of the person and is delivering it to the control the listener was registered on; a script that replaces addEventListener after the driver loaded is handed no listener of the overlay.",
+    "quotes": [
+      "A surface MUST NOT act on an event unless the browser made it for input of the person"
+    ],
+    "tests": [
+      "LV-26 a script that replaces addEventListener after the driver loaded finds no listener of the overlay or of the watch for the person's input: it has nothing to call, and what it dispatches moves nothing",
+      "LV-7 no method, event or untrusted input opens the panel or changes a level, a rule or a scope switch"
+    ]
+  },
+  {
+    "id": "LV-27",
+    "section": "8, 13",
+    "text": "What the person tightened stays with the agent for as long as the page lives: the level strict, the rules confirm and deny, the scopes switched off are put on every new grant of the same agent (the same credential id), whatever its session id or name, and no call of the agent takes them away. The surface says so in its attach answer (kept), and the hub starts the grant with it and reads nothing from it that lets an agent do more.",
+    "quotes": [
+      "A surface MUST keep them for as long as the page lives",
+      "The hub MUST NOT read anything else from it"
+    ],
+    "tests": [
+      "LV-27 what the person tightened stays for the next grant of the same agent, under whatever session id and name: Strict, the rules confirm and deny, the scopes switched off; the attach answer says so; what they lift themselves does not stay",
+      "LV-27 the hub sends the id of the agent's credential in attach, and starts a grant with what the surface answers as kept: Strict, the rules confirm and deny, scopes switched off; never with anything that lets the agent do more"
+    ]
+  },
+  {
+    "id": "LV-28",
+    "section": "8",
+    "text": "Where the surface cannot tell which agent an attach is from (no credential id, or a hub it did not verify), every agent is the same agent to it: an attach that would start with kept settings asks even where the policy allows attach, and the prompt says what was set and that it stays.",
+    "quotes": [
+      "surface MUST ask the person about an attach that would start with kept settings"
+    ],
+    "tests": [
+      "LV-28 where the hub does not say which credential an agent holds, an attach that follows a tightening asks even where the policy allows attach, the prompt says what stays, and it stays"
+    ]
+  },
+  {
+    "id": "LV-29",
+    "section": "12",
+    "text": "Keys that could be typing meant for the page never answer a prompt. A key answers only as Enter or Space on a focused button of the prompt, or Escape, and only when it is no repeat, 500 ms have passed since the prompt appeared, since the focus landed on the button and since any other key, and 3 s since the last key that types. The prompt takes the focus itself, Tab does nothing in its first 500 ms, and while the keyboard is locked out the prompt says so.",
+    "quotes": [
+      "A surface MUST NOT take a key as the answer to a prompt unless it is Enter or Space on a button of the prompt that has the focus"
+    ],
+    "tests": [
+      "LV-29 keys that could be typing meant for the page never answer a prompt: Tab does nothing on a card that has only just appeared, a button answers a key only once the focus has rested on it for 500 ms with no other key, and a key that types locks the keyboard out for 3 s and the card says so"
+    ]
+  },
+  {
+    "id": "LV-30",
+    "section": "12",
+    "text": "Nothing an agent drew stays on screen with a consent prompt: toasts and highlights are taken down, the cursor's label is hidden, and none can be put up while the prompt shows.",
+    "quotes": [
+      "a surface MUST take down every toast and highlight and hide the cursor's label"
+    ],
+    "tests": [
+      "LV-30 nothing an agent drew stays on screen with a consent card: toasts and highlights are taken down, the cursor label is hidden, and none can be put up while the card is there"
+    ]
+  },
+  {
+    "id": "LV-31",
+    "section": "12",
+    "text": "A string an agent or the hub wrote shows at most two combining marks in a row; the rest are escapes, which count toward what fits on a card, and each line of the argument listing is clipped to its own box.",
+    "quotes": [
+      "a surface MUST show every combining mark"
+    ],
+    "tests": [
+      "LV-31 a string an agent wrote shows at most two combining marks in a row: the rest are escapes, so no argument paints over another, and each line of the listing is clipped to its own box"
+    ]
+  },
+  {
+    "id": "LV-32",
+    "section": "12",
+    "text": "The overlay's stylesheet takes the host's ::before, ::after and ::marker away and keeps its ::backdrop from showing, so that the page can put no box of its own on the host.",
+    "quotes": [
+      "The overlay's stylesheet MUST take the host's `::before`, `::after` and `::marker` away"
+    ],
+    "tests": [
+      "LV-32 the host has no generated boxes and no zoom: the stylesheet takes ::before, ::after and ::marker away, and a zoom on the host or an ancestor, or a page that renders nothing, fails the check"
+    ]
+  },
+  {
+    "id": "LV-33",
+    "section": "13",
+    "text": "Fail closed: while the audit log cannot be written, a reported change that lets an agent do or hear more ends the grant, a change that only tightens is taken, and no chat message is relayed.",
+    "quotes": [
+      "The hub MUST end the grant when it cannot record such a change"
+    ],
+    "tests": [
+      "LV-33 while the audit log cannot be written, a report that lets an agent do more ends the grant, and one that only tightens is taken"
+    ]
+  },
+  {
+    "id": "LV-34",
+    "section": "12",
+    "text": "No timer has to fire: every wait of the surface is a time, checked by the clock when something looks. A prompt past its deadline is a refusal whether or not its timer fired, arming delays and the cool-off hold by the clock, and a timer that never fires leaves at most something on screen.",
+    "quotes": [
+      "A surface MUST NOT rely on a timer callback for any of them"
+    ],
+    "tests": [
+      "LV-34 with every timer of the surface cleared, a prompt past its deadline is a refusal when the person clicks it and when the next request asks, Allow and a confirm step arm by the clock and no earlier, and the cool-off still holds"
+    ]
+  },
+  {
+    "id": "LV-35",
+    "section": "12",
+    "text": "A check that had to put the overlay back (show it again in the top layer, or move it) found it covered or out of place: the click that caused it is not taken as one that lets an agent do more; a later, separate click counts.",
+    "quotes": [
+      "A surface MUST NOT take that click as one that lets an agent do more"
+    ],
+    "tests": [
+      "LV-35 the click that finds the overlay under a top-layer element of the page is not taken, on a prompt or in the panel: the overlay goes back on top, says so, arms again, and a later click counts"
+    ]
+  },
+  {
+    "id": "LV-36",
+    "section": "12",
+    "text": "Letting agents hear each other is a change that lets agents do more: neither the switch nor its confirm step is taken while the overlay cannot be relied on. A hub that sends another chatRelay with a later attach does not clear the person's switch silently: the surface reports relay off for each agent and the Chat tab says so.",
+    "tests": [
+      "LV-36 letting agents hear each other is not taken while the overlay cannot be relied on, and a hub that sends another chatRelay does not clear the person's switch silently"
+    ]
+  },
+  {
+    "id": "LV-37",
+    "section": "12",
+    "text": "While the app's own code runs because an agent asked for it (an action's handler, a view's renderer, a state getter, the handlers of synthesised input), the chat composer takes no input.",
+    "tests": [
+      "LV-37 while the app's own code runs because an agent asked for it, the chat composer takes no input: a view, a state getter and the handlers of synthesised input, as an action"
+    ]
+  },
+  {
+    "id": "CH-1",
+    "section": "8, 12",
+    "text": "The chat scope: open and guarded grant it, kiosk does not; a surface without the panel grants none; without the scope every chat method is E_SCOPE, at the surface and at the hub.",
+    "tests": [
+      "CH-1 a grant holds chat only where the policy grants it and the page has a panel: open and guarded do, kiosk and a surface without the panel do not, and without the scope every chat method is E_SCOPE",
+      "CH-1 the hub grants the chat scope under open and guarded and not under kiosk; without it the chat methods are E_SCOPE and nothing is forwarded",
+      "VEC-SCOPE scopes are in canonical order",
+      "VEC-SCOPE every method maps to the scope in the section 9 table",
+      "VEC-POLICY each profile matches the section 12 table"
+    ]
+  },
+  {
+    "id": "CH-2",
+    "section": "9",
+    "text": "chat.say: the text is trimmed and is then 1 to 4000 characters of well-formed Unicode, otherwise E_BAD_ARGS; the answer is the id the message has for the agent that said it; to names another agent of the room, or person for the person alone.",
+    "tests": [
+      "CH-2 chat.say takes a text of 1 to 4000 characters after trimming and answers its id; anything else is E_BAD_ARGS, and to names another agent of the room",
+      "VEC-CHAT a chat text is trimmed, 1 to 4000 characters and well-formed, or it is refused"
+    ]
+  },
+  {
+    "id": "CH-3",
+    "section": "9",
+    "text": "chat.read returns what the agent may read, oldest first: the latest max (20 by default, 50 at most), or with since what came after it, and next to read on from; an answer holds at most 128 KiB, and the latest are then the newest that fit.",
+    "tests": [
+      "CH-3 chat.read returns what the agent may read, oldest first: the latest max, or with since what came after, and next to go on from",
+      "VEC-CHAT the limits and the states are those the spec states",
+      "CH-22 message ids count each agent's own messages from 1, an event carries the id the message has for the agent it goes to, and the count goes on when a grant is replaced"
+    ]
+  },
+  {
+    "id": "CH-4",
+    "section": "9",
+    "text": "chat.status: idle, thinking or working, with a note of at most 80 characters on one line; shown after the agent's name, the note quoted as that agent's words, and told to no other agent.",
+    "tests": [
+      "CH-4 chat.status shows idle, thinking or working with a note of at most 80 characters next to the agent's name, and tells no other agent",
+      "VEC-CHAT a status note is one line of at most 80 characters, or it is refused"
+    ]
+  },
+  {
+    "id": "CH-5",
+    "section": "6, 12",
+    "text": "Who is sent a message is decided by the four rules of section 12 (chatAudience): the person to all or to one; an agent to the person alone with to person, else to the other agents that hear it; never to the speaker; each is sent as evt chat with ag.",
+    "quotes": [
+      "`chatAudience` implements it, and every surface MUST use it or match it exactly"
+    ],
+    "tests": [
+      "CH-5 a message is sent as evt chat with ag to each agent that is to hear it, never to its speaker: the person to all or to one, an agent to the others where the room relays and to nobody where it does not",
+      "VEC-CHAT chatAudience reproduces every row of who hears a message",
+      "VEC-CHAT a message off the wire is rebuilt from its checked fields, or dropped"
+    ]
+  },
+  {
+    "id": "CH-6",
+    "section": "12",
+    "text": "An agent is given only messages posted while its grant was live and its chat scope on, and only those sent to it; a grant that replaces another reads nothing of the earlier one.",
+    "quotes": [
+      "A surface MUST NOT give an agent, in `evt chat` or in `chat.read`, a message that was posted before its grant began"
+    ],
+    "tests": [
+      "CH-6 an agent is given only what was posted while its grant was live and its chat scope on, and only what was sent to it; a grant that replaces another reads nothing of the old one"
+    ]
+  },
+  {
+    "id": "CH-7",
+    "section": "12, 15",
+    "text": "Only the person speaks as the person: a message of the person comes from trusted input events in the composer of the Chat tab alone. No method, parameter or event posts as the person; the driver's API posts nothing and gives the app no text.",
+    "quotes": [
+      "A surface MUST NOT produce a message from the person except from trusted input events in the composer of its own Chat tab"
+    ],
+    "tests": [
+      "CH-7 only trusted input in the composer of the Chat tab makes a message of the person: no method, parameter, event or untrusted input does",
+      "CH-7 the driver's API tells the app that a message was posted and how long it is, never its text, and posts none; no observation returns the transcript"
+    ]
+  },
+  {
+    "id": "CH-8",
+    "section": "12",
+    "text": "Agent text is data: inserted as text, escaped like agent-written strings on the consent prompt, captioned with the name from the grant, never made into markup or a link.",
+    "quotes": [
+      "A surface MUST insert what an agent wrote as text, never as markup"
+    ],
+    "tests": [
+      "CH-8 what an agent wrote is inserted as text under the name from its grant: no markup, no link, and what does not show is escaped"
+    ]
+  },
+  {
+    "id": "CH-9",
+    "section": "12",
+    "text": "A chat message grants nothing: it changes no level, rule or scope switch and answers no consent prompt; an action that needs approval still asks after the person typed yes.",
+    "quotes": [
+      "A chat message MUST NOT change a grant's level, a rule or a scope switch, and MUST NOT answer, waive or withdraw a consent prompt"
+    ],
+    "tests": [
+      "CH-9 a chat message grants nothing: after the person typed \"yes, go ahead\" an action that needs approval still asks, and level, rules and scopes are what they were"
+    ]
+  },
+  {
+    "id": "CH-10",
+    "section": "9, 12",
+    "text": "chat.say and chat.status are served while control is paused; while a consent prompt is showing or queued they fail with E_BUSY, nothing can be typed or sent in the Chat tab, and chat.read still answers.",
+    "tests": [
+      "CH-10 chat.say and chat.status work while control is paused; while a consent prompt is up they are E_BUSY, nothing can be typed or sent and chat.read still answers",
+      "VEC-SCOPE the read-only methods, and the chat methods served while paused, are those of section 9"
+    ]
+  },
+  {
+    "id": "CH-11",
+    "section": "12",
+    "text": "Unread messages of agents are counted on the Chat tab and in the indicator; the panel never opens by itself; a message that arrives redraws nothing outside the Chat tab, arms no control again and moves no focus.",
+    "tests": [
+      "CH-11 unread messages are counted on the Chat tab and in the indicator; the panel never opens by itself, and a message that arrives redraws nothing in the Permissions tab and moves no focus"
+    ]
+  },
+  {
+    "id": "CH-12",
+    "section": "6, 13",
+    "text": "The hub relays a chat event only to the grant its ag names, while that grant is live and holds chat, built from the checked fields; an agent's message only where the hub's policy lets that agent hear its sender, under the name the hub gave its sender, never back to it; an agent cannot send one.",
+    "quotes": [
+      "The hub MUST relay a `chat` event only to the grant its `ag` names"
+    ],
+    "tests": [
+      "CH-12 the hub relays a chat event only to the grant its ag names, with s, built from the checked fields; without ag, or naming a grant the surface does not hold, it is dropped",
+      "CH-12 a chat event reaches only a live grant that holds chat: not one attached without the scope, with the scope switched off, or ended",
+      "CH-12 an agent's message is relayed with the name the hub gave its sender, never back to the sender, and not at all when the hub policy's chatRelay is off",
+      "CH-12 an agent cannot send a chat event, and a malformed message or one addressed to another agent is dropped"
+    ]
+  },
+  {
+    "id": "CH-13",
+    "section": "12, 13",
+    "text": "Chat is bounded: rates.chat per credential and surface (10, 5 and 0 a second), chat.say checked at the hub, and at the hub a relay budget for each sender and each agent that listens, so that an agent's flood uses none of the person's; a dropped relay of an agent's words is a record of kind chat.",
+    "tests": [
+      "CH-13 chat.say draws on rates.chat per credential and surface (E_RATE) and is checked at the hub; each sender has a relay budget of its own for each agent, so an agent's flood uses none of the person's",
+      "VEC-POLICY each profile has the remembered approvals, timeouts, rates and pointer rate of the section 12 table"
+    ]
+  },
+  {
+    "id": "CH-14",
+    "section": "13",
+    "text": "Chat in the audit log: chat.say is an audited request recorded with the digest of {text} as the room keeps it (with to when it has one) and its length, whatever else the agent sent; a message of the person is a person record for each agent it is relayed to, with a digest of the same shape; the text is never written.",
+    "quotes": [
+      "The text of a chat message MUST NOT be written to the audit log"
+    ],
+    "tests": [
+      "CH-14 chat.say is audited with a digest and the length, accepted before it is forwarded; a relayed message of the person is a person record; the text is never in the log",
+      "VEC-CHAT the audit digest of a chat text covers the canonical JSON of {text}, with to when it has one, and nothing else an agent sent"
+    ]
+  },
+  {
+    "id": "CH-15",
+    "section": "15",
+    "text": "The MCP adapter's reins_chat: say, status, read and wait (90 s by default, 150 s at most, early when the grant ends); each message under a line of the adapter that says who spoke, its text behind \"| \", under a first line that names the page, the surface and whether the hub verified the page; unread chat announced as a notice with a count and no text.",
+    "tests": [
+      "CH-15 reins_chat is the ninth tool: say, status and read reach the page, and wait hands over what is unread, each message under a line that says who spoke with its text behind \"| \"",
+      "CH-15 reins_chat wait answers \"no new messages\" after its timeout, 90 s by default and 150 s at most, returns as soon as a message comes, and returns early when the grant ends",
+      "CH-15 unread chat is announced as a notice ahead of the page data: a count in the adapter's words, never the text"
+    ]
+  },
+  {
+    "id": "CH-16",
+    "section": "15",
+    "text": "reins-tools chat-serve runs a command once for each message of the person: the message on standard input and nowhere else, under a line of the runner's with its text behind \"| \", the argument array started without a shell, the output posted as the reply.",
+    "tests": [
+      "CH-16 chat-serve gives each message of the person to the command on standard input, started from its argument array without a shell, and posts what it prints"
+    ]
+  },
+  {
+    "id": "CH-17",
+    "section": "12",
+    "text": "Under chatRelay person no agent hears another until the person switches \"Agents can hear each other\" on in the Chat tab: on trusted input, through a confirm step that names the agents and is armed after 500 ms. An agent that joins later is not included until the person adds it, switching off applies at once, and the surface reports each change with ag as evt user {kind:\"relay\", on}.",
+    "quotes": [
+      "A surface MUST NOT let one agent hear another under `person` except on that input from the person"
+    ],
+    "tests": [
+      "CH-17 under chatRelay person no agent hears another until the person switches it on: by trusted input, through a confirm step that names the agents and is armed after 500 ms; one that joins later is not included, and switching off applies at once"
+    ]
+  },
+  {
+    "id": "CH-18",
+    "section": "12",
+    "text": "The Chat tab always says who hears what: which agents hear the person only and which hear each other, each by name, and under on that the app is set up that way.",
+    "quotes": [
+      "the Chat tab MUST say which agents hear the person only and which hear each other"
+    ],
+    "tests": [
+      "CH-18 the Chat tab says which agents hear the person only and which hear each other, naming each, and under on that the app is set up that way"
+    ]
+  },
+  {
+    "id": "CH-19",
+    "section": "12",
+    "text": "While a consent prompt is showing or queued the Chat tab shows nothing an agent wrote: no transcript, no status, no agent's name, only a line of the surface's own; what the agents said they were doing is dropped.",
+    "quotes": [
+      "a surface MUST NOT show in its Chat tab anything an agent wrote"
+    ],
+    "tests": [
+      "CH-19 while a consent prompt is showing or queued the Chat tab shows nothing an agent wrote: no transcript, no status, no name; what the agents said they were doing does not come back",
+      "CH-10 chat.say and chat.status work while control is paused; while a consent prompt is up they are E_BUSY, nothing can be typed or sent and chat.read still answers"
+    ]
+  },
+  {
+    "id": "CH-20",
+    "section": "12, 13",
+    "text": "chatRelay is off, person or on, in the surface's policy and in the hub's, and the stricter of the two applies: the hub sends its value with every attach and enforces it itself, a surface that is sent none takes it as off, and true and false read as on and off.",
+    "tests": [
+      "CH-20 the stricter of the surface's chatRelay and the hub's applies, a surface that is sent none takes it as off, and true and false read as on and off",
+      "CH-20 the hub sends its chatRelay with every attach and enforces it itself: under on every agent hears the others, under off none, under person only agents the surface reported as switched on by the person",
+      "VEC-CHAT chatRelay has three values, the stricter of two applies, and the two old values read as on and off",
+      "VEC-POLICY each profile matches the section 12 table"
+    ]
+  },
+  {
+    "id": "CH-21",
+    "section": "9, 12, 13",
+    "text": "to: \"person\" on chat.say is for the person alone: always taken, at the surface and at the hub, sent and relayed to no agent whatever the room relays, and read back by its sender only.",
+    "tests": [
+      "CH-21 to: \"person\" is for the person alone: always taken, sent to no agent whatever the room relays, read back by its sender only",
+      "CH-21 to: \"person\" passes the hub under every chatRelay, with the trimmed text and to and no other param forwarded; an agent's message for the person alone is never relayed to an agent",
+      "VEC-CHAT chatAudience reproduces every row of who hears a message"
+    ]
+  },
+  {
+    "id": "CH-22",
+    "section": "9, 12",
+    "text": "A message id counts, for each agent, the messages that agent may read, from 1 on each page load: an agent's ids say nothing about what was said to others, an event carries the id the message has for the agent it goes to, and the count goes on when the agent's grant is replaced.",
+    "tests": [
+      "CH-22 message ids count each agent's own messages from 1, an event carries the id the message has for the agent it goes to, and the count goes on when a grant is replaced"
+    ]
+  },
+  {
+    "id": "CH-23",
+    "section": "12, 13",
+    "text": "An addressed message stays addressed: when the agent it is for leaves before it is sent, nothing is sent until the person has chosen again, and for 500 ms after the room changed Send and Enter are ignored. A message of the person the hub does not relay (beyond 5 a second after a burst of 10 for one agent, or while the audit log cannot record it) is recorded, told to the surface as chat.undelivered, and marked in the tab.",
+    "tests": [
+      "CH-23 an addressed message stays addressed: when the agent it is for leaves before it is sent, nothing is sent until the person has chosen again; and a message the hub says it did not deliver is marked",
+      "CH-23 a message of the person beyond its budget for one agent (5 a second after a burst of 10) is not relayed, is recorded, and the surface is told which one with chat.undelivered"
+    ]
+  },
+  {
+    "id": "CH-24",
+    "section": "13",
+    "text": "What the person switched for one agent in the chat reaches the hub as evt user {kind:\"relay\", on} with ag: recorded as a person record (method relay, value on or off) and told to that agent alone; a malformed or repeated report changes nothing, and under a hub policy of off a report of on is recorded as refused and nothing is relayed.",
+    "tests": [
+      "CH-24 what the person switched for one agent is recorded as a person record and told to that agent alone; a malformed or repeated report changes nothing, and under off a report of on is recorded as refused"
+    ]
+  },
+  {
+    "id": "CH-25",
+    "section": "15",
+    "text": "reins_chat loses nothing and leaks nothing: read takes off the waiting list only what it showed, a wait whose request was cancelled takes no message, an answer to a message that was for this agent alone goes to the person alone unless the model names someone, and a chat text reaches the model on \"| \" lines cut at every line break and separator with no control character left raw.",
+    "tests": [
+      "CH-25 reins_chat read takes off the waiting list only what it showed, a wait whose request was cancelled takes no message, what was asked in private is answered to the person alone, and no control character of a text reaches the model raw",
+      "VEC-CHAT chat text handed to a model is cut into \"| \" lines at every line break and separator, with no control character left raw"
+    ]
+  },
+  {
+    "id": "CH-26",
+    "section": "15",
+    "text": "reins-tools chat-serve refuses to serve a page that proved no key to the hub unless --allow-unverified is given, serves the one page its first answer is about and names that surface in every call, and answers the person alone what was asked of the agent alone.",
+    "tests": [
+      "CH-26 chat-serve refuses a page the hub did not verify unless told otherwise, serves the one page its first answer is about and names it in every call, and answers the person alone what was asked of it alone",
+      "CH-16 chat-serve gives each message of the person to the command on standard input, started from its argument array without a shell, and posts what it prints"
+    ]
+  },
+  {
+    "id": "CH-27",
+    "section": "12",
+    "text": "Wherever the Chat tab names an agent it names it as what it is, with its name in quotation marks and its session id, so that no name reads as the person or as the tab's own words and two agents with one name differ; what an agent says it is doing is quoted as that agent's words.",
+    "tests": [
+      "CH-27 an agent is named as what it is, with its name in quotation marks and its session id, wherever the tab names it; what it says it is doing is quoted as its words"
+    ]
+  },
+  {
+    "id": "CH-28",
+    "section": "15",
+    "text": "Over the shell session a chat wait takes a message only for a caller that has the answer: what a caller that went away was shown is still there for the next. A wait hands over at most max messages, none for 0. An answer stays for the person alone when a read shows an older message after the person asked in private.",
+    "tests": [
+      "CH-28 over the shell session a chat wait takes a message only for a caller that has the answer; wait hands over as many as were asked for; and a read that shows an older message leaves a private question private"
+    ]
+  },
+  {
+    "id": "CH-29",
+    "section": "15",
+    "text": "chat-serve settles which file it runs before it takes a message, looks for a bare name in the folders of PATH and never in the working directory, and says which file it is; it takes one message at a time; a run is over only when what the command started has gone, also when the command exited by itself.",
+    "tests": [
+      "CH-29 chat-serve settles which file it runs before it takes a message and says so, takes one message at a time, and a run is over only when what the command started has gone"
     ]
   },
   {
@@ -901,9 +1601,9 @@
   {
     "id": "MCP-2",
     "section": "15",
-    "text": "Eight tools with valid input schemas and annotations.",
+    "text": "Ten tools with valid input schemas and annotations.",
     "tests": [
-      "MCP-3 tools/list returns exactly the eight tools with object input schemas and annotations"
+      "MCP-3 tools/list returns exactly the ten tools with object input schemas and annotations"
     ]
   },
   {
@@ -928,6 +1628,30 @@
     "text": "In reins_batch page text sits on lines behind \"| \", apart from the step results.",
     "tests": [
       "MCP-6 in reins_batch page text sits on lines behind \"| \", apart from the step results; the listing marks verified surfaces"
+    ]
+  },
+  {
+    "id": "MCP-6",
+    "section": "15",
+    "text": "reins_read returns the text of an element or of the page, or app state, as page data: every line of it behind \"| \", and a line the adapter adds (the text was cut) after them.",
+    "tests": [
+      "MCP-7 reins_read returns the text of an element or of the page, and app state, as page data on lines behind \"| \"; a line the adapter adds comes after them"
+    ]
+  },
+  {
+    "id": "MCP-7",
+    "section": "15",
+    "text": "A line of the surface listing gives what the hub knows first, in a fixed order (the surface id, verified or unverified, the origin, attached), and what the page says of itself last, with the app's name in quotes; reins_attach says in a line of its own, before the page-data marker, which surface it is, whether the hub verified the page and which scopes the grant has.",
+    "tests": [
+      "MCP-8 a surface listing gives what the hub knows first and says unverified where that is so, and what the page says of itself last with its name in quotes; reins_attach says in a line of its own which surface it is"
+    ]
+  },
+  {
+    "id": "MCP-8",
+    "section": "15",
+    "text": "Text a page supplied reaches the model by one rule in every tool, alone and in a batch: on lines behind \"| \", a new line at every line break and at U+001C to U+001E, every other control character but tab written as an escape; reins_read cuts at the length that was asked for, whatever the surface sent, and says so.",
+    "tests": [
+      "MCP-9 every text a page supplied reaches the model by one rule: on lines behind \"| \" cut at every line break and separator, with no control character left raw, in every tool alone and in a batch, and cut by the adapter at the length that was asked for"
     ]
   },
   {
@@ -1049,9 +1773,12 @@
   {
     "id": "S14-10",
     "section": "14",
-    "text": "Consent and the indicator are isolated from page scripts and styles and accept trusted input only.",
+    "text": "Consent, the indicator and its panel are isolated from the page's styles and from what its scripts can reach, and act only on input the browser made for the person and delivered to their own controls. Script that runs in the page's own JavaScript realm is outside the rule, whatever the order in which it and the driver load.",
     "tests": [
-      "S14.10 the consent card sits in a closed shadow root and ignores untrusted clicks"
+      "S14.10 the consent card sits in a closed shadow root and ignores untrusted clicks",
+      "LV-7 no method, event or untrusted input opens the panel or changes a level, a rule or a scope switch",
+      "LV-24 the overlay's stylesheet reads no custom property and names only generic font families, and the host pins what `all` leaves alone",
+      "LV-26 a script that replaces addEventListener after the driver loaded finds no listener of the overlay or of the watch for the person's input: it has nothing to call, and what it dispatches moves nothing"
     ]
   },
   {
@@ -1089,6 +1816,290 @@
     "tests": [
       "S14.14 text a page supplied reaches the model marked as page data",
       "S14.14 page-supplied names cannot break the compact tree format a model reads"
+    ]
+  },
+  {
+    "id": "S14-15",
+    "section": "14",
+    "text": "A grant's level, rules and scope switches change only on the person's trusted input on the surface, and a change that lets an action run without asking only through a confirm step; nothing the person sets relaxes a deny of the surface's policy or the hub's; the hub ends a grant whose surface reports a level beyond the hub's policy and takes no rule that policy would not honour. What lets an agent do more ends with the grant; what the person tightened stays with the agent, whatever the agent does.",
+    "tests": [
+      "S14.15 only the person's trusted input changes a grant's level; nothing they set relaxes a deny; and it ends with the grant",
+      "S14.15 the hub ends a grant whose surface reports a level beyond the hub's policy, and never widens a grant on a surface's word",
+      "LV-8 whatever lets an action run without asking takes a confirm step that names the agent and what stops asking, armed after 500 ms; what asks more applies at once",
+      "LV-11 a rule allow the hub's policy would not let waive anything is recorded as refused and neither kept nor relayed; the grant goes on",
+      "LV-6 what lets an agent do more ends with the grant: after a replacing attach, a detach and Stop the level is ask again, no rule allows and no approval is remembered",
+      "LV-27 what the person tightened stays for the next grant of the same agent, under whatever session id and name: Strict, the rules confirm and deny, the scopes switched off; the attach answer says so; what they lift themselves does not stay"
+    ]
+  },
+  {
+    "id": "S14-16",
+    "section": "14",
+    "text": "Chat is data and grants nothing: the person's words come only from trusted input in the surface's chat tab, agent text is shown as text under the grant's name and never next to a consent prompt, agents hear each other only where the policy or the person says so, the hub relays a message only to the grant it names and records length and digest, and no message changes a level, a rule, a scope switch or a consent answer.",
+    "tests": [
+      "S14.16 the person's words come only from trusted input in the Chat tab, an agent's text is shown as text under its grant's name, and no message changes a level, a rule, a scope or a consent answer",
+      "S14.16 the hub relays a chat message only to the grant it names and records its length and digest, never its text"
+    ]
+  },
+  {
+    "id": "OR-1",
+    "section": "5",
+    "text": "The origin of a URL is the web origin for http, https, ws, wss and ftp, file:// for every file: URL, the app origin scheme://host[:port] for a URL of another scheme that has a host, and null otherwise; it is computed, not taken from a URL library.",
+    "quotes": [
+      "An implementation MUST compute it this way (`urlOrigin`)"
+    ],
+    "tests": [
+      "OR-1 the origin of a file: or app-scheme URL is computed, not taken from the URL parser of the engine",
+      "VEC-ORIGIN urlOrigin gives every URL the origin section 5 defines"
+    ]
+  },
+  {
+    "id": "OR-2",
+    "section": "5",
+    "text": "The entry * admits web origins only: file://, an app origin and null are not admitted by it.",
+    "quotes": [
+      "`*` matches every web origin and MUST NOT match `file://`, an app origin or `null`"
+    ],
+    "tests": [
+      "OR-2 the entry * admits web origins only: file://, an app origin and null are refused under it",
+      "VEC-ORIGIN originAllowed admits an origin by the entries of section 5"
+    ]
+  },
+  {
+    "id": "OR-3",
+    "section": "5",
+    "text": "file://, an app origin and null are admitted by an entry that names them; scheme://host:* admits an app origin of that scheme and host with any port or none.",
+    "tests": [
+      "OR-3 file://, an app origin and null are admitted by an entry that names them, exact or scheme://host:*",
+      "VEC-ORIGIN originAllowed admits an origin by the entries of section 5"
+    ]
+  },
+  {
+    "id": "OR-4",
+    "section": "5",
+    "text": "hello.surface.url has the connection origin when the origin of the URL equals it; a connection whose origin is null takes any URL that has no web origin.",
+    "tests": [
+      "OR-4 hello.surface.url of a file: or app-scheme page must have the connection origin",
+      "VEC-ORIGIN urlHasOrigin says whether hello.surface.url has the connection origin"
+    ]
+  },
+  {
+    "id": "OR-5",
+    "section": "5",
+    "text": "A credential's origins and surfaces lists match file:// and app origins by the same rules, and * on them is web origins only.",
+    "tests": [
+      "OR-5 a credential names file:// and app origins like any other: where an agent page may connect from, and which surfaces it may see"
+    ]
+  },
+  {
+    "id": "EL-1",
+    "section": "3",
+    "text": "In an Electron app the origin of a window's link is the one Electron reports for the frame the port went to, never one the page sent.",
+    "quotes": [
+      "it MUST take the link's origin from the frame the port went to"
+    ],
+    "tests": [
+      "EL-1 the link's origin is the one Electron reports for the frame, whatever the page sends"
+    ]
+  },
+  {
+    "id": "EL-2",
+    "section": "3",
+    "text": "The main process gives a port only to the top-level frame of a window the app registered; a second request from a window closes the link it had.",
+    "quotes": [
+      "It MUST give a port only to the top-level frame of a window the app registered"
+    ],
+    "tests": [
+      "EL-2 a port goes only to the top-level frame of a window the app registered"
+    ]
+  },
+  {
+    "id": "EL-3",
+    "section": "3",
+    "text": "A <webview> guest gets a port only when the app registered it as embedded; an offscreen or background page gets none.",
+    "quotes": [
+      "MUST NOT give one to a `<webview>` guest unless the app said that guest may be driven while embedded"
+    ],
+    "tests": [
+      "EL-3 a <webview> guest gets a port only when the app registered it as embedded, and a page nobody sees gets none"
+    ]
+  },
+  {
+    "id": "EL-4",
+    "section": "3",
+    "text": "A hub with surfaceSockets false answers a hello with role surface on its socket with bye E_ORIGIN, and still admits surfaces linked in-process.",
+    "quotes": [
+      "a `hello` with role `surface` MUST be answered `bye {code:\"E_ORIGIN\"}`"
+    ],
+    "tests": [
+      "EL-4 with surfaceSockets false a surface is refused on the socket with E_ORIGIN and admitted in-process"
+    ]
+  },
+  {
+    "id": "EL-5",
+    "section": "15",
+    "text": "reins-electron refuses a debugging port that is not on a loopback address, before it connects.",
+    "quotes": [
+      "`reins-electron` MUST refuse a debugging port that is not on a loopback address"
+    ],
+    "tests": [
+      "EL-5 a debugging port that is not on a loopback address is refused before any connection"
+    ]
+  },
+  {
+    "id": "EL-6",
+    "section": "15",
+    "text": "An adopted app's driver runs in a world of its own in every new document, and the function that carries its frames is added to that world only.",
+    "quotes": [
+      "MUST be added to that world only"
+    ],
+    "tests": [
+      "EL-6 the driver's script and the function that carries its frames are put in a world of their own, in every new document"
+    ]
+  },
+  {
+    "id": "EL-7",
+    "section": "15",
+    "text": "electronLink takes a port only from a message its own window posted for its own request; frames cross the port unchanged and the link ends with the document.",
+    "tests": [
+      "EL-7 the page takes a port only from a message its own window posted for its own request, and the link ends with the document"
+    ]
+  },
+  {
+    "id": "EL-8",
+    "section": "15",
+    "text": "An adopted page runs under the guarded profile and offers the person no level that loosens (auto, bypass) unless whoever adopted it listed it, and then only where the hub offers it too.",
+    "tests": [
+      "EL-8 an adopted page runs under the guarded profile and offers the person no level that loosens, unless whoever adopted it listed levels"
+    ]
+  },
+  {
+    "id": "OR-6",
+    "section": "5",
+    "text": "The hub judges the URL of a surface's nav report by the origin section 5 gives it: a report of a file:// or app-origin page reaches the agents, one of another origin is dropped.",
+    "quotes": [
+      "the hub MUST judge it by the origin this section gives it"
+    ],
+    "tests": [
+      "OR-6 a nav report of a page on file:// or an app origin reaches the agents and the listing, as one of a web page does; one of another origin is dropped"
+    ]
+  },
+  {
+    "id": "EL-9",
+    "section": "3",
+    "text": "A window is linked only while it shows the page it was registered for, by the URL Electron reports for the frame; a window that shows a page of origin file:// or null is not linked without one.",
+    "quotes": [
+      "MUST compare it with the URL Electron reports for the frame at the time the page asks",
+      "MUST NOT link a window that shows a page of origin `file://` or `null` unless it was registered with one"
+    ],
+    "tests": [
+      "EL-9 a window is linked only while it shows the page it was registered for, and a window that shows a file has to be registered with its URL"
+    ]
+  },
+  {
+    "id": "EL-10",
+    "section": "3",
+    "text": "A window that is not shown gets its link when it is shown, and so does a view registered by its contents, which gets none while it is in no window; a frame without a parent that is not the page's top frame gets none; in a window without context isolation the preload offers no way to ask and the page is told why.",
+    "quotes": [
+      "in a window without context isolation it MUST NOT offer the page a way to ask"
+    ],
+    "tests": [
+      "EL-10 a window that is not shown gets its link when it is shown; a frame without a parent that is not the page's top frame gets none; without context isolation the preload refuses and the page is told why"
+    ]
+  },
+  {
+    "id": "EL-11",
+    "section": "15",
+    "text": "When the command stops, every driver it loaded is told to disconnect for good, whatever carries its frames; a document that no longer hears the command stops its driver by itself.",
+    "quotes": [
+      "it MUST tell every driver it loaded to disconnect for good",
+      "MUST stop its driver by itself"
+    ],
+    "tests": [
+      "EL-11 when the command stops, every driver it loaded is told to stop for good, also one that has a socket of its own; the script is taken out of documents to come",
+      "EL-11 a document that is told to stop ends its driver for good and connects no more",
+      "EL-11 a document that no longer hears the command asks once, and then stops by itself"
+    ]
+  },
+  {
+    "id": "EL-12",
+    "section": "15",
+    "text": "The injector takes calls only from the worlds it made, which are named afresh for each run; it asks --match of every document, gives a document another link after the broker closed one, and prints origins, not URLs.",
+    "quotes": [
+      "the command MUST ignore a call of that function from any context it did not see created as that world"
+    ],
+    "tests": [
+      "EL-6 the driver's script and the function that carries its frames are put in a world of their own, in every new document",
+      "EL-12 the injector goes by the document, not the tab: --match is asked for every document, a closed link is replaced, and what it logs is an origin"
+    ]
+  },
+  {
+    "id": "EL-13",
+    "section": "15",
+    "text": "reins-electron dials a hub only on a loopback address.",
+    "quotes": [
+      "MUST NOT dial a hub that is not on a loopback address"
+    ],
+    "tests": [
+      "EL-13 a hub the pages are to join is on a loopback address, or it is not dialled"
+    ]
+  },
+  {
+    "id": "EL-14",
+    "section": "3",
+    "text": "A surface whose link the embedding code built and vouches for is listed as verified; nothing a surface says on a socket makes it so.",
+    "tests": [
+      "EL-14 a surface whose link the embedding code built and vouches for is listed as verified; one linked without that, or over a socket, is not",
+      "EL-14 nothing a surface writes on a socket makes it verified: only a key does"
+    ]
+  },
+  {
+    "id": "EL-15",
+    "section": "15",
+    "text": "The lease of an adopted document is judged by the clock when a frame arrives or is to leave: while the command has not been heard for 10 s the driver gets no frame and sends none, whether or not any timer of the document fires.",
+    "quotes": [
+      "it MUST NOT hand its driver a frame or send one of the driver's"
+    ],
+    "tests": [
+      "EL-15 no timer has to fire: with every timer of the lease dead, a frame that arrives after the lease ran out is not handed to the driver, and the next one after the command stayed silent stops the driver for good",
+      "EL-15 a command that answers in time loses nothing: frames that waited while it was asked are handed on, in order"
+    ]
+  },
+  {
+    "id": "EL-16",
+    "section": "3",
+    "text": "reins-electron vouches for a page only when it holds the debugging connection alone (a pipe): a page adopted through a debugging port is not listed as verified, treats its hub as unverified, and is given no surface key.",
+    "quotes": [
+      "MUST NOT vouch for a page it adopted through a debugging port"
+    ],
+    "tests": [
+      "EL-16 over a debugging pipe the hub lists an adopted page as verified, and the page takes its hub as verified",
+      "EL-16 through a debugging port neither does: the hub lists the page as unverified, and its prompt says \"Unverified hub\"",
+      "EL-16 a page adopted through a debugging port gets no surface key, and its configuration says that its hub is not to be taken as verified"
+    ]
+  },
+  {
+    "id": "EL-17",
+    "section": "15",
+    "text": "With --debug-port the app is the browser behind the port: the end of the process the command started is not the end of the app, and the command, or its watcher when it was killed, closes that browser over the port and asks the port again.",
+    "quotes": [
+      "MUST NOT take the end of the process it started for the end of the app"
+    ],
+    "tests": [
+      "EL-17 with --debug-port the app is the browser behind the port: a starter that leaves does not end the command, and the command closes that browser over the port when it stops",
+      "EL-17 an app that does not close when asked over its port is said to be still there, and the command ends with 1; a port that already answers is refused, and the browser behind it is left alone",
+      "EL-17 the watcher learns that the command is gone from its input, not from a process id: it then closes the browser behind the port, and an instance of the same app that comes up after it, and leaves another browser alone",
+      "EL-17 a watcher whose app does not close says so, and a watcher that was never told which browser it is closes the one on the port it was given"
+    ]
+  },
+  {
+    "id": "EL-18",
+    "section": "15",
+    "text": "--match names an origin, or a URL and what lies under it, compared as URLs: a document does not match because its URL contains the text.",
+    "quotes": [
+      "a document MUST NOT match because its URL contains the text of the pattern"
+    ],
+    "tests": [
+      "EL-18 --match names an origin, or a URL and what lies under it: a document does not match because its URL contains the text"
     ]
   }
 ]

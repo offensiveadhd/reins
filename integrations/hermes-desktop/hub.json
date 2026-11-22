@@ -1,0 +1,12 @@
+{
+  "policy": {
+    "profile": "guarded",
+    "actions": {
+      "prompt.send": "confirm",
+      "prompt.draft": "confirm"
+    }
+  },
+  "surfaces": {
+    "origins": ["file://"]
+  }
+}

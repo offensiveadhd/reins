@@ -3,6 +3,7 @@
 import { Broker, connect, createDriver, linkPair, randomToken, ReinsError } from '/bundle/reins.js';
 import * as app from './app.js';
 import { registerActions } from './actions.js';
+import { CHAT_HELP, serveChat } from './chat-script.js';
 
 const status = document.getElementById('assistant-status');
 const runButton = document.getElementById('assistant-run');
@@ -40,16 +41,24 @@ async function runAssistant() {
     if (!surface) throw new Error('the page is not registered');
 
     say('Asking to attach: the page will ask you.');
-    const page = await client.attach(surface.s, { scopes: ['observe', 'act', 'cursor', 'show'], reason: 'Add a drink to your order' });
+    const page = await client.attach(surface.s, { scopes: ['observe', 'act', 'cursor', 'show', 'chat'], reason: 'Add a drink to your order' });
 
     say('Attached. Moving the cursor.');
     await page.cursor.show('Assistant');
     await page.cursor.move('#menu.latte');
     await page.act('cart.add', { sku: 'latte' });
     await page.show.toast('Added a latte to your order', 'ok');
-    say('Added a latte. Detaching.');
-    await new Promise((resolve) => setTimeout(resolve, 1500));
     await page.cursor.hide();
+    if (page.grant.scopes.includes('chat')) {
+      // The same scripted answers as the hub demo's agent, with no model: the person types in
+      // the Chat tab of the panel that opens from "AI connected".
+      say('Added a latte. Listening in the Chat tab: select "AI connected", then Chat. Type "stop" there to end.');
+      const why = await serveChat(page, { hello: `I added a latte. ${CHAT_HELP}` });
+      say(why === 'stop' ? 'You said stop. Detaching.' : 'The grant ended.');
+    } else {
+      say('Added a latte. Detaching.');
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
     await page.detach();
     say('Done: the assistant detached.');
   } finally {

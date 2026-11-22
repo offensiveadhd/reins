@@ -575,6 +575,16 @@
           "name": ""
         },
         "text": "e6 link"
+      },
+      {
+        "name": "a quoted string is one line to every reader: U+007F to U+009F, U+2028 and U+2029 are written as backslash-u escapes, like the controls JSON escapes itself",
+        "node": {
+          "h": "e7",
+          "role": "button",
+          "name": "a b cde\nf",
+          "val": ""
+        },
+        "text": "e7 button \"a\\u2028b\\u2029c\\u0085d\\u007fe\\nf\" = \"\\u009b\""
       }
     ]
   },

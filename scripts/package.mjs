@@ -1,15 +1,16 @@
 // Assembles the root dist/ that the @offensiveadhd/reins package ships.
 //
-//   dist/{core,hub,driver,agent,mcp,kit}/  the .js and .d.ts tsc emitted, workspace imports made relative
+//   dist/{core,hub,driver,agent,mcp,kit,electron}/  the .js and .d.ts tsc emitted, workspace imports made relative
 //   dist/bundle/                           self-contained browser bundles, with source maps
+//   dist/hermes-desktop/reins/plugin.js    the Hermes Desktop plugin, ready to copy into Hermes
 //
 // Run after `tsc -b` and scripts/bundle.mjs. Fails if any `@reins/` specifier survives.
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { bundle, root } from './browser-build.mjs';
+import { bundle, bundleHermesPlugin, bundlePreload, root } from './browser-build.mjs';
 
 const PUBLIC = '@offensiveadhd/reins';
-const PACKAGES = ['core', 'hub', 'driver', 'agent', 'mcp', 'kit'];
+const PACKAGES = ['core', 'hub', 'driver', 'agent', 'mcp', 'kit', 'electron'];
 /** Workspace specifier -> file (inside dist/) that it resolves to. */
 const TARGETS = {
   '@reins/core': 'core/index.js',
@@ -19,6 +20,10 @@ const TARGETS = {
   '@reins/agent': 'agent/index.js',
   '@reins/mcp': 'mcp/index.js',
   '@reins/kit': 'kit/index.js',
+  '@reins/electron': 'electron/index.js',
+  '@reins/electron/renderer': 'electron/renderer.js',
+  '@reins/electron/bridge': 'electron/bridge.js',
+  '@reins/electron/adopt': 'electron/adopt.js',
 };
 /** Public subpath that names each workspace package, for prose and messages that mention one. */
 const PUBLIC_SUBPATH = {
@@ -29,11 +34,15 @@ const PUBLIC_SUBPATH = {
   '@reins/agent': 'agent',
   '@reins/mcp': 'mcp',
   '@reins/kit': '',
+  '@reins/electron': 'electron',
+  '@reins/electron/renderer': 'electron/renderer',
+  '@reins/electron/bridge': 'electron/bridge',
+  '@reins/electron/adopt': 'electron/adopt',
 };
 
 const dist = path.join(root, 'dist');
 const posix = (p) => p.split(path.sep).join('/');
-const WS_PATTERN = '@reins/(?:hub/broker|core|hub|driver|agent|mcp|kit)(?![\\w/-])';
+const WS_PATTERN = '@reins/(?:hub/broker|electron/renderer|electron/bridge|electron/adopt|core|hub|driver|agent|mcp|kit|electron)(?![\\w/-])';
 
 /** A quoted `@reins/...` specifier (import, export ... from, import type, import()) becomes a relative path. */
 function relink(text, fileRel) {
@@ -89,6 +98,8 @@ async function renameMap(file) {
   await writeFile(file, JSON.stringify(map));
 }
 
+const HERMES_PLUGIN = path.join(dist, 'hermes-desktop', 'reins', 'plugin.js');
+
 async function buildBundles() {
   const out = (n) => path.join(dist, 'bundle', n);
   await Promise.all([
@@ -97,7 +108,16 @@ async function buildBundles() {
     bundle('driver', out('reins-driver.iife.js'), 'iife', 'Reins'),
     bundle('agent', out('reins-agent.js')),
     bundle('broker', out('reins-broker.js')),
+    bundle('electronRenderer', out('reins-electron.js')),
+    bundle('electronPage', out('reins-adopt.iife.js'), 'iife', 'ReinsAdopt'),
+    bundlePreload(path.join(dist, 'electron', 'preload.cjs')),
+    bundleHermesPlugin(HERMES_PLUGIN),
   ]);
+  // The folder is named after the plugin's id, as Hermes wants it: copy `reins` as it is.
+  await writeFile(HERMES_PLUGIN, rename(await readFile(HERMES_PLUGIN, 'utf8')));
+  // The preload script is a bundle as well, kept next to the code that names its path.
+  const preload = path.join(dist, 'electron', 'preload.cjs');
+  await writeFile(preload, rename(await readFile(preload, 'utf8')));
   for await (const file of walk(path.join(dist, 'bundle'))) {
     if (file.endsWith('.js')) await writeFile(file, rename(await readFile(file, 'utf8')));
     else if (file.endsWith('.map')) await renameMap(file);
@@ -121,7 +141,9 @@ await mkdir(dist, { recursive: true });
 for (const name of PACKAGES) await copyPackage(name);
 await buildBundles();
 const files = await verify();
-for (const name of ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js']) {
+for (const name of ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js']) {
   await stat(path.join(dist, 'bundle', name));
 }
+await stat(path.join(dist, 'electron', 'preload.cjs'));
+await stat(HERMES_PLUGIN);
 console.log(`package: dist/ assembled (${files} files)`);

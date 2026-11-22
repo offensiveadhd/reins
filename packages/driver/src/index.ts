@@ -6,4 +6,4 @@
 export { createDriver } from './driver.js';
 // App handlers throw this to refuse a command with a code the agent can act on.
 export { ReinsError } from '@reins/core';
-export type { CommandContext, ConsentRequest, Driver, DriverEvent, DriverOptions, DriverStatus } from './driver.js';
+export type { AttachedAgent, ChatNotice, CommandContext, ConsentRequest, Driver, DriverEvent, DriverOptions, DriverStatus } from './driver.js';

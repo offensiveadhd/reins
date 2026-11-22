@@ -1,0 +1,100 @@
+---
+title: SDK API
+description: The public API of the reference implementation. The driver for pages, the agent SDK, the broker and the hub, the MCP adapter, and the core every part is built on.
+order: 70
+---
+
+## One package, several entry points
+
+<!-- @table file="README.md" under="Install" n="2" has="Runs in" -->
+
+The signatures on this page are taken from section 15 of the specification when the site is built. There, the packages go by their internal names: `@reins/driver` is `@offensiveadhd/reins/driver`, and so on.
+
+## The driver
+
+`@offensiveadhd/reins/driver`, also exported by the kit. Browser only.
+
+<!-- @code file="docs/SPEC.md" under="@reins/driver (browser)" n="1" has="createDriver(options" -->
+
+Actions, views and state are registered before `connect()`. `createDriver` throws when the profile is `kiosk` and the driver would dial a hub without a `key`. `connect()` rejects with `E_DENIED`, and connects to nothing, in a page inside a frame whose policy does not set `framed`.
+
+The events `level`, `rule` and `scopes` fire when the person changes one in the panel, and `agents()` returns each attached agent with what the person set for it. The API only reads them: nothing in it sets a level, a rule or a scope switch, and no option opens the panel. The event `chat` says who posted a message and how long it is, not its text, and nothing in the API posts a message or reads the transcript.
+
+Guides: [Make an app drivable](../start/make-an-app-drivable.md), [Writing good actions and risk tiers](../guides/actions-and-risk.md).
+
+## The agent SDK
+
+`@offensiveadhd/reins/agent`, also exported by the kit. Node and browser.
+
+<!-- @code file="docs/SPEC.md" under="@reins/agent (Node and browser)" n="1" has="interface ReinsClient" -->
+
+`connect` reads the key from `options.key`, else `REINS_TOKEN`, else the file named by `REINS_TOKEN_FILE`, else the token file that the running hub at `options.url` announced in the Reins folder, else `.reins/token` in the working directory (Node only).
+
+`attach` asks for `observe`, `act`, `cursor` and `show` unless told otherwise: an agent that wants to be in the chat room names `chat`. `grant.scopes` holds the scopes in force and follows the person's switches; `level` and `rules` hold what the person last set. An agent cannot change any of it.
+
+Guide: [Drive it from Node](../start/drive-from-node.md).
+
+## The broker and the hub
+
+`@offensiveadhd/reins/broker` is isomorphic: it runs in Node and in a page. `@offensiveadhd/reins/hub` is Node only and binds the broker to a loopback WebSocket.
+
+<!-- @code file="docs/SPEC.md" under="@reins/hub" n="1" has="interface BrokerConfig" -->
+
+```js
+import { startHub } from '@offensiveadhd/reins/hub';
+
+const hub = await startHub({
+  agents: [{ kid: 'default', key }],
+  surfaces: { origins: ['http://localhost:5173'] },
+  policy: 'guarded',
+});
+console.log(hub.url);
+// ...
+await hub.close();
+```
+
+The `Broker` constructor throws a `TypeError` on malformed configuration, keys shorter than 32 characters included. Guides: [The in-tab shape](../start/in-tab.md), [The audit log](../concepts/audit-log.md).
+
+## The MCP adapter
+
+`@offensiveadhd/reins/mcp`. Node only.
+
+```ts
+createReinsMcpServer(options?: {
+  url?: string            // hub URL, passed to the SDK's connect
+  key?: string            // else the SDK's own lookup
+  kid?: string
+  name?: string           // agent name shown to the user, default "mcp-agent"
+  scopes?: Scope[]        // scopes requested on attach, default observe, act, ui, cursor, show, chat
+  dataDir?: string        // directory reins_show may read files from; unset disables `file`
+  notices?: Notices       // post notices of your own into the same tool results
+  chatMeta?: boolean      // also give the messages of a reins_chat result as data, in the result's _meta
+}): McpServer
+```
+
+It returns a server of the MCP TypeScript SDK; connect it to a transport yourself. The `reins-mcp` command does that with stdio. Guide: [Use it from Claude Code and other MCP harnesses](../start/mcp.md).
+
+## Electron
+
+`@offensiveadhd/reins/electron` for the main process, `/electron/bridge` for a preload of your own, `/electron/renderer` for the page, and `/electron/adopt` for adopting an app that was not built for Reins. Nothing in the package imports `electron`.
+
+<!-- @code file="docs/SPEC.md" under="@reins/electron" n="1" has="reinsMain(options" -->
+
+Guides: [Electron: build Reins into your app](../guides/electron.md), [Adopt an Electron app](../guides/adopting-an-electron-app.md).
+
+## The core
+
+`@offensiveadhd/reins/core`: wire types, codec, schema validation, the policy engine, flow control, crypto, links and RPC. Isomorphic, no dependencies. It holds everything in `protocol.ts`, plus:
+
+<!-- @code file="docs/SPEC.md" under="@reins/core (isomorphic, no dependencies)" n="1" has="encodeFrame" -->
+
+`clientConnect` runs the handshake and, when a key was used, returns the sealed link after key confirmation. Build the `Peer` on the link it returns. `Peer` answers `ping` itself, turns a thrown `ReinsError` into an error response and anything else into `E_INTERNAL`, and fails pending requests with `E_GONE` when the link closes. It runs no timers of its own: the owner of a connection sends `ping` when the link has been idle.
+
+## The wire types
+
+Every frame, method, event and data shape is a TypeScript type in [`packages/core/src/protocol.ts`](/packages/core/src/protocol.ts). That file is the single source of truth for the wire contract, and holds types and constants only. The kit re-exports the types an app needs.
+
+## Further reading
+
+- [Specification, section 15](/docs/SPEC.md#15-reference-implementation)
+- [CLI](cli.md)

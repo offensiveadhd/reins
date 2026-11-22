@@ -23,8 +23,16 @@ describe('attach', () => {
     expect(r.surface).toMatchObject({ s: 's1', attached: true });
     expect(r.manifest.app.id).toBe('brew-kiosk');
     const fwd = s.reqs.find((x) => x.m === 'attach')!;
+    // `decisions` is what the hub's policy (open) decides for each action of the surface: the
+    // person's panel learns from it which actions the hub confirms.
+    const { decisions, ...rest } = fwd.p;
+    expect(decisions).toEqual({ 'cart.add': 'allow', 'order.submit': 'confirm', 'admin.refund': 'confirm' });
     // The credential's name, not the one the agent declared ("helper").
-    expect(fwd.p).toEqual({ agent: { id: 'a1', name: 'default' }, scopes: ['observe', 'act'], reason: 'help' });
+    // `levels` is the hub policy's `human.levels` (open): the surface offers the person no more.
+    // `chatRelay` is the hub policy's too (open: on): the stricter of it and the page's applies.
+    // `cred` is the id of the agent's credential: what stays the same when it attaches again
+    // under another session id or name, so that the surface can keep what the person tightened.
+    expect(rest).toEqual({ agent: { id: 'a1', name: 'default' }, scopes: ['observe', 'act'], reason: 'help', levels: ['strict', 'ask', 'auto', 'bypass'], chatRelay: 'on', cred: 'default' });
     expect(fwd.frame.ag).toBe('a1');
     expect(fwd.frame.c).toBeUndefined();
   });

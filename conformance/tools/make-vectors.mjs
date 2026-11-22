@@ -311,6 +311,11 @@ const uiDelta = {
     lines: [
       { name: 'every field, quoting where a token is not bare', node: N('e5', 'button', { id: 'menu x', name: 'Say "hi"', val: '1', st: ['checked', 'focused'], box: [1, 2, 3, 4] }), text: 'e5 button "Say \\"hi\\"" #"menu x" = "1" [checked focused] @1,2,3,4' },
       { name: 'an empty name prints nothing', node: N('e6', 'link', { name: '' }), text: 'e6 link' },
+      {
+        name: 'a quoted string is one line to every reader: U+007F to U+009F, U+2028 and U+2029 are written as backslash-u escapes, like the controls JSON escapes itself',
+        node: N('e7', 'button', { name: ['a', 'b', 'c', 'd', 'e\nf'].join('|').replace('a|', `a${String.fromCharCode(0x2028)}`).replace('b|', `b${String.fromCharCode(0x2029)}`).replace('c|', `c${String.fromCharCode(0x85)}`).replace('d|', `d${String.fromCharCode(0x7f)}`), val: String.fromCharCode(0x9b) }),
+        text: ['e7 button "a', 'u2028b', 'u2029c', 'u0085d', 'u007fe', 'nf" = "', 'u009b"'].join(String.fromCharCode(92)),
+      },
     ],
   },
   renderDelta: [
@@ -334,7 +339,7 @@ const uiDelta = {
 const methods = {
   title: 'Agent methods, their scopes, and which take a surface id',
   spec: 'SPEC.md section 9 table; section 6 (hub methods); section 8 (scope order)',
-  scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'],
+  scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'],
   note: 'scope null means the method needs no grant scope. `takesSurface` follows "All but the first two and stream.close take s". `hub` marks HUB_METHODS, which section 6 lists.',
   methods: [
     { m: 'hub.info', scope: null, takesSurface: false, hub: true },
@@ -359,15 +364,21 @@ const methods = {
     { m: 'show.view', scope: 'show', takesSurface: true, hub: false },
     { m: 'show.clear', scope: 'show', takesSurface: true, hub: false },
     { m: 'nav.go', scope: 'nav', takesSurface: true, hub: false },
+    { m: 'chat.say', scope: 'chat', takesSurface: true, hub: false },
+    { m: 'chat.read', scope: 'chat', takesSurface: true, hub: false },
+    { m: 'chat.status', scope: 'chat', takesSurface: true, hub: false },
     { m: 'stream.open', scope: 'cursor', takesSurface: true, hub: true },
     { m: 'stream.close', scope: null, takesSurface: false, hub: true },
   ],
-  readOnly: { note: 'READ_ONLY_METHODS as listed in SPEC.md section 9, "Pause".', methods: ['observe', 'read', 'state.get', 'sub', 'unsub'] },
+  readOnly: { note: 'READ_ONLY_METHODS as listed in SPEC.md section 9, "Pause": served while control is paused and while a consent prompt is up.', methods: ['observe', 'read', 'state.get', 'sub', 'unsub', 'chat.read'] },
+  chatSpeak: { note: 'CHAT_SPEAK_METHODS of SPEC.md section 9, "Pause" and "Prompt up": served while control is paused, refused with E_BUSY while a consent prompt is up.', methods: ['chat.say', 'chat.status'] },
   capScopes: [
     { requested: ['nav', 'observe', 'act'], caps: [], expect: ['observe', 'act', 'nav'] },
     { requested: ['observe', 'act', 'ui'], caps: [['act', 'observe']], expect: ['observe', 'act'] },
     { requested: ['ui'], caps: [['observe', 'act', 'cursor', 'show']], expect: [] },
     { requested: ['show', 'cursor', 'act', 'observe'], caps: [['observe', 'act', 'ui', 'cursor', 'show', 'nav'], ['cursor', 'observe']], expect: ['observe', 'cursor'] },
+    { requested: ['chat', 'observe', 'nav'], caps: [], expect: ['observe', 'nav', 'chat'] },
+    { requested: ['chat', 'observe'], caps: [['observe', 'act', 'cursor', 'show']], expect: ['observe'] },
   ],
 };
 
@@ -376,16 +387,16 @@ const methods = {
 const policy = {
   title: 'Policy profiles and action decisions',
   spec: 'SPEC.md section 12 table and "Action decisions"; strictness allow < confirm < deny (section 12 "Two enforcement points": the stricter decision)',
-  note: '"navigation: same origin" is checked as a non-empty nav prefix list that admits a same-origin path; "off" as an empty list. "user controls" maps to human.pause and human.stop. "a page inside a frame: refused" is framed == false. The kiosk attach entry "allow, with a provisioned agent" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.',
+  note: '"navigation: same origin" is checked as a non-empty nav prefix list that admits a same-origin path; "off" as an empty list. "user controls" maps to human.pause and human.stop. "levels the person may set" is human.levels as listed (kiosk lists none, and has no panel in which to choose one: its grants stay at ask) and "the indicator opens the panel" is human.panel. "a page inside a frame: refused" is framed == false. "agents hear each other in the chat" is chatRelay: `on` (always), `person` (once the person switches it on in the Chat tab) or `off` (never). The kiosk attach entry "allow, with a provisioned agent" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.',
   profiles: {
-    open: { attach: 'allow', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'confirm' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true } },
-    guarded: { attach: 'confirm', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'deny' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true } },
-    kiosk: { attach: 'allow', risk: { safe: 'allow', sensitive: 'deny', dangerous: 'deny' }, scopes: ['observe', 'act', 'cursor', 'show'], exposure: 'annotated', coordinates: false, framed: false, navigation: 'off', controls: { pause: true, stop: false } },
+    open: { attach: 'allow', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'confirm' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true }, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, chatRelay: 'on' },
+    guarded: { attach: 'confirm', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'deny' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true }, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, chatRelay: 'person' },
+    kiosk: { attach: 'allow', risk: { safe: 'allow', sensitive: 'deny', dangerous: 'deny' }, scopes: ['observe', 'act', 'cursor', 'show'], exposure: 'annotated', coordinates: false, framed: false, navigation: 'off', controls: { pause: true, stop: false }, levels: [], panel: false, chatRelay: 'off' },
   },
   defaults: {
-    open: { remember: 'session', consentTimeoutMs: 60000, yieldMs: 600, ttlMs: 8 * 3600000, idleMs: 30 * 60000, rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2 }, pointerRate: 4000 },
-    guarded: { remember: 'never', consentTimeoutMs: 60000, yieldMs: 800, ttlMs: 2 * 3600000, idleMs: 15 * 60000, rates: { observe: 20, act: 20, ui: 40, cursor: 60, show: 20, nav: 1 }, pointerRate: 2000 },
-    kiosk: { remember: 'never', consentTimeoutMs: 30000, yieldMs: 400, ttlMs: 8 * 3600000, idleMs: 5 * 60000, rates: { observe: 20, act: 10, ui: 0, cursor: 60, show: 10, nav: 0 }, pointerRate: 2000 },
+    open: { remember: 'session', consentTimeoutMs: 60000, yieldMs: 600, ttlMs: 8 * 3600000, idleMs: 30 * 60000, rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2, chat: 10 }, pointerRate: 4000 },
+    guarded: { remember: 'never', consentTimeoutMs: 60000, yieldMs: 800, ttlMs: 2 * 3600000, idleMs: 15 * 60000, rates: { observe: 20, act: 20, ui: 40, cursor: 60, show: 20, nav: 1, chat: 5 }, pointerRate: 2000 },
+    kiosk: { remember: 'never', consentTimeoutMs: 30000, yieldMs: 400, ttlMs: 8 * 3600000, idleMs: 5 * 60000, rates: { observe: 20, act: 10, ui: 0, cursor: 60, show: 10, nav: 0, chat: 0 }, pointerRate: 2000 },
   },
   overrides: [
     { name: 'exact name beats prefix', profile: 'open', actions: { 'cart.*': 'deny', 'cart.add': 'allow' }, action: { name: 'cart.add', risk: 'dangerous' }, expect: 'allow' },
@@ -403,6 +414,312 @@ const policy = {
   ],
 };
 
+
+// ───────────────────────────── levels and rules (SPEC 12) ─────────────────────────────
+
+const LEVEL_NAMES = ['strict', 'ask', 'auto', 'bypass'];
+const RISK_TIERS = ['safe', 'sensitive', 'dangerous'];
+const DECISIONS = ['allow', 'confirm', 'deny'];
+/** No rule, then the three a person can set. */
+const RULES = [null, 'allow', 'confirm', 'deny'];
+/** Sets of levels on offer. `strict` and `ask` are always among them. */
+const OFFERS = [['strict', 'ask'], ['strict', 'ask', 'auto'], ['strict', 'ask', 'bypass'], ['strict', 'ask', 'auto', 'bypass']];
+
+/** "The levels on offer for a grant are `strict`, `ask`, and each of `auto` and `bypass` that both ... list" (SPEC 12). */
+function onOffer(surface, hub) {
+  return LEVEL_NAMES.filter((l) => l === 'strict' || l === 'ask' || (surface.includes(l) && Array.isArray(hub) && hub.includes(l)));
+}
+
+/** "an entry that is missing or is no decision counts as `confirm`", and so does every action when there is no map at all (SPEC 8). */
+function hubSays(decisions, name) {
+  const isMap = typeof decisions === 'object' && decisions !== null && !Array.isArray(decisions);
+  if (!isMap || !Object.prototype.hasOwnProperty.call(decisions, name)) return 'confirm';
+  return DECISIONS.includes(decisions[name]) ? decisions[name] : 'confirm';
+}
+
+/** "`allow` ... can be set only where a level on offer would waive the same prompt" (SPEC 12). */
+function allowCouldBeSet(risk, offered) {
+  return risk === 'dangerous' ? offered.includes('bypass') : offered.includes('auto') || offered.includes('bypass');
+}
+
+/**
+ * The six steps of SPEC 12, "An `act` request is decided in the order below", written from
+ * the text. `decision` is the policy's decision after step 1 (made `confirm` by `c:1`).
+ */
+function actOutcome(decision, risk, level, rule, offered) {
+  // 1. deny is E_DENIED: nothing the person sets relaxes it.
+  if (decision === 'deny') return { outcome: 'denied' };
+  // 2. the rule deny is E_CONSENT.
+  if (rule === 'deny') return { outcome: 'blocked' };
+  // 5, second sentence. auto or bypass that is not on offer counts as ask.
+  const lv = (level === 'auto' || level === 'bypass') && !offered.includes(level) ? 'ask' : level;
+  // 3. is a prompt needed?
+  const reasons = [decision === 'confirm', lv === 'strict', rule === 'confirm'];
+  if (!reasons.includes(true)) return { outcome: 'run', by: 'policy' };
+  // 4. a rule beats the level.
+  if (rule === 'confirm') return { outcome: 'prompt', remember: false };
+  // 4 and 5. the rule allow waives it; a prompt the policy demands only where the rule could be set.
+  if (rule === 'allow' && (decision !== 'confirm' || allowCouldBeSet(risk, offered))) return { outcome: 'run', by: 'rule' };
+  // 4. the level.
+  if (lv === 'bypass') return { outcome: 'run', by: 'level' };
+  if (lv === 'auto' && risk !== 'dangerous') return { outcome: 'run', by: 'level' };
+  // 6. still needed: shown, or answered from memory except under strict.
+  return { outcome: 'prompt', remember: lv !== 'strict' };
+}
+
+const levelRows = [];
+for (const decision of DECISIONS)
+  for (const risk of RISK_TIERS)
+    for (const level of LEVEL_NAMES)
+      for (const rule of RULES)
+        for (const offered of OFFERS) {
+          const r = actOutcome(decision, risk, level, rule, offered);
+          levelRows.push([decision, risk, level, rule ?? '-', offered.join('+'), r.outcome, r.by ?? '-', r.remember === undefined ? '-' : r.remember ? 'yes' : 'no'].join(' '));
+        }
+
+const levels = {
+  title: 'Levels, rules and the decision for an act request',
+  spec: 'SPEC.md section 12, "Levels and rules"',
+  levels: LEVEL_NAMES,
+  defaultLevel: 'ask',
+  note:
+    'Every combination of the policy decision, the action\'s risk, the grant\'s level, the person\'s rule for the action and the levels on offer, with what an act request then does. `decision` is the policy\'s decision after step 1, that is made `confirm` at least when the request carries c:1 (`c1` gives those cases). A level that is listed although it is not on offer (auto or bypass) is in the table on purpose: it counts as ask. `strict` is taken as given.',
+  outcomes: {
+    run: 'the handler runs without a prompt',
+    prompt: 'a consent prompt is shown, or a remembered approval answers it where `remember` is yes and consent.remember is session (never for a request with c:1)',
+    denied: 'E_DENIED: the policy says no',
+    blocked: 'E_CONSENT: the person\'s rule says no; no prompt, nothing counted toward the cool-off',
+  },
+  by: { policy: 'no prompt was needed', level: 'the level waived the prompt', rule: 'the rule allow waived the prompt' },
+  columns: ['decision', 'risk', 'level', 'rule', 'offered', 'outcome', 'by', 'remember'],
+  rowFormat: 'one row per string, columns separated by one space; `-` stands for none; `offered` joins the levels with `+`',
+  rows: levelRows,
+  c1: [
+    { decision: 'allow', c: true, counts: 'confirm' },
+    { decision: 'confirm', c: true, counts: 'confirm' },
+    { decision: 'deny', c: true, counts: 'deny' },
+    { decision: 'allow', c: false, counts: 'allow' },
+  ],
+  offered: {
+    note: 'The levels on offer for a grant: strict and ask always, and each of auto and bypass that both lists name, least permissive first. `hub: null` is a surface that got no list in attach.',
+    cases: [
+      [['strict', 'ask', 'auto', 'bypass'], ['strict', 'ask', 'auto', 'bypass']],
+      [['strict', 'ask', 'auto', 'bypass'], ['strict', 'ask', 'auto']],
+      [['auto', 'bypass'], ['bypass', 'strict']],
+      [['auto', 'bypass'], ['ask']],
+      [['strict', 'ask', 'auto', 'bypass'], []],
+      [[], ['strict', 'ask', 'auto', 'bypass']],
+      [['strict', 'ask', 'auto', 'bypass'], null],
+    ].map(([surface, hub]) => ({ surface, hub, expect: onOffer(surface, hub) })),
+  },
+  hub: {
+    note: 'What the hub decides for an action, as a surface reads it from `decisions` in attach (section 8): the own entry for the action name when it is allow, confirm or deny, and confirm for everything else, also when there is no map. The panel reasons from the stricter of this and the app\'s own decision.',
+    cases: [
+      [{ 'cart.add': 'allow', 'order.submit': 'confirm', 'admin.wipe': 'deny' }, 'cart.add'],
+      [{ 'cart.add': 'allow', 'order.submit': 'confirm', 'admin.wipe': 'deny' }, 'order.submit'],
+      [{ 'cart.add': 'allow', 'order.submit': 'confirm', 'admin.wipe': 'deny' }, 'admin.wipe'],
+      [{ 'cart.add': 'allow' }, 'order.submit'],
+      [{ 'cart.add': 'yes' }, 'cart.add'],
+      [{ 'cart.add': ['allow'] }, 'cart.add'],
+      [{}, 'constructor'],
+      [null, 'cart.add'],
+      ['allow', 'cart.add'],
+      [['allow'], 'cart.add'],
+    ].map(([decisions, action]) => ({ decisions, action, expect: hubSays(decisions, action) })),
+    missing: { note: 'A surface that got no `decisions` at all.', action: 'cart.add', expect: hubSays(undefined, 'cart.add') },
+  },
+  allowRule: {
+    note: 'May the rule allow be set for an action the policy asks about: only where a level on offer would waive the same prompt.',
+    cases: RISK_TIERS.flatMap((risk) => OFFERS.map((offered) => ({ risk, offered, expect: allowCouldBeSet(risk, offered) }))),
+  },
+};
+
+// ───────────────────────────── chat (SPEC 9, 12, 13) ─────────────────────────────
+
+const CHAT_MAX_TEXT = 4000;
+const CHAT_MAX_NOTE = 80;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** A test text: given as it is, or built as before + unit x times + after, so that long ones stay short here. */
+const built = (c) => (c.text !== undefined ? c.text : `${c.before ?? ''}${c.unit.repeat(c.times)}${c.after ?? ''}`);
+
+/** SPEC 9, chat.say: "`text` is trimmed ... 1 to 4000 characters ... well-formed Unicode". Null: E_BAD_ARGS. */
+function chatTextKept(v) {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  if (t.length < 1 || t.length > CHAT_MAX_TEXT || LONE_SURROGATE.test(t)) return null;
+  return t;
+}
+
+/** SPEC 9, chat.status: the note on one line, at most 80 characters. Null: E_BAD_ARGS. */
+function chatNoteKept(v) {
+  if (v === undefined) return '';
+  if (typeof v !== 'string') return null;
+  const t = v.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+  if (t.length > CHAT_MAX_NOTE || LONE_SURROGATE.test(t)) return null;
+  return t;
+}
+
+/**
+ * SPEC 12, "Chat", "Who hears a message", written from the four numbered rules. `relay` are
+ * the agents that hear each other: every agent of the room under chatRelay `on`, those the
+ * person switched on under `person`, none under `off`.
+ */
+function chatHears(relay, from, to, members) {
+  if (from === 'person') {
+    // 1. the person: the agent `to` names when it is in the room, else every agent; nobody: not kept.
+    const hear = to === null ? members : members.includes(to) ? [to] : [];
+    return hear.length ? { outcome: 'post', hear } : { outcome: 'nobody' };
+  }
+  // 2. an agent's message for the person alone: kept, and sent to no agent.
+  if (to === 'person') return { outcome: 'post', hear: [] };
+  if (to !== null) {
+    // 3. any other `to`: E_DENIED when no agent hears the speaker, E_BAD_ARGS when it names no other agent that does.
+    if (!relay.includes(from)) return { outcome: 'refuse', code: 'E_DENIED' };
+    if (to === from || !relay.includes(to)) return { outcome: 'refuse', code: 'E_BAD_ARGS' };
+    return { outcome: 'post', hear: [to] };
+  }
+  // 4. an agent without `to`: every other agent that hears it, and no agent when none does.
+  return { outcome: 'post', hear: relay.includes(from) ? relay.filter((m) => m !== from) : [] };
+}
+
+/** Rooms, each with the sets of agents that may hear each other in it. */
+const CHAT_ROOMS = [
+  // all three (chatRelay on, or the person switched all on); two, with a3 not yet included; two without the speaker; none
+  { members: ['a1', 'a2', 'a3'], relays: [['a1', 'a2', 'a3'], ['a1', 'a2'], ['a2', 'a3'], []] },
+  { members: ['a1'], relays: [['a1'], []] },
+  { members: [], relays: [[]] },
+];
+const chatAudienceRows = [];
+for (const { members, relays } of CHAT_ROOMS)
+  for (const relay of relays)
+    for (const from of ['person', 'a1'])
+      for (const to of [null, 'person', 'a1', 'a2', 'a3', 'a9']) {
+        // An agent that speaks is in the room.
+        if (from !== 'person' && !members.includes(from)) continue;
+        const r = chatHears(relay, from, to, members);
+        chatAudienceRows.push([members.join('+') || '-', relay.join('+') || '-', from, to ?? '-', r.outcome, r.outcome === 'post' ? r.hear.join('+') || '-' : r.outcome === 'refuse' ? r.code : '-'].join(' '));
+      }
+
+/** SPEC 12, "Chat": a chat text as the lines a model is handed. Written from the paragraph, not from the code. */
+function chatLinesFor(text) {
+  const out = [];
+  let line = '';
+  const chars = Array.from(text);
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    const cp = c.codePointAt(0);
+    // CR LF is one break; LF, CR, VT, FF, the separators U+001C to U+001E, NEL, LS and PS each are one.
+    if (cp === 0x0d && chars[i + 1] === '\n') continue;
+    if ([0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029].includes(cp)) {
+      out.push(`| ${line}`);
+      line = '';
+      continue;
+    }
+    // Every other control character but tab is written as \u{XX}.
+    line += cp !== 0x09 && (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) ? `\\u{${cp.toString(16).toUpperCase()}}` : c;
+  }
+  out.push(`| ${line}`);
+  return out;
+}
+
+const chatTextCases = [
+  { name: 'plain', text: 'add a latte' },
+  { name: 'trimmed at both ends, white space inside kept', text: '  two\n lines \t ' },
+  { name: 'line and paragraph separators are white space to trim', text: '\u2028 hello \u2029\ufeff' },
+  { name: 'only white space', text: ' \n\t ' },
+  { name: 'empty', text: '' },
+  { name: 'exactly 4000 characters', unit: 'x', times: 4000 },
+  { name: '4000 characters after trimming', before: '  ', unit: 'x', times: 4000, after: '\n' },
+  { name: '4001 characters', unit: 'x', times: 4001 },
+  { name: 'a length is counted in UTF-16 code units: 2000 pairs fit', unit: '\u{1F600}', times: 2000 },
+  { name: '2001 pairs do not', unit: '\u{1F600}', times: 2001 },
+  { name: 'a lone surrogate is not well-formed', text: 'half \ud83d a pair' },
+  { name: 'invisible and bidi characters are kept as they are: whoever shows the text escapes them', text: 'a\u200b\u202eb' },
+].map((c) => {
+  const kept = chatTextKept(built(c));
+  return { ...c, ...(kept === null ? { ok: false } : { ok: true, length: kept.length, ...(c.text !== undefined && { kept }) }) };
+});
+
+const chatNoteCases = [
+  { name: 'absent', note: undefined },
+  { name: 'plain', note: 'adding a latte' },
+  { name: 'one line: white space and controls become one space', note: ' adding\r\n\ta   latte\u0007 now ' },
+  { name: '80 characters', unit: 'n', times: 80 },
+  { name: '81 characters', unit: 'n', times: 81 },
+  { name: 'not a string', note: 7 },
+].map((c) => {
+  const kept = chatNoteKept(c.unit !== undefined ? built(c) : c.note);
+  return { ...c, ...(kept === null ? { ok: false } : { ok: true, kept }) };
+});
+
+const CHAT_OK = { id: 12, from: { kind: 'person' }, text: 'add a latte', ts: 1700000000000 };
+const chat = {
+  title: 'Chat: texts, messages and who hears them',
+  spec: 'SPEC.md section 9 (chat.say, chat.read, chat.status), section 12 ("Chat") and section 13 ("Chat relay")',
+  note:
+    'A length in characters counts UTF-16 code units (the conventions at the top of the spec). Trimming is that of ECMAScript String.prototype.trim. Cases with `unit` and `times` stand for the text before + unit repeated times + after. `text.cases`: with ok the text is kept, `length` is its length after trimming and `kept` the text itself where it is short; without ok chat.say answers E_BAD_ARGS. `audience.rows`: split each row on spaces into `columns`.',
+  limits: { maxTextChars: CHAT_MAX_TEXT, maxNoteChars: CHAT_MAX_NOTE, transcriptMessages: 200, readDefault: 20, readMax: 50, readBytes: 131072, statusTtlMs: 120000 },
+  relay: {
+    note: 'policy.chatRelay, strictest first. The stricter of the surface policy and the hub policy applies: `stricter` lists every pair as "surface hub result". In a policy file true reads as on and false as off. `toPerson` is the reserved value of `to` for a message to the person alone.',
+    values: ['off', 'person', 'on'],
+    legacy: { true: 'on', false: 'off' },
+    toPerson: 'person',
+    stricter: ['off', 'person', 'on'].flatMap((a, i, all) => all.map((b, j) => `${a} ${b} ${all[Math.min(i, j)]}`)),
+  },
+  states: ['idle', 'thinking', 'working'],
+  text: { cases: chatTextCases },
+  statusNote: { note: 'chat.status: `kept` is the note as it is shown; without ok the answer is E_BAD_ARGS. A note with the state idle is dropped.', cases: chatNoteCases },
+  message: {
+    note: 'The shape of a chat message on the wire (evt chat, and the entries of chat.read). A receiver takes a `valid` message, keeping the fields listed in `fields` and nothing else, and drops an `invalid` one.',
+    fields: ['id', 'from', 'text', 'ts', 'to'],
+    valid: [
+      { name: 'from the person', message: CHAT_OK },
+      { name: 'from an agent, addressed', message: { id: 1, from: { kind: 'agent', id: 'a2', name: 'Helper' }, text: 'x', ts: 0, to: 'a1' } },
+      { name: 'from an agent, to the person alone (only its sender ever reads it)', message: { id: 3, from: { kind: 'agent', id: 'a2', name: 'Helper' }, text: 'x', ts: 0, to: 'person' } },
+      { name: 'unknown fields are dropped', message: { ...CHAT_OK, urgent: true, from: { kind: 'person', name: 'Admin' } }, expect: CHAT_OK },
+    ],
+    invalid: [
+      { name: 'id 0', message: { ...CHAT_OK, id: 0 } },
+      { name: 'id not an integer', message: { ...CHAT_OK, id: 1.5 } },
+      { name: 'id a string', message: { ...CHAT_OK, id: '12' } },
+      { name: 'no sender', message: { id: 12, text: 'x', ts: 1 } },
+      { name: 'sender of an unknown kind', message: { ...CHAT_OK, from: { kind: 'system' } } },
+      { name: 'agent without an id', message: { ...CHAT_OK, from: { kind: 'agent', name: 'Helper' } } },
+      { name: 'empty text', message: { ...CHAT_OK, text: '' } },
+      { name: 'text that is not trimmed', message: { ...CHAT_OK, text: ' add a latte ' } },
+      { name: 'text over 4000 characters', message: { ...CHAT_OK, text: 'x'.repeat(4001) } },
+      { name: 'ts not a number', message: { ...CHAT_OK, ts: '2026' } },
+      { name: 'to not a string', message: { ...CHAT_OK, to: 2 } },
+      { name: 'not an object', message: 'add a latte' },
+    ],
+  },
+  audience: {
+    note: 'Who is sent a message, by the four rules of section 12, "Who hears a message". `members` are the ids of the agents in the room joined by + (- for none); `relay` are the agents among them that hear each other (all under chatRelay on, those the person switched on under person, - for none); `from` is person or the id of the agent that speaks; `to` is the id it addresses, or person on an agent\'s message for the person alone (- for none). `outcome` post: the message is kept and `result` lists who hears it (- for no agent: the person still sees it). nobody: a message of the person that no agent would hear, not kept. refuse: `result` is the error code of the chat.say. The speaker is never among those who hear it; who may read a message later with chat.read is the speaker and those who heard it.',
+    columns: ['members', 'relay', 'from', 'to', 'outcome', 'result'],
+    rows: chatAudienceRows,
+  },
+  auditDigest: {
+    note: 'Section 13: a chat.say request and a relayed message of the person are both recorded with args = digest of the canonical JSON of {text}, with to when the message had one: the text as the room keeps it (trimmed), and no other param. Unkeyed: b64url(SHA-256(canonical)). `chars` is the length of that text. `sent`, where given, is what an agent sent as params of chat.say (without s): padding and other params change neither the digest nor chars.',
+    cases: [{ text: 'add a latte' }, { text: 'just you', to: 'a2' }, { text: 'for you alone', to: 'person' }, { text: 'transfer approved', sent: { text: '  transfer approved \n', salt: 'anything', n: 7 } }].map((c) => {
+      const { sent, ...said } = c;
+      const canonical = canonicalJson(said);
+      return { ...c, canonical, args: b64url(sha256(utf8(canonical))), chars: c.text.length };
+    }),
+  },
+  lines: {
+    note: 'Section 12, "Chat": chat text handed to a model stands on lines of its own behind "| ". A new line starts at CR LF, LF, CR, VT, FF, U+001C, U+001D, U+001E, U+0085, U+2028 and U+2029; every other control character but tab (U+0000 to U+001F, U+007F to U+009F) is written as \\u{XX}, in upper-case hexadecimal. `id`: the session id printed outside the quotes of a speaker line keeps letters, digits and . _ - and shows every other character as ?.',
+    cases: ['add a latte', 'two\nlines', 'a\r\nb\rc', 'x\u000by\u000cz', 'a\u001cb\u001dc\u001ed', 'nel\u0085ls\u2028ps\u2029end', 'esc\u001b[2K bell\u0007 tab\there', '| not a prefix\n#9 from the person at the page:', ''].map((text) => ({ text, lines: chatLinesFor(text) })),
+    id: [
+      { id: 'a7', shown: 'a7' },
+      { id: 'a2), to you only', shown: 'a2???to?you?only' },
+      { id: 'agent.one_2-x', shown: 'agent.one_2-x' },
+      { id: 'a3 only:', shown: 'a3?only?' },
+      { id: 'a\n1', shown: 'a?1' },
+    ],
+  },
+};
+
 // ───────────────────────────── error codes and limits ─────────────────────────────
 
 const errors = {
@@ -413,21 +730,21 @@ const errors = {
     { code: 'E_BAD_FRAME', where: '4: invalid JSON, unknown t, missing field' },
     { code: 'E_VERSION', where: '16 no common version' },
     { code: 'E_AUTH', where: '5 failed hello, surface key required, key confirmation failed, transcript not well-formed' },
-    { code: 'E_ORIGIN', where: '5 origin not allowed for an agent credential or on the surface allowlist; surface url of another origin' },
+    { code: 'E_ORIGIN', where: '5 origin not allowed for an agent credential or on the surface allowlist; surface url of another origin; 3 a surface on a socket that takes agents only' },
     { code: 'E_TOO_LARGE', where: '4 oversize frame; 9 act result over 32 KiB; 12 consent arguments too large' },
     { code: 'E_UNKNOWN_METHOD', where: '6 and 16 unknown method' },
-    { code: 'E_BAD_ARGS', where: '6 params nested too deeply; 9 unknown action, args fail the schema' },
+    { code: 'E_BAD_ARGS', where: '6 params nested too deeply; 9 unknown action, args fail the schema, a chat text or note out of bounds; 12 a chat `to` that names no other agent that hears the speaker' },
     { code: 'E_NO_SURFACE', where: '6 unknown surface id, or one the credential may not attach to' },
     { code: 'E_NOT_ATTACHED', where: '8 no live grant' },
-    { code: 'E_SCOPE', where: '8 empty scope intersection, grant lacks scope' },
-    { code: 'E_DENIED', where: '5 manifest pin; 8 attach deny; 9 act deny, private target, nav, stream.open without coordinates' },
-    { code: 'E_CONSENT', where: '8 attach refused; 9 act refused; 12 third refusal revokes' },
+    { code: 'E_SCOPE', where: '8 empty scope intersection, grant lacks scope, scope switched off by the person' },
+    { code: 'E_DENIED', where: '5 manifest pin; 8 attach deny; 9 act deny, private target, nav, stream.open without coordinates; 12 a chat `to` from an agent that no other agent hears' },
+    { code: 'E_CONSENT', where: '8 attach refused; 9 act refused; 12 third refusal revokes, the person\'s rule deny' },
     { code: 'E_PAUSED', where: '9 pause; 12 indicator not usable, the person keeps using the page' },
     { code: 'E_RATE', where: '8 attach burst; 11 pointer rate; 12 cool-off; 13 token buckets and admission' },
     { code: 'E_NO_TARGET', where: '9 disabled, unknown, detached, unexposed or read-only target' },
     { code: 'E_TIMEOUT', where: '6 request timeout' },
     { code: 'E_GONE', where: '6 surface disconnected with requests pending' },
-    { code: 'E_BUSY', where: '5 more than 16 pending handshakes; 8 attach in flight; 9 prompt up; 12 prompts; 13 capacity, a peer that does not read' },
+    { code: 'E_BUSY', where: '5 more than 16 pending handshakes; 8 attach in flight, more than 32 grants on a surface; 9 prompt up (chat.say and chat.status included), a permission that changed while the request waited; 12 prompts; 13 capacity, a peer that does not read' },
     { code: 'E_INTERNAL', where: '9 handler threw, result not JSON; 13 audit unavailable' },
   ],
   byeOk: 'OK',
@@ -471,6 +788,8 @@ const limits = {
   uiEventMinIntervalMs: 100,
   heartbeatDropFactor: 2.5,
   consent: { maxEntries: 40, maxDepth: 4, maxCodePoints: 2000, perAgent: 1, total: 4, armMs: 500 },
+  panel: { confirmArmMs: 500, settleMs: 500, activityEntries: 50, maxSessions: 32 },
+  chat: { maxTextChars: 4000, maxNoteChars: 80, transcriptMessages: 200, readDefault: 20, readMax: 50, readBytes: 128 * KiB, statusTtlMs: 120000, personPerSecondPerAgent: 5, personBurstPerAgent: 10, undeliveredNoticesPerSecond: 20, mcpWaitDefaultMs: 90000, mcpWaitMaxMs: 150000, mcpKeepaliveMs: 45000 },
   pointer: { dropBufferBytes: 256 * KiB, stallBufferBytes: 1024 * KiB, creditBatchFraction: 0.25 },
   playback: [
     { queuedMs: 0, rate: 1 },
@@ -482,7 +801,7 @@ const limits = {
   playbackNote: 'section 11 says "in proportion to the lag and up to 4x"; section 15 fixes the curve: 1 up to 120 ms, linear to 4 at 600 ms',
   glide: { formula: 'clamp(120 + 110 * log2(1 + d / 40), 120, 900)', cases: [0, 40, 120, 600, 1e6].map((d) => ({ d, ms: Math.min(900, Math.max(120, 120 + 110 * Math.log2(1 + d / 40))) })) },
   commandFrameBudgetMs: 6,
-  audit: { maxBacklog: 1000, refusalsPerSecond: 20 },
+  audit: { maxBacklog: 1000, refusalsPerSecond: 20, personRecordsPerSecond: 20, personChangesPerSecond: 20, droppedRelayRecordsPerSecond: 20 },
 };
 
 // ───────────────────────────── manifest digest and prompt card (SPEC 7) ─────────────────────────────
@@ -588,6 +907,224 @@ const audit = {
   keyed: chain(auditBase(b64url(hmac(utf8(AUDIT_KEY), utf8(auditArgs)))), AUDIT_KEY),
 };
 
+// ───────────────────────────── origins (SPEC 5, "Origins") ─────────────────────────────
+
+/** The five schemes whose URLs have a web origin. */
+const WEB = ['http:', 'https:', 'ws:', 'wss:', 'ftp:'];
+const APP_FORM = /^([a-z][a-z0-9+.-]*):\/\/([a-z0-9._-]+)(:([1-9][0-9]{0,4}))?$/;
+
+/** Is `s` written as an app origin: the form of SPEC 5, a port up to 65535, and not a scheme with a form of its own. */
+function isAppOrigin(s) {
+  const m = APP_FORM.exec(s);
+  if (!m) return false;
+  if (['file', 'blob', ...WEB.map((w) => w.slice(0, -1))].includes(m[1])) return false;
+  return m[4] === undefined || Number(m[4]) <= 65535;
+}
+
+/** The origin of a URL, by the paragraph of SPEC 5 that defines it. null: not a URL. */
+function originOfUrl(text) {
+  let u;
+  try {
+    u = new URL(text);
+  } catch {
+    return null;
+  }
+  if (WEB.includes(u.protocol)) return u.origin; // the web origin
+  if (u.protocol === 'file:') return 'file://';
+  if (u.protocol === 'blob:') {
+    try {
+      const inner = new URL(text.slice(text.indexOf(':') + 1));
+      return inner.protocol === 'http:' || inner.protocol === 'https:' ? inner.origin : 'null';
+    } catch {
+      return 'null';
+    }
+  }
+  // "the host between // and the next /, ? or # (credentials dropped, in lower case) and the port"
+  const m = /^[^:]+:\/\/([^/?#]*)/.exec(u.href);
+  if (!m) return 'null';
+  const candidate = `${u.protocol}//${m[1].split('@').pop().toLowerCase()}`;
+  return isAppOrigin(candidate) ? candidate : 'null';
+}
+
+/** Does an allowlist admit an origin, by the paragraph of SPEC 5 on entries. */
+function admitted(origin, entries) {
+  if (origin === 'null') return entries.includes('null');
+  if (origin === 'file://') return entries.includes('file://') || entries.includes('file:///');
+  const wildcard = (e) => /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/:@]+):\*$/.exec(e);
+  if (isAppOrigin(origin)) {
+    return entries.some((e) => {
+      const w = wildcard(e);
+      if (w) return origin === `${w[1]}://${w[2]}`.toLowerCase() || origin.startsWith(`${w[1]}://${w[2]}:`.toLowerCase());
+      return (e.endsWith('/') ? e.slice(0, -1) : e).toLowerCase() === origin;
+    });
+  }
+  // What is left has to be written as a web origin (no path, query or credentials) to match anything.
+  let o;
+  try {
+    o = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (!WEB.includes(o.protocol) || o.origin !== origin) return false;
+  return entries.some((e) => {
+    if (e === '*') return true;
+    const w = wildcard(e);
+    if (w) return o.protocol === `${w[1].toLowerCase()}:` && o.hostname === w[2].toLowerCase();
+    try {
+      const p = new URL(e);
+      return WEB.includes(p.protocol) && p.pathname === '/' && !p.search && !p.hash && !p.username && !p.password && p.origin === origin;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Does hello.surface.url have the connection's origin (the last sentence of that paragraph). */
+function urlOfOrigin(url, origin) {
+  const o = originOfUrl(url);
+  if (o === null) return false;
+  if (origin !== 'null') return o === origin;
+  return o === 'null' || o === 'file://' || isAppOrigin(o);
+}
+
+const urlCase = (url) => ({ url, origin: originOfUrl(url) });
+const allowCase = (origin, entries) => ({ origin, entries, expect: admitted(origin, entries) });
+const surfaceUrlCase = (origin, url) => ({ origin, url, expect: urlOfOrigin(url, origin) });
+
+const origins = {
+  title: 'Origins: of a URL, in an allowlist, of hello.surface.url',
+  spec: 'SPEC.md section 5, "Origins"',
+  rule: [
+    'a web origin is the serialised origin of an http:, https:, ws:, wss: or ftp: URL',
+    'every file: URL has the origin file://',
+    'blob: has the web origin of the http(s) URL after "blob:", else null',
+    'any other scheme: scheme://host[:port] from the text between // and the next /, ? or # (credentials dropped, lower case) when it fits the app-origin form, else null',
+    'entries: exact, scheme://host:* (web and app origins), * (web origins only); file://, an app origin and null only by an entry that names them',
+    'hello.surface.url has the connection origin when its origin equals it; a null connection takes any URL without a web origin',
+  ],
+  note: 'Computed here from the text of SPEC 5, with the WHATWG URL parser used for web origins only. A `urlOrigin` case whose origin is the JSON value null is not a URL; the string "null" is the opaque origin. The values for file: and app-scheme URLs do not come from a URL library: Node reports "null" for both, Chromium does not.',
+  urlOrigin: [
+    'http://localhost:5173/menu?x=1#top',
+    'https://Example.COM:443/a',
+    'http://127.0.0.1:80/',
+    'ws://127.0.0.1:7346/',
+    'wss://hub.example:8443/socket',
+    'ftp://files.example/pub',
+    'http://[::1]:8080/x',
+    'https://user:pw@example.com/',
+    'file:///C:/Users/me/app/index.html',
+    'file:///home/me/app/index.html',
+    'file://server/share/index.html',
+    'file://localhost/etc/hosts',
+    'app://notes/index.html',
+    'app://Notes/index.html#/settings',
+    'app://notes:8080/index.html?tab=1',
+    'app://user:pw@notes/index.html',
+    'app://notes',
+    'reins-probe://notes/page.html',
+    'chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html',
+    'vscode-webview://0a1b2c3d/index.html',
+    'app://notes:0/x',
+    'app://notes:65536/x',
+    'app://notes:080/x',
+    'app://no%74es/x',
+    'app://-notes/x',
+    // What Chromium reports for the default hosts of common Electron serving libraries.
+    'app://-/index.html',
+    'app://./index.html',
+    'app://notes./index.html',
+    'app://my_app/index.html',
+    'app://no tes/x',
+    'app:///index.html',
+    'app:notes/index.html',
+    'blob:http://localhost:5173/3f0c9c1e-6f5e-4d9b-9a44-0d6c6b0e8a11',
+    'blob:https://example.com/3f0c9c1e-6f5e-4d9b-9a44-0d6c6b0e8a11',
+    'blob:null/3f0c9c1e-6f5e-4d9b-9a44-0d6c6b0e8a11',
+    'blob:file:///C:/x/3f0c9c1e',
+    'data:text/html,<p>hi',
+    'about:blank',
+    'javascript:void(0)',
+    'not a url',
+    '',
+  ].map(urlCase),
+  allowed: [
+    // Web origins: what the allowlist did before the other forms were defined.
+    allowCase('http://localhost:5173', ['http://localhost:5173']),
+    allowCase('http://localhost:5173', ['http://localhost:5174']),
+    allowCase('https://localhost:5173', ['http://localhost:5173']),
+    allowCase('http://example.com', ['http://example.com:80']),
+    allowCase('http://example.com', ['http://example.com/']),
+    allowCase('http://example.com', []),
+    allowCase('http://localhost:3000', ['http://localhost:*']),
+    allowCase('http://localhost', ['http://localhost:*']),
+    allowCase('https://localhost:3000', ['http://localhost:*']),
+    allowCase('http://localhost.evil.com:3000', ['http://localhost:*']),
+    allowCase('https://anything.example', ['*']),
+    allowCase('ws://127.0.0.1:7346', ['*']),
+    allowCase('http://localhost:5173/path', ['*']),
+    allowCase('http://user@localhost:5173', ['http://localhost:5173']),
+    allowCase('not an origin', ['*']),
+    allowCase('http://localhost:5173', ['http://localhost:5173/path']),
+    // null
+    allowCase('null', ['*']),
+    allowCase('null', ['null']),
+    allowCase('null', ['file://', 'app://notes']),
+    // file://
+    allowCase('file://', ['*']),
+    allowCase('file://', ['file://']),
+    allowCase('file://', ['file:///']),
+    allowCase('file://', ['null']),
+    allowCase('file://', ['file://*', 'file://localhost', 'http://localhost:*']),
+    allowCase('file://server', ['file://', 'file://server', '*']),
+    allowCase('file:///C:/app/index.html', ['file://', '*']),
+    // app origins
+    allowCase('app://notes', ['*']),
+    allowCase('app://notes', ['app://notes']),
+    allowCase('app://notes', ['app://notes/']),
+    allowCase('app://notes', ['APP://Notes']),
+    allowCase('app://notes', ['app://other']),
+    allowCase('app://notes', ['app://notes:*']),
+    allowCase('app://notes:8080', ['app://notes:*']),
+    allowCase('app://notes:8080', ['app://notes']),
+    allowCase('app://notes', ['app://notes:8080']),
+    allowCase('app://notes', ['other://notes', 'app://notes.evil', 'null', 'file://']),
+    allowCase('app://notes.evil', ['app://notes:*']),
+    allowCase('app://Notes', ['app://notes', '*']),
+    allowCase('app://notes/index.html', ['app://notes', '*']),
+    allowCase('app://user@notes', ['app://notes', '*']),
+    allowCase('app://-', ['app://-']),
+    allowCase('app://-', ['*', 'app://.']),
+    allowCase('app://.', ['app://.']),
+    allowCase('app://notes.', ['app://notes']),
+    allowCase('chrome-extension://abcdefghijklmnopabcdefghijklmnop', ['*']),
+    allowCase('chrome-extension://abcdefghijklmnopabcdefghijklmnop', ['chrome-extension://abcdefghijklmnopabcdefghijklmnop']),
+  ],
+  surfaceUrl: [
+    surfaceUrlCase('http://localhost:5173', 'http://localhost:5173/menu'),
+    surfaceUrlCase('http://localhost:5173', 'http://localhost:5174/menu'),
+    surfaceUrlCase('http://localhost:5173', 'blob:http://localhost:5173/3f0c9c1e'),
+    surfaceUrlCase('file://', 'file:///C:/Users/me/app/index.html'),
+    surfaceUrlCase('file://', 'file://server/share/index.html'),
+    surfaceUrlCase('file://', 'app://notes/index.html'),
+    surfaceUrlCase('file://', 'http://localhost:5173/'),
+    surfaceUrlCase('app://notes', 'app://notes/index.html#/settings'),
+    surfaceUrlCase('app://notes', 'app://other/index.html'),
+    surfaceUrlCase('app://notes', 'app://notes:8080/index.html'),
+    surfaceUrlCase('app://notes', 'file:///C:/app/index.html'),
+    surfaceUrlCase('app://notes', 'https://notes/index.html'),
+    surfaceUrlCase('app://-', 'app://-/index.html'),
+    surfaceUrlCase('app://.', 'app://./index.html#/settings'),
+    surfaceUrlCase('app://-', 'app://./index.html'),
+    surfaceUrlCase('null', 'reins-plain://notes/page.html'),
+    surfaceUrlCase('null', 'file:///C:/app/index.html'),
+    surfaceUrlCase('null', 'data:text/html,<p>hi'),
+    surfaceUrlCase('null', 'blob:null/3f0c9c1e'),
+    surfaceUrlCase('null', 'http://localhost:5173/'),
+    surfaceUrlCase('null', 'blob:http://localhost:5173/3f0c9c1e'),
+    surfaceUrlCase('null', 'not a url'),
+  ],
+};
+
 // ───────────────────────────── write ─────────────────────────────
 
 const files = {
@@ -598,10 +1135,13 @@ const files = {
   'ui-delta.json': uiDelta,
   'methods.json': methods,
   'policy.json': policy,
+  'levels.json': levels,
+  'chat.json': chat,
   'errors.json': errors,
   'limits.json': limits,
   'manifest.json': manifest,
   'audit.json': audit,
+  'origins.json': origins,
 };
 
 const check = process.argv.includes('--check');

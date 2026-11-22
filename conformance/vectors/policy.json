@@ -3,7 +3,7 @@
   "generator": "conformance/tools/make-vectors.mjs",
   "title": "Policy profiles and action decisions",
   "spec": "SPEC.md section 12 table and \"Action decisions\"; strictness allow < confirm < deny (section 12 \"Two enforcement points\": the stricter decision)",
-  "note": "\"navigation: same origin\" is checked as a non-empty nav prefix list that admits a same-origin path; \"off\" as an empty list. \"user controls\" maps to human.pause and human.stop. \"a page inside a frame: refused\" is framed == false. The kiosk attach entry \"allow, with a provisioned agent\" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.",
+  "note": "\"navigation: same origin\" is checked as a non-empty nav prefix list that admits a same-origin path; \"off\" as an empty list. \"user controls\" maps to human.pause and human.stop. \"levels the person may set\" is human.levels as listed (kiosk lists none, and has no panel in which to choose one: its grants stay at ask) and \"the indicator opens the panel\" is human.panel. \"a page inside a frame: refused\" is framed == false. \"agents hear each other in the chat\" is chatRelay: `on` (always), `person` (once the person switches it on in the Chat tab) or `off` (never). The kiosk attach entry \"allow, with a provisioned agent\" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.",
   "profiles": {
     "open": {
       "attach": "allow",
@@ -18,7 +18,8 @@
         "ui",
         "cursor",
         "show",
-        "nav"
+        "nav",
+        "chat"
       ],
       "exposure": "auto",
       "coordinates": true,
@@ -27,7 +28,15 @@
       "controls": {
         "pause": true,
         "stop": true
-      }
+      },
+      "levels": [
+        "strict",
+        "ask",
+        "auto",
+        "bypass"
+      ],
+      "panel": true,
+      "chatRelay": "on"
     },
     "guarded": {
       "attach": "confirm",
@@ -42,7 +51,8 @@
         "ui",
         "cursor",
         "show",
-        "nav"
+        "nav",
+        "chat"
       ],
       "exposure": "auto",
       "coordinates": true,
@@ -51,7 +61,15 @@
       "controls": {
         "pause": true,
         "stop": true
-      }
+      },
+      "levels": [
+        "strict",
+        "ask",
+        "auto",
+        "bypass"
+      ],
+      "panel": true,
+      "chatRelay": "person"
     },
     "kiosk": {
       "attach": "allow",
@@ -73,7 +91,10 @@
       "controls": {
         "pause": true,
         "stop": false
-      }
+      },
+      "levels": [],
+      "panel": false,
+      "chatRelay": "off"
     }
   },
   "defaults": {
@@ -89,7 +110,8 @@
         "ui": 60,
         "cursor": 120,
         "show": 30,
-        "nav": 2
+        "nav": 2,
+        "chat": 10
       },
       "pointerRate": 4000
     },
@@ -105,7 +127,8 @@
         "ui": 40,
         "cursor": 60,
         "show": 20,
-        "nav": 1
+        "nav": 1,
+        "chat": 5
       },
       "pointerRate": 2000
     },
@@ -121,7 +144,8 @@
         "ui": 0,
         "cursor": 60,
         "show": 10,
-        "nav": 0
+        "nav": 0,
+        "chat": 0
       },
       "pointerRate": 2000
     }

@@ -37,21 +37,27 @@ const TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-const CSP =
-  "default-src 'self'; connect-src 'self' ws://127.0.0.1:7346 ws://localhost:7346; img-src 'self' data:; " +
-  "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-function argPort() {
-  const i = process.argv.indexOf('--port');
+function argValue(name) {
+  const i = process.argv.indexOf(`--${name}`);
   if (i !== -1 && process.argv[i + 1]) return process.argv[i + 1];
-  const eq = process.argv.find((a) => a.startsWith('--port='));
-  return eq ? eq.slice('--port='.length) : undefined;
+  const eq = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return eq ? eq.slice(name.length + 3) : undefined;
 }
-const port = Number(argPort() ?? process.env.PORT ?? 5173);
+const port = Number(argValue('port') ?? process.env.PORT ?? 5173);
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   console.error('invalid port');
   process.exit(1);
 }
+// The port of the hub the page dials (`--hub-port`, default 7346), for a hub started on another one.
+const hubPort = Number(argValue('hub-port') ?? process.env.REINS_HUB_PORT ?? 7346);
+if (!Number.isInteger(hubPort) || hubPort < 1 || hubPort > 65535) {
+  console.error('invalid hub port');
+  process.exit(1);
+}
+
+const CSP =
+  `default-src 'self'; connect-src 'self' ws://127.0.0.1:${hubPort} ws://localhost:${hubPort}; img-src 'self' data:; ` +
+  "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 function send(res, status, body, type = 'text/plain; charset=utf-8', head = false) {
   res.writeHead(status, {
@@ -110,6 +116,10 @@ const server = http.createServer(async (req, res) => {
       // No key provisioned: the page runs without one and the driver treats the hub as unverified.
     }
     return send(res, 200, `export default ${JSON.stringify(key)};
+`, TYPES['.js'], head);
+  }
+  if (pathname === '/hub.js') {
+    return send(res, 200, `export default ${JSON.stringify(`ws://127.0.0.1:${hubPort}`)};
 `, TYPES['.js'], head);
   }
   const file = extra.get(pathname) ?? resolvePublic(pathname);

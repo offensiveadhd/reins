@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- A page that is not the app. Loaded into a window that has the Reins preload, it asks
+     for that window's link, as any page there can, and puts the answer in its title, where
+     scripts/smoke-electron.mjs and scripts/smoke/electron-windows.cjs read it. -->
+<meta charset="utf-8">
+<title>ASKING</title>
+<p>Not the app: a page asking for the window's link.</p>
+<script>
+  const bridge = window.reinsElectron;
+  const out = { bridge: typeof bridge, unavailable: bridge ? bridge.unavailable : undefined };
+  const token = 'other-page-' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+  addEventListener('message', (ev) => {
+    if (ev.source !== window || !ev.data || ev.data.token !== token) return;
+    out.answer = ev.data.reins === 'port' ? (ev.ports[0] ? 'a port' : 'nothing') : 'refused: ' + ev.data.reason;
+    document.title = 'ANSWER ' + JSON.stringify(out);
+  });
+  try {
+    if (bridge && typeof bridge.connect === 'function') bridge.connect(token);
+  } catch (e) {
+    out.threw = String(e);
+  }
+  document.title = 'ASKED ' + JSON.stringify(out);
+</script>

@@ -25,6 +25,12 @@ import { startHub } from '@offensiveadhd/reins/hub';
 import type { Hub, HubOptions } from '@offensiveadhd/reins/hub';
 import { createReinsMcpServer } from '@offensiveadhd/reins/mcp';
 import type { ReinsMcpOptions } from '@offensiveadhd/reins/mcp';
+import { mainPortLink, preloadPath, reinsMain } from '@offensiveadhd/reins/electron';
+import type { ReinsMain, ReinsMainOptions } from '@offensiveadhd/reins/electron';
+import { electronLink } from '@offensiveadhd/reins/electron/renderer';
+import { exposeReins } from '@offensiveadhd/reins/electron/bridge';
+import { Cdp, adopt, debugEndpoint } from '@offensiveadhd/reins/electron/adopt';
+import type { AdoptOptions, Adoption } from '@offensiveadhd/reins/electron/adopt';
 
 const scopes: Scope[] = ['observe', 'act', 'cursor', 'show'];
 const key: string = randomToken(32);
@@ -72,3 +78,17 @@ async function hub(): Promise<void> {
 const failure: unknown = new ReinsError('E_BAD_ARGS', 'x');
 const policy: Policy | undefined = undefined;
 void [broker2, driver, driver2, agent, hub, failure, policy, isHandshakeError];
+
+// Electron: the main-process half takes what the app hands it from `electron`, by structure.
+function electronApp(ipcMain: ReinsMainOptions['ipcMain'], Channel: ReinsMainOptions['MessageChannelMain']): ReinsMain {
+  const main: ReinsMain = reinsMain({ ipcMain, MessageChannelMain: Channel, accept: (link, meta) => broker2.accept(link, meta) });
+  const preload: string = preloadPath;
+  const end: { host: string; port: number } = debugEndpoint('9222');
+  void [preload, end, mainPortLink, electronLink, exposeReins];
+  return main;
+}
+async function adopted(cdp: Cdp, pageSource: string): Promise<Adoption> {
+  const options: AdoptOptions = { cdp, pageSource, app: { id: 'notes', name: 'Notes' }, connect: { link: (link, page) => (broker2.accept(link, { origin: page.origin }), true) } };
+  return adopt(options);
+}
+void [electronApp, adopted];

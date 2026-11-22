@@ -22,13 +22,29 @@ export type Role = 'agent' | 'surface';
 // ───────────────────────────── scopes, risk, decisions ─────────────────────────────
 
 /** Canonical order. Scope lists on the wire are always sorted in this order. */
-export const SCOPES = ['observe', 'act', 'ui', 'cursor', 'show', 'nav'] as const;
+export const SCOPES = ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'] as const;
 export type Scope = (typeof SCOPES)[number];
 
 /** Risk tier an app assigns to each of its actions. */
 export type Risk = 'safe' | 'sensitive' | 'dangerous';
 /** Outcome of a policy check. Strictness order: allow < confirm < deny. */
 export type Decision = 'allow' | 'confirm' | 'deny';
+
+/**
+ * How much the person is asked about one agent's actions, least to most permissive. The
+ * person picks it per grant, in the driver's panel; every grant starts at `ask`.
+ *
+ *   strict  every action asks, also one the policy allows
+ *   ask     the policy decides: `confirm` asks
+ *   auto    nothing asks, except an action whose risk is `dangerous`
+ *   bypass  nothing asks
+ *
+ * No level relaxes a policy `deny`. See `decideAct` and SPEC section 12.
+ */
+export const LEVELS = ['strict', 'ask', 'auto', 'bypass'] as const;
+export type Level = (typeof LEVELS)[number];
+/** The level every grant starts at. */
+export const DEFAULT_LEVEL: Level = 'ask';
 
 // ───────────────────────────── errors ─────────────────────────────
 
@@ -105,6 +121,8 @@ export const MAX_VIEWS = 64;
 export const MAX_RESULT_BYTES = 32_768;
 export const MAX_NAME_CHARS = 120;
 export const MAX_VALUE_CHARS = 200;
+/** Grants a surface holds at once. A further `attach` is refused with `E_BUSY` (SPEC 8). */
+export const MAX_SURFACE_SESSIONS = 32;
 /** Action, view and state names: dot-separated lowercase identifiers, at most 64 chars. */
 export const NAME_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
 /** The only colour syntax an agent may send (cursor colour). */
@@ -194,6 +212,17 @@ export interface Policy {
   framed: boolean;
   /** Same-origin path prefixes `nav.go` may open. Empty means navigation is off. */
   nav: string[];
+  /**
+   * Chat: who decides whether the agents in a page's room hear each other. The person sees
+   * every message in any case, and every agent in the room hears the person.
+   *   `off`     no agent hears another.
+   *   `person`  no agent hears another until the person switches "Agents can hear each
+   *             other" on in the Chat tab, for the agents the tab names at that moment.
+   *   `on`      every agent in the room hears the others.
+   * A hub's policy holds the same field and the stricter of the two applies (`off` before
+   * `person` before `on`). In a policy file `true` reads as `on` and `false` as `off`.
+   */
+  chatRelay: ChatRelay;
   /** Max requests per second, per agent per surface, by scope. Enforced by the hub. */
   rates: Record<Scope, number>;
   /** Max pointer-stream points per second. Enforced by the hub. */
@@ -209,6 +238,14 @@ export interface Policy {
     pause: boolean;
     /** Show a Stop control that revokes the grant. */
     stop: boolean;
+    /**
+     * Levels the person may switch a grant to. `strict` and `ask` are always available, listed
+     * or not: neither lets an agent do more. A hub's list caps a surface's: the person is
+     * offered `auto` and `bypass` only where both list them.
+     */
+    levels: Level[];
+    /** The indicator opens the permissions panel (levels, per-action rules, scope switches, activity). */
+    panel: boolean;
   };
   consent: {
     /** A prompt nobody answers is a refusal after this long. */
@@ -221,7 +258,9 @@ export interface Policy {
 /** A profile name, or a profile plus overrides. Nested objects merge one level deep. */
 export type PolicyInput =
   | PolicyProfile
-  | (Partial<Omit<Policy, 'human' | 'consent' | 'risk' | 'rates'>> & {
+  | (Partial<Omit<Policy, 'human' | 'consent' | 'risk' | 'rates' | 'chatRelay'>> & {
+      /** `true` is `on` and `false` is `off`: what policies written before the three values hold. */
+      chatRelay?: ChatRelay | boolean;
       human?: Partial<Policy['human']>;
       consent?: Partial<Policy['consent']>;
       risk?: Partial<Policy['risk']>;
@@ -236,7 +275,7 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
   // Local development: everything reachable, risky actions still ask.
   open: {
     profile: 'open',
-    scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'],
+    scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'],
     attach: 'allow',
     risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'confirm' },
     actions: {},
@@ -245,17 +284,18 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     coordinates: true,
     framed: false,
     nav: ['/'],
-    rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2 },
+    chatRelay: 'on',
+    rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2, chat: 10 },
     pointerRate: 4000,
     ttlMs: 8 * HOUR,
     idleMs: 30 * MIN,
-    human: { yieldMs: 600, pause: true, stop: true },
+    human: { yieldMs: 600, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true },
     consent: { timeoutMs: 60_000, remember: 'session' },
   },
   // Default for a person's own browser: the user approves every attach and every sensitive action.
   guarded: {
     profile: 'guarded',
-    scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'],
+    scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'],
     attach: 'confirm',
     risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'deny' },
     actions: {},
@@ -264,11 +304,13 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     coordinates: true,
     framed: false,
     nav: ['/'],
-    rates: { observe: 20, act: 20, ui: 40, cursor: 60, show: 20, nav: 1 },
+    // Who hears whom is the person's choice: agents hear each other once the person says so.
+    chatRelay: 'person',
+    rates: { observe: 20, act: 20, ui: 40, cursor: 60, show: 20, nav: 1, chat: 5 },
     pointerRate: 2000,
     ttlMs: 2 * HOUR,
     idleMs: 15 * MIN,
-    human: { yieldMs: 800, pause: true, stop: true },
+    human: { yieldMs: 800, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true },
     consent: { timeoutMs: 60_000, remember: 'never' },
   },
   // Unattended station: a fixed allowlist, no synthetic input, no navigation, nobody to ask.
@@ -283,11 +325,14 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     coordinates: false,
     framed: false,
     nav: [],
-    rates: { observe: 20, act: 10, ui: 0, cursor: 60, show: 10, nav: 0 },
+    // A kiosk grants no `chat` scope: its allowlist stays what it was, and nothing is relayed.
+    chatRelay: 'off',
+    rates: { observe: 20, act: 10, ui: 0, cursor: 60, show: 10, nav: 0, chat: 0 },
     pointerRate: 2000,
     ttlMs: 8 * HOUR,
     idleMs: 5 * MIN,
-    human: { yieldMs: 400, pause: true, stop: false },
+    // A kiosk visitor is not the owner: no level to switch, no panel to open.
+    human: { yieldMs: 400, pause: true, stop: false, levels: [], panel: false },
     consent: { timeoutMs: 30_000, remember: 'never' },
   },
 };
@@ -387,6 +432,66 @@ export interface Observation {
   paused?: boolean;
 }
 
+// ───────────────────────────── chat ─────────────────────────────
+
+/** Who said a chat message: the person at the page, or an attached agent (its session id and display name). */
+export type ChatFrom = { kind: 'person' } | { kind: 'agent'; id: string; name: string };
+
+/** `policy.chatRelay`, strictest first. */
+export const CHAT_RELAY = ['off', 'person', 'on'] as const;
+export type ChatRelay = (typeof CHAT_RELAY)[number];
+
+/**
+ * `to: "person"`: an agent's message for the person alone. No agent is sent it, whatever the
+ * room relays. No hub hands out this word as a session id.
+ */
+export const CHAT_TO_PERSON = 'person';
+
+/** One message of a page's chat room. */
+export interface ChatMessage {
+  /**
+   * Counts up from 1 on each page load, for each agent, over the messages that agent may
+   * read: one agent's ids say nothing about what was said to others, and they go on counting
+   * when its grant is replaced. A label for `chat.read {since}`, nothing more.
+   */
+  id: number;
+  from: ChatFrom;
+  /** 1 to CHAT_MAX_TEXT characters, trimmed. Data wherever it is shown or handed to a model. */
+  text: string;
+  /** When the surface took the message, epoch milliseconds. */
+  ts: number;
+  /**
+   * The agent session the message is addressed to, or `person` (CHAT_TO_PERSON) on an agent's
+   * message for the person alone. Absent: everyone in the room who hears the speaker.
+   */
+  to?: string;
+}
+
+export interface ChatReadResult {
+  /** Oldest first. */
+  messages: ChatMessage[];
+  /** Pass as `since` to read what came after. */
+  next: number;
+}
+
+/** What an agent says it is doing, shown next to its name in the chat tab. */
+export const CHAT_STATES = ['idle', 'thinking', 'working'] as const;
+export type ChatState = (typeof CHAT_STATES)[number];
+
+/** Longest chat message, in characters, after trimming. */
+export const CHAT_MAX_TEXT = 4000;
+/** Longest status note, in characters, after white space is collapsed. */
+export const CHAT_MAX_NOTE = 80;
+/** Messages a room keeps. Beyond it the oldest goes. */
+export const CHAT_TRANSCRIPT_MAX = 200;
+/** `chat.read`: messages in one answer, by default and at most. */
+export const CHAT_READ_DEFAULT = 20;
+export const CHAT_READ_MAX = 50;
+/** `chat.read`: an answer takes no further message once its messages hold this many bytes of JSON. */
+export const CHAT_READ_BYTES = 131_072;
+/** A status other than `idle` reads `idle` again when it was not renewed for this long. */
+export const CHAT_STATUS_TTL_MS = 120_000;
+
 // ───────────────────────────── methods ─────────────────────────────
 
 export const UI_KEYS = ['Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'] as const;
@@ -435,13 +540,34 @@ export interface AgentMethods {
   'show.clear': { p: OnSurface<object>; r: Record<string, never> };
   // scope `nav`
   'nav.go': { p: OnSurface<{ url: string }>; r: Record<string, never> };
+  // scope `chat`: the room in the page's panel, between the person and the attached agents
+  // `to`: another agent's session id, or `person` for the person alone. Only `text` and `to` are forwarded.
+  'chat.say': { p: OnSurface<{ text: string; to?: string }>; r: { id: number } };
+  'chat.read': { p: OnSurface<{ since?: number; max?: number }>; r: ChatReadResult };
+  'chat.status': { p: OnSurface<{ state: ChatState; note?: string }>; r: Record<string, never> };
 }
 export type AgentMethod = keyof AgentMethods;
 
+/**
+ * What the person tightened for an agent before, and that stays for a new grant of the same
+ * agent (SPEC section 8, "What the person tightened stays"): the level `strict`, the rules
+ * `confirm` and `deny`, and the scopes they switched off. Never anything that lets an agent do
+ * more: no `auto`, no `bypass`, no rule `allow`.
+ */
+export interface KeptSettings {
+  level?: 'strict';
+  rules?: Record<string, 'confirm' | 'deny'>;
+  /** Scopes that were granted and are switched off. */
+  off?: Scope[];
+}
+
 export interface AttachResult {
+  /** `grant.scopes` holds the scopes in force: those granted, without the ones that stay switched off. */
   grant: Grant;
   surface: SurfaceInfo;
   manifest: Manifest;
+  /** The grant starts with these, which the person set for this agent before; absent when there are none. */
+  kept?: KeptSettings;
 }
 
 /** Methods the hub answers itself. Everything else in AgentMethods is forwarded. */
@@ -468,17 +594,47 @@ export const METHOD_SCOPE: Readonly<Record<string, Scope>> = {
   'show.view': 'show',
   'show.clear': 'show',
   'nav.go': 'nav',
+  'chat.say': 'chat',
+  'chat.read': 'chat',
+  'chat.status': 'chat',
 };
 
-/** Methods that stay available while the human has paused control. */
-export const READ_ONLY_METHODS: readonly string[] = ['observe', 'read', 'state.get', 'sub', 'unsub'];
+/** Methods that change nothing: served while the human has paused control and while a consent prompt is up. */
+export const READ_ONLY_METHODS: readonly string[] = ['observe', 'read', 'state.get', 'sub', 'unsub', 'chat.read'];
+
+/**
+ * Methods that put words in the chat tab and change nothing else. They are served while
+ * control is paused, so that an agent can still answer the person. While a consent prompt is
+ * up they are refused with `E_BUSY`, like every method that is not read-only: nothing talks
+ * over a decision.
+ */
+export const CHAT_SPEAK_METHODS: readonly string[] = ['chat.say', 'chat.status'];
 
 /**
  * Requests the hub sends to a surface. Forwarded agent methods arrive with the same
- * name and params minus `s`, with `ag` set on the frame. These three exist only on this leg.
+ * name and params minus `s`, with `ag` set on the frame. The ones below exist only on this leg.
  */
 export interface SurfaceMethods {
-  attach: { p: { agent: AgentInfo; scopes: Scope[]; reason?: string }; r: { scopes: Scope[]; ttlMs: number } };
+  /**
+   * `levels` is the hub policy's `human.levels`: the surface offers the person only what both
+   * sides list. `decisions` is the hub policy's decision for each action of the surface's
+   * manifest, by name: which actions the hub confirms (`c:1`) and which it refuses. A surface
+   * that gets none assumes the hub may confirm any action. `cred` is the id of the agent's
+   * credential: what the hub knows of who the agent is, whatever session id or name it has
+   * this time. A surface that gets none cannot tell one agent from another. In the answer,
+   * `scopes` are the scopes granted and `kept` is what stays of the person's earlier settings.
+   */
+  attach: {
+    p: { agent: AgentInfo; scopes: Scope[]; reason?: string; levels?: Level[]; decisions?: Record<string, Decision>; chatRelay?: ChatRelay; cred?: string };
+    r: { scopes: Scope[]; ttlMs: number; kept?: KeptSettings };
+  };
+  /**
+   * The hub did not relay a message of the person to the agent `ag` names (its budget for that
+   * agent was used up, the audit log could not take the record, or the frame did not fit).
+   * `id` is the id the message has for that agent. The surface shows the message as not
+   * delivered to it. Sent for messages of the person only.
+   */
+  'chat.undelivered': { p: { id: number }; r: Record<string, never> };
   detach: { p: { why: 'agent' | 'hub' | 'expired' }; r: Record<string, never> };
   'stream.open': { p: { kind: 'pointer'; ch: number }; r: { credit: number } };
   'stream.close': { p: { ch: number }; r: Record<string, never> };
@@ -486,9 +642,9 @@ export interface SurfaceMethods {
 
 // ───────────────────────────── events ─────────────────────────────
 
-export const TOPICS = ['ui', 'state', 'user', 'nav', 'grant', 'surface'] as const;
+export const TOPICS = ['ui', 'state', 'user', 'nav', 'grant', 'surface', 'chat'] as const;
 export type Topic = (typeof TOPICS)[number];
-/** Topics an agent opts into with `sub`. `grant` and `surface` are always delivered. */
+/** Topics an agent opts into with `sub`. `grant`, `surface` and `chat` are always delivered. */
 export const SUBSCRIBABLE_TOPICS: readonly Topic[] = ['ui', 'state', 'user', 'nav'];
 
 export interface EventPayloads {
@@ -496,12 +652,29 @@ export interface EventPayloads {
   ui: { rev: number };
   /** RFC 7396 merge patch against the value this agent last received for `name`. */
   state: { name: string; patch: unknown };
-  user: { kind: 'override' | 'pause' | 'resume' };
+  /**
+   * `override`, `pause`, `resume`: what the person is doing on the page. `level`, `rule` and
+   * `relay` are what the person set for one agent in the panel, always sent with `ag`: the
+   * level of its grant, a rule for one action (`d` null when the rule was removed), and
+   * whether the person lets it hear, and be heard by, the other agents in the chat they
+   * switched on (`policy.chatRelay` is `person`).
+   */
+  user: { kind: 'override' | 'pause' | 'resume' } | { kind: 'level'; level: Level } | { kind: 'rule'; a: string; d: Decision | null } | { kind: 'relay'; on: boolean };
   nav: { url: string; title: string };
-  /** Surface to hub: the human pressed Stop (`revoked`). Hub to agent: `revoked` or `expired`. */
-  grant: { kind: 'revoked' | 'expired' };
+  /**
+   * Surface to hub: the human pressed Stop (`revoked`), or switched scopes of one grant off
+   * or back on (`scopes`, with `ag`, the scopes now in force). Hub to agent: `revoked`,
+   * `expired`, or `scopes` with the scopes the grant now carries.
+   */
+  grant: { kind: 'revoked' | 'expired' } | { kind: 'scopes'; scopes: Scope[] };
   /** Hub to every agent. */
   surface: { kind: 'added' | 'gone' | 'changed'; surface: SurfaceInfo };
+  /**
+   * One message of the page's chat room, for the one agent named by `ag`: the person's, or
+   * another agent's where the room relays those. Never the agent's own. `id` is the id the
+   * message has for that agent.
+   */
+  chat: ChatMessage;
 }
 
 // ───────────────────────────── text frames ─────────────────────────────

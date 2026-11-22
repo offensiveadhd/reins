@@ -4,8 +4,13 @@
 import { canonicalJson, hmacSha256, sha256, timingSafeEqual } from '@reins/core';
 import type { Role } from '@reins/core';
 
-/** `audit` records are about the log itself (`outcome: "lost"`). */
-export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.end' | 'request' | 'stream' | 'audit';
+/**
+ * `audit` records are about the log itself (`outcome: "lost"`). `person` records are what
+ * the person did for one agent on the page: set its level, a rule for one action or its
+ * scopes, let it hear the other agents in the chat, or sent it a chat message. `chat` records
+ * are relays of one agent's words to another that the hub dropped.
+ */
+export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.end' | 'request' | 'stream' | 'audit' | 'person' | 'chat';
 
 /**
  * One audit record. `hash = sha256(prev + "\n" + canonicalJson(record without hash))`,
@@ -24,6 +29,29 @@ export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.
  * 20 failed connections per second overall), the excess is counted and summarised by one
  * record with `outcome: "suppressed"` and `count`. Records that could not be queued while
  * the sink was failing are summarised the same way with `outcome: "lost"`.
+ *
+ * A `person` record has `method` `level`, `rule` or `scopes`, the agent and the surface, and
+ * `value`: the level, the rule's decision (`none` when the rule was removed, with the action
+ * name in `action`), or the scopes now in force separated by spaces (`none` for no scope).
+ * Its `outcome` is `ok`, or `refused` when the hub's policy does not offer what was reported
+ * and the hub ended the grant. More than 20 a second per surface are summarised as
+ * `suppressed`.
+ *
+ * Chat is recorded without its text. A `chat.say` request is an audited request like `act`:
+ * `args` is the digest of the canonical JSON of `{text}` (with `to` when it has one), the
+ * text as the room keeps it, and `chars` is the length of that text. Nothing else the agent
+ * sent with the request is in the digest, or forwarded. A message of the person that the hub
+ * relays to an agent is a `person` record with `method` `chat`, that agent, `chars`, and
+ * `args`, a digest of the same shape: one text gives one digest, whoever said it. A message
+ * of the person the hub did not relay is a `person` record with `method` `chat` and the
+ * reason as `outcome` (`E_RATE`, `E_INTERNAL`, `E_TOO_LARGE`), bounded like the other
+ * `person` records. `relay` is the `method` of the `person` record written when the person
+ * lets an agent hear the others in the chat (`value` `on`) or no longer does (`off`).
+ *
+ * A `chat` record (`method` `relay`, `outcome` `dropped`, `agent` the one that spoke) is a
+ * relay of an agent's words to another agent that the hub dropped because the surface sent
+ * more of them than that agent's `chat` rate lets it say. More than 20 a second per surface
+ * are summarised as `suppressed`.
  */
 export interface AuditRecord {
   seq: number;
@@ -41,8 +69,12 @@ export interface AuditRecord {
   /** Connection records of agents: the credential id the agent named. */
   kid?: string;
   method?: string;
-  /** `act` only: the action name. */
+  /** `act`, and `person` records of a rule: the action name. */
   action?: string;
+  /** `person` records: the level, the rule's decision, or the scopes in force. */
+  value?: string;
+  /** `chat.say` requests and `person` records of a chat message: the length of the text in characters. */
+  chars?: number;
   /** `ok`, an error code, or for `grant.end` the reason the grant ended. */
   outcome: string;
   /** base64url HMAC-SHA256 under the audit key (SHA-256 without one) of the canonical JSON of the request params (without `s`). */

@@ -9,7 +9,8 @@
     "ui",
     "cursor",
     "show",
-    "nav"
+    "nav",
+    "chat"
   ],
   "note": "scope null means the method needs no grant scope. `takesSurface` follows \"All but the first two and stream.close take s\". `hub` marks HUB_METHODS, which section 6 lists.",
   "methods": [
@@ -146,6 +147,24 @@
       "hub": false
     },
     {
+      "m": "chat.say",
+      "scope": "chat",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "chat.read",
+      "scope": "chat",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
+      "m": "chat.status",
+      "scope": "chat",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
       "m": "stream.open",
       "scope": "cursor",
       "takesSurface": true,
@@ -159,13 +178,21 @@
     }
   ],
   "readOnly": {
-    "note": "READ_ONLY_METHODS as listed in SPEC.md section 9, \"Pause\".",
+    "note": "READ_ONLY_METHODS as listed in SPEC.md section 9, \"Pause\": served while control is paused and while a consent prompt is up.",
     "methods": [
       "observe",
       "read",
       "state.get",
       "sub",
-      "unsub"
+      "unsub",
+      "chat.read"
+    ]
+  },
+  "chatSpeak": {
+    "note": "CHAT_SPEAK_METHODS of SPEC.md section 9, \"Pause\" and \"Prompt up\": served while control is paused, refused with E_BUSY while a consent prompt is up.",
+    "methods": [
+      "chat.say",
+      "chat.status"
     ]
   },
   "capScopes": [
@@ -237,6 +264,36 @@
       "expect": [
         "observe",
         "cursor"
+      ]
+    },
+    {
+      "requested": [
+        "chat",
+        "observe",
+        "nav"
+      ],
+      "caps": [],
+      "expect": [
+        "observe",
+        "nav",
+        "chat"
+      ]
+    },
+    {
+      "requested": [
+        "chat",
+        "observe"
+      ],
+      "caps": [
+        [
+          "observe",
+          "act",
+          "cursor",
+          "show"
+        ]
+      ],
+      "expect": [
+        "observe"
       ]
     }
   ]

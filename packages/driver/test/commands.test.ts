@@ -281,12 +281,15 @@ describe('cursor', () => {
     expect(await h.req('cursor.move', { to: '#go', ms: 10 })).toEqual({ x: 0, y: 0 });
   });
 
-  it('cursor.set validates colour and label and applies them as text and a custom property', async () => {
+  it('cursor.set validates colour and label and applies them as text and through the CSSOM, never as a custom property', async () => {
     h = await connectVerified();
     await h.attach();
     expect(await h.req('cursor.set', { visible: true, label: '<img src=x onerror=alert(1)>', color: '#ff8800' })).toEqual({});
     const { host, root } = overlay();
-    expect(host.style.getPropertyValue('--reins-cursor')).toBe('#ff8800');
+    // On the cursor's own elements: the overlay reads no custom property, which a page could set or register.
+    expect((root.querySelector('.chip') as HTMLElement).style.getPropertyValue('background')).toBe('#ff8800');
+    expect((root.querySelector('.cursor path') as SVGElement).style.getPropertyValue('fill')).toBe('#ff8800');
+    expect(host.style.getPropertyValue('--reins-cursor')).toBe('');
     expect(root.querySelector('.chip')!.textContent).toBe('<img src=x onerror=alert(1)>');
     expect(root.querySelector('img')).toBeNull();
     for (const color of ['red', 'url(x)', '#12345', '#ff8800;background:red', 'var(--x)']) expect(await code(h.req('cursor.set', { color }))).toBe('E_BAD_ARGS');

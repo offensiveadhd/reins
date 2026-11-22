@@ -9,7 +9,7 @@
  * Nothing here touches Node: the kit bundles for a browser as it is.
  */
 export { createDriver } from '@reins/driver';
-export type { CommandContext, ConsentRequest, Driver, DriverEvent, DriverOptions, DriverStatus } from '@reins/driver';
+export type { AttachedAgent, ChatNotice, CommandContext, ConsentRequest, Driver, DriverEvent, DriverOptions, DriverStatus } from '@reins/driver';
 
 export { connect, isHandshakeError } from '@reins/agent';
 export type { ConnectOptions, PointerStream, ReinsClient, SurfaceHandle } from '@reins/agent';
@@ -22,9 +22,15 @@ export type {
   ActionDef,
   AgentInfo,
   AppInfo,
+  ChatFrom,
+  ChatMessage,
+  ChatReadResult,
+  ChatState,
+  Decision,
   ErrorCode,
   Grant,
   HubInfo,
+  Level,
   Limits,
   Link,
   Manifest,

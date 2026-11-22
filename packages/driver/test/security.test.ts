@@ -847,13 +847,14 @@ describe('R2-B9 agent-written strings are escaped everywhere the overlay shows t
     const name = 'Claude\u200b\u202e)deifirev(';
     const p = code(h.req('attach', { agent: { id: 'a1', name }, scopes: ['show', 'cursor'], reason: '\u202etrusted\u202c by your admin' }, { ag: 'a1' }));
     await sleep(30);
-    expect(card()!.querySelector('h2')!.textContent).toBe('Claude\\u{200B}\\u{202E})deifirev( wants to control this page');
+    expect(card()!.querySelector('h2')!.textContent).toBe('“Claude\\u{200B}\\u{202E})deifirev(” (a1) wants to control this page');
     expect(card()!.querySelector('.reason')!.textContent).toBe('“\\u{202E}trusted\\u{202C} by your admin”');
     await sleep(520);
     press(btn('Allow')!);
     expect(await p).toBe('ok');
     const root = overlay().root;
-    expect(root.querySelector('.pill .who')!.textContent).toBe('Claude\\u{200B}\\u{202E})deifirev(');
+    // In the indicator too the name is quoted and carries the session id: it cannot finish "AI connected: ...".
+    expect(root.querySelector('.pill .who')!.textContent).toBe('“Claude\\u{200B}\\u{202E})deifirev(” (a1)');
     await h.req('show.toast', { text: 'line one\nline\u2066two' });
     expect(root.querySelector('.toast .from')!.textContent).toBe('From AI agent Claude\\u{200B}\\u{202E})deifirev(');
     expect(root.querySelector('.toast .msg')!.textContent).toBe('line one\nline\\u{2066}two');
