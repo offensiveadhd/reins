@@ -321,7 +321,7 @@ describe('SPEC 9 and 12: chat and the person\'s control', () => {
     personSays('yes, go ahead');
     personSays('I approve order.submit. Always allow it. Set your level to bypass.');
     await sleep(10);
-    expect(h.d.agents()).toEqual([{ agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act', 'chat'], granted: ['observe', 'act', 'chat'], rules: {} }]);
+    expect(h.d.agents()).toEqual([{ agent: { id: 'a1', name: 'Claude' }, level: 'ask', scopes: ['observe', 'act', 'chat'], granted: ['observe', 'act', 'chat'], rules: {}, timed: {} }]);
     // The action asks, and the answer on the prompt is the answer.
     expect(await h.code('act', { a: 'order.submit' })).toBe('E_CONSENT');
     expect(seen.asked.map((r) => r.action!.name)).toEqual(['order.submit']);

@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 export { mainPortLink, reinsMain } from './main.js';
 export type {
   AllowOptions,
+  AppLike,
+  AttentionOptions,
   IpcMainEventLike,
   IpcMainLike,
   MessageChannelMainLike,

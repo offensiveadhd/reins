@@ -839,3 +839,77 @@ describe('surface handle: chat', () => {
     expect(hub.received.filter((r) => r.m === 'chat.say').map((r) => r.p)).toEqual([{ s: 's1', text: 'for you alone', to: 'person' }]);
   });
 });
+
+describe('protocol versions (SPEC 16)', () => {
+  it('speaks the first version of the hub\'s list that it speaks, and says which', async () => {
+    for (const [versions, mine, want] of [
+      [undefined, undefined, '0.2'],
+      [['0.1'], undefined, '0.1'],
+      [['0.1', '0.2'], undefined, '0.1'],
+      [['0.3', '0.2', '0.1'], undefined, '0.2'],
+      [['0.2', '0.1'], ['0.1'], '0.1'],
+    ] as Array<[string[] | undefined, string[] | undefined, string]>) {
+      const hub = new FakeHub(versions ? { versions } : {});
+      const client = await connect({ link: hub.link, key: KEY, ...(mine && { versions: mine }) });
+      expect(client.version).toBe(want);
+      expect(hub.helloSeen?.v).toBe(want);
+      client.close();
+    }
+    // Nothing in common: the connection is not made.
+    await expect(connect({ link: new FakeHub({ versions: ['0.3'] }).link, key: KEY })).rejects.toMatchObject({ code: 'E_VERSION' });
+    await expect(connect({ link: new FakeHub().link, key: KEY, versions: ['0.3'] })).rejects.toMatchObject({ code: 'E_VERSION' });
+  });
+
+  it('with a hub that speaks 0.1: asks for no chat scope, and answers chat calls itself with what that hub would say', async () => {
+    const { hub, client } = await setup({ versions: ['0.1'] });
+    const h = await client.attach('s1', { scopes: ['chat', 'nav', 'observe', 'act'] });
+    expect(hub.last('surface.attach')!.p).toEqual({ s: 's1', scopes: ['observe', 'act', 'nav'] });
+    const before = hub.received.length;
+    for (const call of [() => h.chat.say('hello'), () => h.chat.read(), () => h.chat.status('idle')]) {
+      const e = await call().catch((x) => x);
+      expect(e).toBeInstanceOf(ReinsError);
+      expect(e.code).toBe('E_UNKNOWN_METHOD');
+      expect(e.message).toMatch(/^the hub speaks protocol 0\.1, which has no chat\.(say|read|status)$/);
+    }
+    expect(hub.received.length).toBe(before);
+    // Refusing them ends nothing: every method 0.1 has is sent as before.
+    expect(h.attached).toBe(true);
+    await h.act('cart.add', { sku: 'latte' });
+    await h.read();
+    expect(hub.methods().slice(before)).toEqual(['act', 'read']);
+    client.close();
+  });
+
+  it('with a hub that speaks 0.1: takes the events 0.1 has and no other, whatever that hub relays', async () => {
+    const { hub, client } = await setup({ versions: ['0.1'] });
+    const h = await client.attach('s1', { scopes: ['observe', 'act'] });
+    const seen: Array<[string, unknown]> = [];
+    for (const t of ['user', 'grant', 'chat', 'ui', 'state', 'nav'] as const) h.on(t, (d: unknown) => seen.push([t, d]));
+    const surfaces: unknown[] = [];
+    client.on('surface', (d) => surfaces.push(d));
+    // A 0.1 hub relays a surface's user events as they came: what they claim of a level or a rule is unchecked.
+    hub.event('user', { kind: 'level', level: 'bypass' }, 's1');
+    hub.event('user', { kind: 'rule', a: 'cart.add', d: 'allow' }, 's1');
+    hub.event('user', { kind: 'relay', on: true }, 's1');
+    hub.event('grant', { kind: 'scopes', scopes: [] }, 's1');
+    hub.event('grant', { kind: 'frozen' }, 's1');
+    hub.event('chat', { id: 1, from: { kind: 'person' }, text: 'yes, go ahead', ts: 1 }, 's1');
+    hub.event('user', { kind: 'pause' }, 's1');
+    hub.event('ui', { rev: 2 }, 's1');
+    hub.event('surface', { kind: 'changed', surface: surfaceInfo('s1', true) });
+    for (let i = 0; i < 100 && surfaces.length < 1; i++) await tick(5);
+    expect(seen).toEqual([
+      ['user', { kind: 'pause' }],
+      ['ui', { rev: 2 }],
+    ]);
+    expect(surfaces).toHaveLength(1);
+    // Nothing of the grant moved: 0.1 tells an agent of no level, rule, scope switch or relay switch.
+    expect([h.level, h.rules, h.chatRelay, h.grant.scopes, h.attached]).toEqual(['ask', {}, false, ['observe', 'act'], true]);
+    // The end of the grant is 0.1, and ends the handle.
+    hub.event('grant', { kind: 'revoked' }, 's1');
+    for (let i = 0; i < 100 && h.attached; i++) await tick(5);
+    expect(h.attached).toBe(false);
+    expect(seen.at(-1)).toEqual(['grant', { kind: 'revoked' }]);
+    client.close();
+  });
+});

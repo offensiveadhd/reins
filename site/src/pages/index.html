@@ -4,7 +4,7 @@
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <p class="eyebrow">An open protocol · version 0.1</p>
+        <p class="eyebrow">An open protocol · version {{fact name="protocol"}}</p>
         <h1 id="hero-title">Let an AI agent drive your web app. <span class="hl">You hold the reins.</span></h1>
         <p class="lede">Reins is a protocol, and a reference implementation, for letting an AI agent drive a web app that is running in a browser tab. The agent reads the screen as a compact tree, calls the app's own actions, moves a visible cursor and puts data in front of the person. The app decides what an agent may do, the person watches and can stop it, and a kiosk can lock it down to a fixed allowlist.</p>
         <p class="btn-row">
@@ -12,7 +12,7 @@
           <a class="btn" href="{{root}}wiki/start/what-is-reins.html">Read the wiki</a>
           <a class="btn btn-quiet" href="{{repo}}">{{icon name="github"}} GitHub</a>
         </p>
-        <p class="hero-meta">Protocol 0.1, package 0.1.0, Apache-2.0. A first version: the wire format may change before 1.0.</p>
+        <p class="hero-meta">Protocol {{fact name="protocol"}}, package {{fact name="package"}}, Apache-2.0. The hub speaks {{fact name="versions"}}, so a peer on the older version needs no change; the wire format may change before 1.0.</p>
       </div>
 
       <figure class="stage" data-rein-stage>
@@ -40,21 +40,21 @@
     <div class="wrap">
       <header class="section-head">
         <p class="eyebrow">See it run</p>
-        <h2 id="film-title">One real session, thirty seconds</h2>
-        <p>One real session of the Brew Kiosk demo in the repository, recorded in Chromium. The agent works through the hub, and Allow, Pause, Resume and Stop are real clicks. The film and the stills were recorded before the panel existed: today the indicator's text opens it, and the card for an action has a third button, “Always allow”. The <a href="{{root}}playground.html">playground</a> runs the current driver.</p>
+        <h2 id="film-title">One real session, forty-five seconds</h2>
+        <p>One real session of the Brew Kiosk demo in the repository, recorded in Chromium for protocol 0.2. The agent works through the hub, and Allow, Later, Review and Stop are real clicks, made with a person's care: a button that lets the agent do more is pressed only once it is armed. The <a href="{{root}}playground.html">playground</a> runs the same driver in this tab.</p>
       </header>
       <figure class="film">
         <video controls playsinline preload="none" width="1920" height="1080" poster="{{root}}assets/film-poster.jpg" aria-describedby="film-desc">
           <source src="{{media src="docs/media/reins-demo.mp4"}}" type="video/mp4">
         </video>
-        <figcaption id="film-desc">What happens in the film, which has no sound: the page asks before the agent Barista AI may attach, and the person allows it. The agent adds a latte and two mochas and types a name. The person presses Pause, and the agent's next two commands come back refused. Placing the order waits for the person, who allows it, and the order is placed. The person presses Stop, and the agent's access is gone. <a href="{{repo}}/tree/main/docs/media/film">How the film was made</a>.</figcaption>
+        <figcaption id="film-desc">What happens in the film, which has no sound: the page asks before the agent Barista AI may attach, with an offer to tick, and the person allows it. The agent adds a latte and two mochas, types the name Sam and puts a chart of the day's orders on screen (that stretch plays at one and a half times speed). Placing the order asks the person, who presses Later: the request waits, the indicator reads “1 waiting”, and the agent's one call waits with it. The person opens the panel, where the request waits above the agent's permission levels, presses Review and allows it on the card; the agent asks again with its ticket, and the order is placed. The person presses Stop, and the agent's access is gone. <a href="{{repo}}/tree/main/docs/media/film">How the film was made</a>.</figcaption>
       </figure>
       <ul class="stills" aria-label="Five moments from the demo">
-        <li><figure>{{img src="docs/demo/1-attach-consent.jpg" alt="The Brew Kiosk page dimmed behind a card: Barista AI wants to control this page. The card lists the scopes it asks for, and has Deny and Allow."}}<figcaption>The page asks before an agent may attach.</figcaption></figure></li>
-        <li><figure>{{img src="docs/demo/2-cursor-toast-highlight.jpg" alt="The kiosk menu with the agent's labelled cursor over the Latte card, a highlight around it and a toast from the agent at the top."}}<figcaption>The agent's cursor, a captioned toast, a highlight.</figcaption></figure></li>
-        <li><figure>{{img src="docs/demo/3-order-chart-pointer-stream.jpg" alt="The order filled in with a latte and two mochas, a name typed, a bar chart in the Insights panel, and the agent's cursor at the total."}}<figcaption>Order filled in, chart sent from a file, the live pointer stream circling the total.</figcaption></figure></li>
-        <li><figure>{{img src="docs/demo/4-action-consent.jpg" alt="A card: Barista AI wants to run an action, order.submit, marked sensitive, with Deny and Allow."}}<figcaption>A sensitive action waits for the person.</figcaption></figure></li>
-        <li><figure>{{img src="docs/demo/5-indicator-over-modal-dialog.jpg" alt="A modal dialog opened by the app. The indicator, with Pause and Stop, stays in the corner above it."}}<figcaption>The indicator stays reachable when the app opens a modal dialog.</figcaption></figure></li>
+        <li><figure>{{img src="docs/demo/1-attach-consent-offer.jpg" alt="The Brew Kiosk page dimmed behind a card: “Barista AI” (a3) wants to control this page. The card lists the five scopes it asks for, offers order.submit, sensitive, under Without asking each time with its box unticked, quotes the reason Help you order a coffee, says it goes to the waiting list in 59 s, and has Deny, Later and Allow."}}<figcaption>The page asks before an agent may attach, and may offer an action to allow without asking each time.</figcaption></figure></li>
+        <li><figure>{{img src="docs/demo/2-panel-waiting-and-levels.jpg" alt="The panel open beside the kiosk, on its Permissions tab: under Waiting for your answer, “Barista AI” (a3) order.submit, sensitive, asked at 17:35 and waiting until 17:45, with Discard and Review. Below, the agent's section with Disconnect and How much it asks you: Strict, Ask (chosen), Auto and Bypass, each with one line. The indicator reads 1 waiting."}}<figcaption>The panel: a request that waits, and the level the person set.</figcaption></figure></li>
+        <li><figure>{{img src="docs/demo/3-after-deny-notice.jpg" alt="The kiosk with a latte and two mochas in the order, the name Sam and a bar chart of the most ordered drinks. Above the indicator a small notice: Denied. order.submit did not run for “Barista AI” (a3), with the buttons Block this action and Close."}}<figcaption>After a refusal: a notice, and one click blocks the action. (With the chat scope it also offers to say why there.)</figcaption></figure></li>
+        <li><figure>{{img src="docs/demo/4-action-consent-later.jpg" alt="Over the filled-in order, a card: “Barista AI” (a3) wants to run an action, order.submit, marked sensitive, Place the order. A line says it goes to the waiting list in 59 s; Deny and Later on the left, Always allow and Allow on the right."}}<figcaption>A sensitive action asks, and can be put off with Later.</figcaption></figure></li>
+        <li><figure>{{img src="docs/demo/5-indicator-waiting.jpg" alt="The kiosk with the order filled in and the chart on screen, no card. In the corner the indicator reads AI connected: “Barista AI” (a3) with a 1 waiting chip, next to Pause and Stop; the status line under the menu ends with last order.submit (E_WAITING)."}}<figcaption>The indicator counts what waits for the person.</figcaption></figure></li>
       </ul>
     </div>
   </section>
@@ -137,6 +137,7 @@
           <p>For each attached agent you choose a level, from asking every time to never. A grant starts at <code>ask</code>, unless you set that agent to Strict before.</p>
           {{table file="docs/SPEC.md" under="12. Policy" n="2" has="strict"}}
           <p>You can also say Allow, Ask or Block for a single action, switch single scopes of the grant off, and see what the agent did. Whatever lets an agent do more takes a second step that names what stops asking, and the pill then shows the level. A <code>deny</code> of the app or the hub stays a <code>deny</code> at every level. What loosens ends with the grant; what you tightened stays with that agent for as long as the page is open.</p>
+          <p>A request you did not answer, or put off with “Later”, waits in the same panel for ten minutes instead of failing. Nothing runs until you allow it there, and then only when the agent asks again, once. <a href="{{root}}wiki/concepts/waiting-requests.html">Requests that wait</a></p>
           <p class="more"><a href="{{root}}wiki/concepts/permission-levels.html">Permission levels</a></p>
         </article>
         <article class="hand">
@@ -215,7 +216,7 @@
       </header>
       <div class="trio">
         <article>
-          <p class="big">0.1<small>protocol</small></p>
+          <p class="big">{{fact name="protocol"}}<small>protocol</small></p>
           <h3>Specified</h3>
           <p>The wire types are one file and the behaviour behind them is one document, in which the words MUST, SHOULD and MAY are normative. The same frames run over a loopback WebSocket and over an in-page message port.</p>
           <p class="more"><a href="{{root}}wiki/reference/specification.html">Read the specification</a></p>
@@ -267,7 +268,7 @@
         <li><a href="{{root}}wiki/index.html#concepts"><strong>Concepts</strong><span>Roles, the handshake, sealed sessions, grants, policy, consent, permission levels, chat, observation, the cursor.</span></a></li>
         <li><a href="{{root}}wiki/index.html#guides"><strong>Guides</strong><span>Kiosk deployment, surface keys, serving the chat, Electron, Claude and Hermes, troubleshooting.</span></a></li>
         <li><a href="{{root}}wiki/index.html#reference"><strong>Reference</strong><span>Methods, events, error codes, policy fields, limits, the commands and the SDK.</span></a></li>
-        <li><a href="{{root}}wiki/reference/specification.html"><strong>Specification</strong><span>Reins Protocol 0.1 in full, rendered from the repository's own file.</span></a></li>
+        <li><a href="{{root}}wiki/reference/specification.html"><strong>Specification</strong><span>Reins Protocol {{fact name="protocol"}} in full, with what a link on 0.1 leaves out, rendered from the repository's own file.</span></a></li>
         <li><a href="{{root}}wiki/reference/security-model.html"><strong>Security model</strong><span>Who can attack this, what stops them, and what Reins does not protect against.</span></a></li>
         <li><a href="{{root}}wiki/index.html#implementers"><strong>Implementers</strong><span>Writing another implementation, the conformance suite, test vectors, requirements.</span></a></li>
         <li><a href="{{root}}wiki/index.html#community"><strong>Community</strong><span>Contributing, proposing a protocol change, reporting a vulnerability, the FAQ.</span></a></li>

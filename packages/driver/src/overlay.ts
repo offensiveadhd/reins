@@ -32,12 +32,12 @@ import type { Level, Risk, Scope, ToastKind } from '@reins/core';
 import type { CursorView } from './motion.js';
 import { CHAT_CSS, ChatTab } from './chat.js';
 import type { ChatHooks, ChatModel } from './chat.js';
-import { ActivityTab, LEVEL_LABEL, PANEL_CSS, PANEL_ID, Panel, PermissionsTab, SCOPE_MEANING } from './panel.js';
+import { ActivityTab, LEVEL_LABEL, PANEL_CSS, PANEL_ID, Panel, PermissionsTab, SCOPE_MEANING, durationChoice } from './panel.js';
 import type { ActivityEntry, PanelHooks, PanelKit, PanelModel, PanelTab, TabHandle } from './panel.js';
 import { attachShadow, cancelEvery, cancelLater, createElement, createElementNS, createTextNode, every, isTrusted, later, listen, prevent, stop, tick, trustedAt, unlisten } from './primordials.js';
 import type { Timer } from './primordials.js';
 import { sealCss } from './style.js';
-import { agentLabel, truncate, visible, visibleLines } from './text.js';
+import { agentLabel, hhmm, span, truncate, visible, visibleLines } from './text.js';
 
 export { SCOPE_MEANING } from './panel.js';
 export { agentLabel, visible } from './text.js';
@@ -84,9 +84,11 @@ export const ALLOW_ARM_MS = 500;
  * The indicator, the panel and a consent card keep clear of each other, shadows included:
  * the visibility observer (`#watch`) takes a shadow that is painted over what it watches for
  * a cover, as it takes anything else. Hence the gaps: the panel sits 46 px above the
- * indicator, a card ends 104 px above the bottom edge and, with the panel open on a wide
- * screen, 64 px to the left of it. None of the three is animated in, for the same reason:
- * while an element fades or slides, the observer reports it as not visible.
+ * indicator, a card ends 72 px above the bottom edge (the indicator has only a tight shadow
+ * while one is up) and, with the panel open on a wide screen, 64 px to the left of it. A
+ * follow-up notice sits 14 px above the indicator with a tight shadow of its own, and inside
+ * the panel while that is open. None of them is animated in, for the same reason: while an
+ * element fades or slides, the observer reports it as not visible.
  */
 const CSS = `
 :host{all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important;display:block!important;
@@ -167,9 +169,38 @@ button.wait:not(.primary),button.wait:not(.primary):hover{background:var(--r-sof
 .card pre{margin:0 0 14px;padding:10px 12px;border-radius:10px;background:var(--r-soft);font:12px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden}
 .card pre .ln{display:block;overflow:hidden}
 .card .reason{margin:0 0 14px;padding:8px 12px;border-left:3px solid var(--r-line);color:var(--r-muted);font-style:italic;overflow-wrap:anywhere;overflow:hidden}
-.card .foot{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-top:4px}
-.card .timer{margin-right:auto;color:var(--r-muted);font-size:12px}
+.card .foot{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.card .meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px}
+.card .timer{color:var(--r-muted);font-size:12px}
 .card .queue{color:var(--r-muted);font-size:12px}
+.card .btns{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
+.card .bl,.card .br{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.card .br{margin-left:auto;justify-content:flex-end}
+button.quiet{background:transparent;color:var(--r-muted)}
+button.quiet:hover{background:var(--r-soft);color:var(--r-fg)}
+.card .offers{margin:0 0 14px;padding:10px 12px;border-radius:10px;border:1px solid var(--r-line)}
+.card .offers .lead{margin:0 0 2px}
+.card .offers .note{margin:0 0 8px;color:var(--r-muted);font-size:12px}
+.card .offer{display:grid;grid-template-columns:18px 1fr auto;column-gap:9px;row-gap:1px;justify-content:stretch;align-items:start;width:100%;height:auto;padding:6px 8px;border-radius:9px;background:transparent;text-align:left;font-weight:400;line-height:1.35}
+.card .offer:hover,.card .offer[aria-checked="true"]{background:var(--r-soft)}
+.card .offer:active{transform:none}
+.card .offer .bx{width:15px;height:15px;margin-top:2px;border-radius:4px;border:2px solid var(--r-muted)}
+.card .offer[aria-checked="true"] .bx{border-color:var(--r-accent);background:var(--r-accent);box-shadow:inset 0 0 0 2px var(--r-card)}
+.card .offer .on{font:600 12.5px/1.4 monospace;overflow-wrap:anywhere;overflow:hidden}
+.card .offer .risk{margin-left:0;vertical-align:0}
+.card .offer .od{grid-column-start:2;grid-column-end:4;color:var(--r-muted);font-size:12px;overflow-wrap:anywhere;overflow:hidden}
+.card .held-offers{margin:-6px 0 14px;color:var(--r-muted);font-size:12px;overflow-wrap:anywhere}
+.card .burst{margin:0 0 12px;padding:8px 12px;border-radius:10px;background:rgba(217,119,6,.15);color:var(--r-warn);font-weight:600;overflow-wrap:anywhere}
+.card .always ul{margin:6px 0 0;font:12px/1.5 monospace;font-weight:600}
+.card .dur{margin:8px 0 0}
+.card .dur .du:hover,.card .dur .du[aria-checked="true"]{background:var(--r-soft)}
+.follow{position:fixed;z-index:3;right:16px;bottom:72px;width:min(380px,calc(100vw - 32px));padding:10px 12px;border-radius:12px;background:var(--r-card);color:var(--r-fg);border:1px solid var(--r-line);box-shadow:0 1px 3px rgba(0,0,0,.3);pointer-events:auto}
+.panel .aside .follow{position:static;width:auto;box-shadow:none;background:var(--r-soft)}
+.follow p{margin:0 0 8px;overflow-wrap:anywhere}
+.follow .fb{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.follow button{height:26px;padding:0 11px;font-size:12px}
+.pill .wt{flex:none;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;line-height:17px;background:rgba(217,119,6,.16);color:var(--r-warn)}
+.pill.idle .dot{background:var(--r-warn);animation-name:r-pulse-a}
 .toasts{position:fixed;top:16px;left:50%;transform:translateX(-50%);width:min(420px,calc(100vw - 32px));display:flex;flex-direction:column;align-items:center;gap:8px}
 .toast{max-width:100%;padding:10px 15px 10px 13px;border-radius:12px;background:var(--r-card);
 border:1px solid var(--r-line);border-left:4px solid var(--r-accent);box-shadow:var(--r-shadow);overflow-wrap:anywhere;white-space:pre-wrap;animation:r-drop .24s cubic-bezier(.2,.8,.2,1);transition:opacity .3s,transform .3s}
@@ -219,6 +250,28 @@ export interface ConsentView {
   kept?: string[];
   /** The sentence over `kept`, when it is not the plain one: the surface could not tell whether this is the same agent. */
   keptWhy?: string;
+  /** The request can wait in the panel's list: the card has "Later", and one nobody answers goes there. */
+  later?: boolean;
+  /**
+   * The card is one the person opened again from the waiting list: it says since when the
+   * request waits, and "Later" or no answer leaves it there.
+   */
+  review?: { asked: number };
+  /**
+   * On an attach prompt: the app's actions the person may tick, each unticked, to let this
+   * agent run them without asking each time. The names and descriptions are the app's.
+   */
+  offers?: { name: string; description: string; risk: Risk }[];
+  /** Names the app offers that are not on the card, because what the person set before for this agent stays. */
+  offersHeld?: string[];
+  /** How long a time-limited rule lasts, where the person may choose one (`human.allowMs`). Absent or 0: no choice. */
+  allowMs?: number;
+  /**
+   * The action would have run without asking, and asks because of the rate cap: it ran `n`
+   * times within `perMs` unasked, by the person's rule, by the level (which one) or by an
+   * approval the surface remembers.
+   */
+  burst?: { n: number; perMs: number; by: 'rule' | 'level' | 'remembered'; level?: Level };
 }
 
 export interface IndicatorState {
@@ -249,7 +302,16 @@ export interface IndicatorState {
      * shown next to the rules.
      */
     approved?: number;
+    /** Some of the rules end by themselves: when the first of them does, in epoch milliseconds. */
+    until?: number;
   };
+  /** Requests in the waiting list that still need the person's answer. */
+  waiting?: number;
+  /**
+   * With no agent attached: requests to connect that are in the list, waiting for an answer or
+   * approved and not used yet. The indicator is then there for them alone, and says so.
+   */
+  connect?: { waiting: number; approved: number };
 }
 
 export interface OverlayHooks extends PanelHooks, ChatHooks {
@@ -265,10 +327,41 @@ export interface OverlayOptions {
 
 /**
  * How a prompt ended: Allow, "Always allow" (allow, and the person's rule `allow` for the
- * action), an explicit refusal (Deny or Escape), the timeout, or cancelled by the driver
- * (agent detached, Stop, disconnect) without the person answering.
+ * action), an explicit refusal (Deny or Escape), "Later" (the person put it off), the timeout,
+ * or cancelled by the driver (agent detached, Stop, disconnect) without the person answering.
  */
-export type ConsentOutcome = 'allow' | 'always' | 'deny' | 'timeout' | 'cancel';
+export type ConsentOutcome = 'allow' | 'always' | 'deny' | 'later' | 'timeout' | 'cancel';
+
+/** The person's answer to a prompt, with what they chose beside it. */
+export interface ConsentAnswer {
+  outcome: ConsentOutcome;
+  /** With `allow` on an attach prompt: the offered actions the person ticked and confirmed. */
+  rules?: string[];
+  /** With `always`, or with `rules`: the time limit the person chose for the rule, in milliseconds. Absent: until the agent disconnects. */
+  ms?: number;
+}
+
+/**
+ * A short notice of the overlay's own, shown after the person answered something: what
+ * happened, and at most two things they may do about it. It asks nothing and goes by itself.
+ */
+export interface FollowUp {
+  /** The overlay's own words; a name in it is quoted by the caller (`agentLabel`). */
+  text: string;
+  actions?: {
+    label: string;
+    /** A stable key for the button. */
+    k: string;
+    /** Returns what the notice says afterwards, or nothing when the notice should go. */
+    run(): string | void;
+  }[];
+  /** How long it stays; default FOLLOW_MS. */
+  ms?: number;
+}
+
+/** How long a follow-up notice stays when nobody touches it, and how long after one of its buttons was used. */
+export const FOLLOW_MS = 8000;
+export const FOLLOW_DONE_MS = 4000;
 
 /** How long a withdrawn prompt shows "Request withdrawn" before any next card. */
 export const WITHDRAWN_MS = 1500;
@@ -302,9 +395,15 @@ interface Prompt {
   view: ConsentView;
   /** The complete argument listing, rendered once when the prompt was queued. */
   argsText: string | undefined;
-  timeoutMs: number;
+  /**
+   * When the request stops waiting for an answer, by `tick()`. Counted from when it was put
+   * to the overlay, so a prompt that waits its turn does not get its time afresh when it shows.
+   */
+  deadline: number;
+  /** Ends the prompt at its deadline, showing or not. The clock decides; this only saves the wait for a look. */
+  timer: Timer | undefined;
   owner: string | undefined;
-  resolve(outcome: ConsentOutcome): void;
+  resolve(answer: ConsentAnswer): void;
 }
 
 interface Highlight {
@@ -438,6 +537,16 @@ export class Overlay implements CursorView {
   #pillUnreadN: HTMLElement;
   /** The mark for `allow` rules that waive a prompt: the indicator is not calm while there are any. */
   #pillRules: HTMLElement;
+  /** The mark for requests that wait for the person's answer. */
+  #pillWait: HTMLElement;
+  /** The words before the agents' names: "AI connected: ", or what the indicator is there for when nobody is attached. */
+  #pillLead: Text;
+  /** How many requests wait: the indicator's button then opens the panel where the list is. */
+  #waitingN = 0;
+  /** What the overlay lends its panel and every part that is built like it. */
+  #kit: PanelKit;
+  /** The follow-up notice that is showing, with the time it is due to go. */
+  #follow: { el: HTMLElement; until: number; timer: Timer } | null = null;
   #cursorPath: Element;
   /** The agent's cursor colour and the text colour on it, once one was set. */
   #cursorTint: { bg: string; fg: string } | null = null;
@@ -509,7 +618,7 @@ export class Overlay implements CursorView {
   #hls: HTMLElement;
   #highlights: Highlight[] = [];
   #prompts: Prompt[] = [];
-  #current: { prompt: Prompt; deadline: number; close(outcome: ConsentOutcome, withdrawn?: boolean): void } | null = null;
+  #current: { prompt: Prompt; close(outcome: ConsentOutcome, withdrawn?: boolean): void } | null = null;
   /** A withdrawn prompt's "Request withdrawn" card, holding back the next card until `until`. */
   #hold: { backdrop: HTMLElement; timer: Timer; until: number } | null = null;
   #timers = new Set<Timer>();
@@ -564,13 +673,17 @@ export class Overlay implements CursorView {
     this.#pillDot = this.#el('span', 'dot');
     this.#pillText = this.#el('span', 'text');
     this.#pillWho = this.#el('span', 'who');
-    this.#pillText.append(createTextNode(doc, 'AI connected: '), this.#pillWho);
+    this.#pillLead = createTextNode(doc, 'AI connected: ');
+    this.#pillText.append(this.#pillLead, this.#pillWho);
     // The level, whenever it is not `ask`: the person always sees that an agent is not being asked.
     this.#pillLevel = this.#el('span', 'lvl');
     this.#pillLevel.hidden = true;
     // And the person's own `allow` rules that waive a prompt: they do what a level would.
     this.#pillRules = this.#el('span', 'rul');
     this.#pillRules.hidden = true;
+    // Requests nobody answered: a count, as for chat. The panel never opens by itself.
+    this.#pillWait = this.#el('span', 'wt');
+    this.#pillWait.hidden = true;
     // Chat messages the person has not had in front of them. A count: the panel never opens by itself.
     this.#pillUnread = this.#el('span', 'unread');
     this.#pillUnread.hidden = true;
@@ -591,7 +704,8 @@ export class Overlay implements CursorView {
     this.#stopBtn.setAttribute('aria-label', 'Stop the AI agent and revoke its access');
 
     // The panel: opened and closed by the person only, from this button.
-    this.#openBtn = this.#button('', 'open', () => (this.#panel.isOpen ? this.#panel.close(true) : this.#panel.open()));
+    // While requests wait, it opens where their list is.
+    this.#openBtn = this.#button('', 'open', () => (this.#panel.isOpen ? this.#panel.close(true) : this.#waitingN > 0 ? this.#panel.show(this.#permissions.id) : this.#panel.open()));
     this.#openBtn.setAttribute('aria-expanded', 'false');
     this.#openBtn.setAttribute('aria-haspopup', 'dialog');
     this.#openBtn.setAttribute('aria-controls', PANEL_ID);
@@ -617,6 +731,7 @@ export class Overlay implements CursorView {
       now: tick,
       sound: () => this.#mayLoosen(),
     };
+    this.#kit = kit;
     this.#panel = new Panel(kit, (open, byPerson) => {
       this.#openBtn.setAttribute('aria-expanded', String(open));
       if (open) listen(doc, 'keydown', this.#onPanelKey, true);
@@ -625,6 +740,8 @@ export class Overlay implements CursorView {
       if (!open) this.#panel.notice(null);
       // A card that is showing makes room for the panel, or takes the room back.
       this.#arrange();
+      // A follow-up notice moves into the panel, or back out over the indicator.
+      this.#placeFollow();
       this.#armAllow?.();
       if (!open && byPerson && this.#openBtn.isConnected) {
         try {
@@ -656,11 +773,11 @@ export class Overlay implements CursorView {
     if (panel) {
       const caret = this.#el('span', 'car');
       caret.setAttribute('aria-hidden', 'true');
-      this.#openBtn.replaceChildren(this.#pillDot, this.#pillText, this.#pillLevel, this.#pillRules, this.#pillUnread, caret);
+      this.#openBtn.replaceChildren(this.#pillDot, this.#pillText, this.#pillLevel, this.#pillRules, this.#pillWait, this.#pillUnread, caret);
       this.#pill.replaceChildren(this.#openBtn, this.#pillFlag, this.#pillState, this.#pillCtrls);
     } else {
       this.#panel.close();
-      this.#pill.replaceChildren(this.#pillDot, this.#pillText, this.#pillLevel, this.#pillRules, this.#pillFlag, this.#pillState, this.#pillCtrls);
+      this.#pill.replaceChildren(this.#pillDot, this.#pillText, this.#pillLevel, this.#pillRules, this.#pillWait, this.#pillFlag, this.#pillState, this.#pillCtrls);
     }
   }
 
@@ -898,6 +1015,7 @@ export class Overlay implements CursorView {
   destroy(): void {
     this.#destroyed = true;
     this.cancel();
+    this.#dropFollow();
     this.clear();
     this.#panel.close();
     for (const t of this.#timers) cancelLater(t);
@@ -1277,9 +1395,12 @@ export class Overlay implements CursorView {
     if (this.#destroyed) return;
     const t = tick();
     const cur = this.#current;
-    if (cur && t >= cur.deadline) cur.close('timeout');
+    if (cur && t >= cur.prompt.deadline) cur.close('timeout');
+    // One that waits its turn has its own time too: it ends unshown.
+    for (const q of [...this.#prompts]) if (t >= q.deadline) this.#expire(q);
     const hold = this.#hold;
     if (hold && t >= hold.until) this.#endHold(hold);
+    if (this.#follow && t >= this.#follow.until) this.#dropFollow();
     for (const x of [...this.#toastList]) if (t >= x.until) this.#dropToast(x.el);
     for (const h of [...this.#highlights]) if (t >= h.until) this.#dropHighlight(h);
   }
@@ -1346,6 +1467,26 @@ export class Overlay implements CursorView {
     this.#layoutPill(s.panel === true);
     this.#pill.hidden = !s.show;
     this.#pill.classList.toggle('paused', s.paused);
+    // Requests that wait: a count next to the names, as for unread chat messages.
+    const waiting = Math.max(0, Math.floor(s.waiting ?? 0));
+    this.#waitingN = waiting;
+    this.#pillWait.hidden = waiting === 0;
+    this.#pillWait.textContent = waiting === 0 ? '' : `${waiting} waiting`;
+    this.#pillWait.title = waiting === 0 ? '' : waiting === 1 ? 'One request is waiting for your answer' : `${waiting} requests are waiting for your answer`;
+    // With nobody attached the indicator is there only for requests to connect, and says so:
+    // it does not say "AI connected", and it is not calm.
+    const idle = s.names.length === 0;
+    const c = s.connect ?? { waiting: 0, approved: 0 };
+    this.#pill.classList.toggle('idle', idle);
+    this.#pillLead.data = !idle
+      ? 'AI connected: '
+      : c.waiting > 1
+        ? `${c.waiting} requests to connect are waiting`
+        : c.waiting === 1
+          ? 'An AI agent is waiting to connect'
+          : c.approved > 0
+            ? 'An AI agent may connect: you approved it'
+            : 'No AI agent connected';
     // Each name in quotation marks with its session id, as everywhere a name stands in a
     // sentence of the overlay's: it cannot finish "AI connected: ...", and two agents with one
     // name are two entries.
@@ -1369,10 +1510,13 @@ export class Overlay implements CursorView {
     const parts: string[] = [];
     if (rules && rules.n > 0) parts.push(rules.n === 1 ? '1 rule' : `${rules.n} rules`);
     if (rules && approved > 0) parts.push(`${approved} approved`);
-    this.#pillRules.textContent = parts.join(', ');
+    // A rule that ends by itself: the indicator says when the first one does.
+    const until = rules && rules.n > 0 && typeof rules.until === 'number' ? rules.until : undefined;
+    this.#pillRules.textContent = parts.join(', ') + (until === undefined ? '' : ` until ${hhmm(until)}`);
     const why: string[] = [];
     if (rules && rules.n > 0) why.push(`${rules.n === 1 ? 'One of your Allow rules lets an action' : `${rules.n} of your Allow rules let actions`} run without asking you`);
     if (rules && approved > 0) why.push(`${approved === 1 ? 'One action runs' : `${approved} actions run`} without asking because you approved ${approved === 1 ? 'it' : 'them'} earlier`);
+    if (until !== undefined) why.push(`${rules!.n === 1 ? 'The rule ends' : 'The first of them ends'} by itself at ${hhmm(until)}`);
     this.#pillRules.title = why.join('. ');
     const calm: Level = shown === 'bypass' || rules?.like === 'bypass' ? 'bypass' : shown === 'auto' || rules?.like === 'auto' ? 'auto' : 'ask';
     this.#pill.classList.toggle('lv-auto', calm === 'auto');
@@ -1405,12 +1549,14 @@ export class Overlay implements CursorView {
   }
 
   /**
-   * Ask the person. One prompt at a time; the rest wait their turn. Resolves false on
-   * timeout. Rejects with E_TOO_LARGE, without asking, when the action's arguments cannot
-   * be shown on the card in full.
+   * Ask the person. One prompt at a time; the rest wait their turn. The request's time runs
+   * from this call, not from when its card comes up: a card that shows late shows for what is
+   * left, and one whose time is up before its turn is never shown. It then ends as `timeout`,
+   * as does one nobody answers. Rejects with E_TOO_LARGE, without asking, when the action's
+   * arguments cannot be shown on the card in full.
    */
-  ask(view: ConsentView, timeoutMs: number, owner?: string): Promise<ConsentOutcome> {
-    if (this.#destroyed) return Promise.resolve('cancel');
+  ask(view: ConsentView, timeoutMs: number, owner?: string): Promise<ConsentAnswer> {
+    if (this.#destroyed) return Promise.resolve({ outcome: 'cancel' });
     let argsText: string | undefined;
     if (view.kind === 'action' && view.args !== undefined && !(typeof view.args === 'object' && view.args !== null && !Array.isArray(view.args) && Object.keys(view.args).length === 0)) {
       const t = renderArgs(view.args);
@@ -1418,11 +1564,40 @@ export class Overlay implements CursorView {
       argsText = t;
     }
     this.#sweep();
-    return new Promise<ConsentOutcome>((resolve) => {
-      this.#prompts.push({ view, argsText, timeoutMs, owner, resolve });
+    const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+    return new Promise<ConsentAnswer>((resolve) => {
+      const prompt: Prompt = { view, argsText, deadline: tick() + ms, timer: undefined, owner, resolve };
+      prompt.timer = this.#later(() => {
+        prompt.timer = undefined;
+        this.#expire(prompt);
+      }, ms);
+      this.#prompts.push(prompt);
       if (!this.#current && !this.#hold) this.#next();
       else this.#updateQueueNote();
     });
+  }
+
+  /** Answer a prompt's request and stop its deadline timer. */
+  #settle(p: Prompt, answer: ConsentAnswer): void {
+    if (p.timer !== undefined) {
+      cancelLater(p.timer);
+      this.#timers.delete(p.timer);
+      p.timer = undefined;
+    }
+    p.resolve(answer);
+  }
+
+  /** A prompt's time is up: its card closes if it is the one showing, else it leaves the queue unshown. */
+  #expire(p: Prompt): void {
+    if (this.#current?.prompt === p) {
+      this.#current.close('timeout');
+      return;
+    }
+    const i = this.#prompts.indexOf(p);
+    if (i < 0) return;
+    this.#prompts.splice(i, 1);
+    this.#settle(p, { outcome: 'timeout' });
+    this.#updateQueueNote();
   }
 
   /** Prompts waiting or showing, for one owner or all. */
@@ -1442,7 +1617,7 @@ export class Overlay implements CursorView {
   cancel(owner?: string): void {
     const keep: Prompt[] = [];
     for (const p of this.#prompts) {
-      if (owner === undefined || p.owner === owner) p.resolve('cancel');
+      if (owner === undefined || p.owner === owner) this.#settle(p, { outcome: 'cancel' });
       else keep.push(p);
     }
     this.#prompts = keep;
@@ -1454,6 +1629,7 @@ export class Overlay implements CursorView {
       this.#hold = null;
       this.#panel.settle();
     }
+    if (owner === undefined) this.#dropFollow();
     this.#updateQueueNote();
     this.#arrange();
     this.#showChip();
@@ -1479,9 +1655,21 @@ export class Overlay implements CursorView {
    * wait is a time, compared with the clock when a click or a key arrives.
    */
   #next(): void {
-    const prompt = this.#prompts.shift();
-    if (!prompt || this.#destroyed) return;
+    if (this.#destroyed) return;
+    // A prompt whose time ran out while it waited its turn (its timer is late, or a notice
+    // held it back) is not put to the person.
+    let due = this.#prompts.shift();
+    while (due && tick() >= due.deadline) {
+      this.#settle(due, { outcome: 'timeout' });
+      due = this.#prompts.shift();
+    }
+    if (!due) return;
+    const prompt = due;
     const v = prompt.view;
+    /** What the person chose beside the answer: offers ticked, and a time limit for a rule. */
+    const ticked = new Set<string>();
+    const offerBoxes: HTMLButtonElement[] = [];
+    let timed = false;
     const doc = this.#doc;
     // Where the person was: in the page, or in the overlay itself (the chat composer, a
     // control of the panel). The prompt takes the focus, and gives it back when it goes.
@@ -1491,7 +1679,9 @@ export class Overlay implements CursorView {
 
     // Nothing an agent drew stays on screen with the card: no toast, no highlight and its
     // label, and (below) no cursor label. What an agent says is on the card, under its name.
+    // A notice of the overlay's own about the last answer makes way too.
     this.clear();
+    this.#dropFollow();
 
     const backdrop = this.#el('div', 'backdrop');
     const card = this.#el('div', 'card');
@@ -1519,7 +1709,7 @@ export class Overlay implements CursorView {
     const agent = agentLabel(v.agentName, v.agentId ?? '');
     const h2 = this.#el('h2', undefined, v.kind === 'attach' ? `${agent} wants to control this page` : `${agent} wants to run an action`);
     h2.id = 'reins-consent-title';
-    const sub = this.#el('p', 'sub', `${truncate(v.appName, 60)} · AI agent request`);
+    const sub = this.#el('p', 'sub', `${truncate(v.appName, 60)} · AI agent request${v.review ? ` · asked at ${hhmm(v.review.asked)}` : ''}`);
     titles.append(h2, sub);
     head.append(badge, titles);
     card.append(head);
@@ -1556,11 +1746,48 @@ export class Overlay implements CursorView {
         kept.append(kl);
         body.append(kept);
       }
+      // What the app offers to allow without asking each time: every box unticked, and a tick
+      // changes nothing until Allow has been confirmed on the step that names what was ticked.
+      if (v.offers && v.offers.length) {
+        const box = this.#el('div', 'offers');
+        box.setAttribute('role', 'group');
+        box.setAttribute('aria-label', 'Without asking each time');
+        box.append(this.#el('p', 'lead', 'Without asking each time'), this.#el('p', 'note', `Optional. Tick an action to let ${agent} run it without asking you, with any arguments. Nothing is ticked for you.`));
+        for (const o of v.offers) {
+          const b = this.#button('', 'offer', (e) => toggleOffer(o.name, b, e));
+          b.setAttribute('role', 'checkbox');
+          b.setAttribute('aria-checked', 'false');
+          b.setAttribute('data-k', `offer:${o.name}`);
+          b.append(this.#el('span', 'bx'), this.#el('span', 'on', truncate(o.name, 80)));
+          if (o.risk !== 'safe') b.append(this.#el('span', `risk ${o.risk}`, o.risk));
+          if (o.description) b.append(this.#el('span', 'od', truncate(o.description, 160)));
+          box.append(b);
+          offerBoxes.push(b);
+        }
+        body.append(box);
+      }
+      if (v.offersHeld && v.offersHeld.length) {
+        body.append(this.#el('p', 'held-offers', `Not offered here, because what you set before stays: ${v.offersHeld.map((n) => truncate(n, 80)).join(', ')}.`));
+      }
     } else if (v.action) {
       const name = this.#el('p', 'action', truncate(v.action.name, 80));
       if (v.action.risk !== 'safe') name.append(this.#el('span', `risk ${v.action.risk}`, v.action.risk));
       body.append(name);
       if (v.action.description) body.append(this.#el('p', 'desc', truncate(v.action.description, 300)));
+      // The rate cap: the action would have run unasked, and has done so as often as the app
+      // lets it. The words are the overlay's.
+      if (v.burst) {
+        const b = v.burst;
+        const why = b.by === 'rule' ? 'your rule allows it' : b.by === 'remembered' ? 'you approved it earlier' : `the ${LEVEL_LABEL[b.level ?? 'auto']} level lets it`;
+        const stays = b.by === 'rule' ? 'your rule stays' : b.by === 'remembered' ? 'your earlier approval stays' : 'the level stays';
+        body.append(
+          this.#el(
+            'p',
+            'burst',
+            `${agent} has run this action ${b.n} times in the last ${span(b.perMs)} without asking you, because ${why}. That is as often as this app lets it go unasked, so it asks now. Allow runs it once more and starts the count again; ${stays}.`,
+          ),
+        );
+      }
       // The complete listing: every key and every value in full, invisible characters escaped.
       // Each line is a box of its own that clips what it paints: nothing in one argument
       // reaches over another.
@@ -1580,8 +1807,9 @@ export class Overlay implements CursorView {
     this.#queueNote = this.#el('span', 'queue');
     let finished = false;
     const shownAt = tick();
-    const deadline = shownAt + prompt.timeoutMs;
-    /** Past its deadline the card is a refusal, whether or not its timer ever fired. */
+    // What is left of the request's time: it ran while the prompt waited its turn.
+    const deadline = prompt.deadline;
+    /** Past its deadline the card is no longer answerable, whether or not its timer ever fired. */
     const over = (): boolean => {
       if (finished) return true;
       if (tick() < deadline) return false;
@@ -1590,13 +1818,20 @@ export class Overlay implements CursorView {
     };
     // Allow ignores activation (pointer or keyboard) until it is armed, so a click or key
     // press already under way when the card appears cannot approve it, and, while the body
-    // overflows, until the person has scrolled it to the end. Without layout (scrollHeight
-    // 0) nothing overflows and only the arming delay applies.
+    // overflows, until the person has scrolled to the end of it. What they have read stays
+    // read: when the body grows (the second step is drawn inside it), only what is new has
+    // to be scrolled to. Without layout (scrollHeight 0) nothing overflows and only the
+    // arming delay applies.
     let armedAt = 0;
     let armTimer: Timer | undefined;
-    let seenEnd = false;
+    /** How far down the body the person has seen, in its own coordinates. */
+    let readTo = 0;
     const overflows = () => body.scrollHeight - body.clientHeight > 2;
-    const unread = () => overflows() && !seenEnd;
+    /** What is in view has been seen. */
+    const noteRead = (): void => {
+      readTo = Math.max(readTo, body.scrollTop + body.clientHeight);
+    };
+    const unread = () => overflows() && readTo < body.scrollHeight - 2;
     const arming = () => tick() < armedAt;
     const waiting = () => arming() || unread();
 
@@ -1655,6 +1890,26 @@ export class Overlay implements CursorView {
       if (fromRefusedKey(e) || over()) return;
       close('deny');
     });
+    // "Later" puts the request off: it waits in the panel's list, and nothing runs. Like Deny
+    // it approves nothing, so a pointer click is taken at once.
+    const later = v.later
+      ? this.#button('Later', 'quiet', (e) => {
+          if (fromRefusedKey(e) || over()) return;
+          close('later');
+        })
+      : null;
+    if (later) later.title = v.review ? 'Leave this request in the waiting list' : 'Put this request in the waiting list and answer it later';
+    // A tick on an offer. Unticking takes effect at once; ticking is taken like a press on
+    // Allow: not while the card has only just appeared or moved, and not while the overlay
+    // cannot be relied on.
+    const toggleOffer = (name: string, b: HTMLButtonElement, e: MouseEvent): void => {
+      if (fromRefusedKey(e) || over() || step !== 'main') return;
+      const on = !ticked.has(name);
+      if (on && (arming() || !this.#mayLoosen())) return;
+      if (on) ticked.add(name);
+      else ticked.delete(name);
+      b.setAttribute('aria-checked', String(on));
+    };
     // Says so, once the page no longer covers the card, when a click on it was not taken.
     let heldNote: HTMLElement | null = null;
     const showHeld = (): void => {
@@ -1676,6 +1931,7 @@ export class Overlay implements CursorView {
       }
     };
     const refresh = () => {
+      noteRead();
       const wait = waiting();
       for (const b of approving) {
         const w = wait || keyWait(b);
@@ -1688,69 +1944,131 @@ export class Overlay implements CursorView {
     };
     // Nothing on this card approves while the overlay cannot be relied on (`check()`): what
     // the person would be approving may not be what they see.
+    // Whatever lets the agent do more than this one request takes two presses: the first
+    // shows what will run without asking, the second, armed again, sets it. That is "Always
+    // allow" on an action card (the person's rule `allow` for this action and agent), and
+    // Allow on an attach card where offers are ticked. On the second step the person also
+    // chooses how long, where the app has a time limit: until this agent disconnects, or for
+    // that time.
+    let step: 'main' | 'more' = 'main';
+    const allowMs = typeof v.allowMs === 'number' && v.allowMs > 0 ? v.allowMs : 0;
     const allow = this.#button('Allow', 'primary', (e) => {
       if (fromRefusedKey(e) || over() || waiting() || !this.#mayLoosen()) return;
-      close('allow');
+      if (ticked.size > 0) setStep('more');
+      else close('allow');
     });
     approving.push(allow);
-    // "Always allow" is the person's rule `allow` for this action and agent. It takes two
-    // presses: the first shows what the rule covers, the second, armed again, sets it.
     const extra: HTMLButtonElement[] = [];
-    let alwaysNote: HTMLElement | null = null;
-    if (v.kind === 'action' && v.action && v.always) {
-      alwaysNote = this.#el(
-        'p',
-        'always',
-        `Always allow ${truncate(v.action.name, 80)} for ${agent}? It will then run without asking you, with any arguments, until this agent disconnects. You can change this from the "AI connected" indicator.`,
-      );
-      alwaysNote.hidden = true;
-      const note = alwaysNote;
-      const step = (on: boolean) => {
-        note.hidden = !on;
-        always.hidden = on;
-        allow.hidden = on;
-        back.hidden = !on;
-        confirmAlways.hidden = !on;
-        if (rememberNote) rememberNote.hidden = on;
-        arm();
-        delay(ALLOW_ARM_MS);
-        // The buttons changed places: the focus goes back to the card, which answers nothing.
+    const moreNote = this.#el('div', 'always');
+    moreNote.hidden = true;
+    /** The choice of how long, drawn afresh whenever it changes: its buttons are buttons of the card. */
+    let durButtons: HTMLButtonElement[] = [];
+    let durEl: HTMLElement | null = null;
+    const offersOn = v.kind === 'attach' && offerBoxes.length > 0;
+    const alwaysOn = v.kind === 'action' && v.action !== undefined && v.always === true;
+    const back = this.#button('Back', '', (e) => {
+      if (fromRefusedKey(e) || over()) return;
+      setStep('main');
+    });
+    back.hidden = true;
+    const confirmMore = this.#button(offersOn ? 'Allow with these' : 'Always allow', 'primary', (e) => {
+      if (fromRefusedKey(e) || over() || waiting() || !this.#mayLoosen()) return;
+      close(offersOn ? 'allow' : 'always');
+    });
+    confirmMore.hidden = true;
+    const always = alwaysOn
+      ? this.#button('Always allow', '', (e) => {
+          if (fromRefusedKey(e) || over() || waiting() || !this.#mayLoosen()) return;
+          setStep('more');
+        })
+      : null;
+    /** What the second step says: what will run without asking, for whom and how long. */
+    const drawMore = (): void => {
+      const how = timed ? `for ${span(allowMs)}; after that it asks again` : 'until this agent disconnects';
+      const kids: Node[] = [];
+      if (alwaysOn && v.action) {
+        kids.push(createTextNode(doc, `Always allow ${truncate(v.action.name, 80)} for ${agent}? It will then run without asking you, with any arguments, ${how}. You can change this from the "AI connected" indicator.`));
+      } else {
+        const names = (v.offers ?? []).map((o) => o.name).filter((n) => ticked.has(n));
+        kids.push(createTextNode(doc, `Allow ${agent} to connect, and to run ${names.length === 1 ? 'this action' : 'these actions'} without asking you, with any arguments, ${how}?`));
+        const ul = this.#el('ul');
+        for (const n of names) ul.append(this.#el('li', undefined, truncate(n, 80)));
+        kids.push(ul, createTextNode(doc, 'You can change this from the "AI connected" indicator.'));
+      }
+      moreNote.replaceChildren(...kids);
+      confirmMore.textContent = offersOn ? 'Allow with these' : timed ? `Allow for ${span(allowMs)}` : 'Always allow';
+      // The choice of how long is drawn again: what is checked changed.
+      for (const b of durButtons) {
+        const i = buttons.indexOf(b);
+        if (i >= 0) buttons.splice(i, 1);
+      }
+      durButtons = [];
+      if (allowMs > 0) {
+        const choice = durationChoice(this.#kit, allowMs, timed, (t, e) => {
+          if (fromRefusedKey(e) || over() || step !== 'more' || t === timed) return;
+          // The longer of the two lets the agent do more: taken like a press on Allow.
+          if (!t && (arming() || !this.#mayLoosen())) return;
+          timed = t;
+          drawMore();
+          arm();
+          delay(ALLOW_ARM_MS);
+        });
+        durButtons = choice.buttons;
+        buttons.push(...durButtons);
+        if (durEl) durEl.replaceWith(choice.el);
+        else moreNote.after(choice.el);
+        durEl = choice.el;
+        durEl.hidden = step !== 'more';
+      }
+    };
+    const setStep = (to: 'main' | 'more'): void => {
+      step = to;
+      const on = to === 'more';
+      if (on) drawMore();
+      moreNote.hidden = !on;
+      if (durEl) durEl.hidden = !on;
+      if (always) always.hidden = on;
+      allow.hidden = on;
+      if (later) later.hidden = on;
+      back.hidden = !on;
+      confirmMore.hidden = !on;
+      if (rememberNote) rememberNote.hidden = on;
+      // The step is the last thing in the body: bring its top into view. What was read above
+      // it stays read; where the step is taller than the body, the rest has to be scrolled to.
+      if (on) {
         try {
-          card.focus({ preventScroll: true });
+          body.scrollTop += moreNote.getBoundingClientRect().top - body.getBoundingClientRect().top;
         } catch {
-          // ignore
+          // no layout
         }
-      };
-      const always = this.#button('Always allow', '', (e) => {
-        if (fromRefusedKey(e) || over() || waiting() || !this.#mayLoosen()) return;
-        step(true);
-      });
-      const back = this.#button('Back', '', (e) => {
-        if (fromRefusedKey(e) || over()) return;
-        step(false);
-      });
-      back.hidden = true;
-      const confirmAlways = this.#button('Always allow', 'primary', (e) => {
-        if (fromRefusedKey(e) || over() || waiting() || !this.#mayLoosen()) return;
-        close('always');
-      });
-      confirmAlways.hidden = true;
-      approving.push(always, confirmAlways);
-      extra.push(always, back, confirmAlways);
+      }
+      arm();
+      delay(ALLOW_ARM_MS);
+      // The buttons changed places: the focus goes back to the card, which answers nothing.
+      try {
+        card.focus({ preventScroll: true });
+      } catch {
+        // ignore
+      }
+    };
+    if (always) {
+      approving.push(always);
+      extra.push(always);
+    }
+    if (alwaysOn || offersOn) {
+      approving.push(confirmMore);
+      extra.push(back, confirmMore);
     }
     // With `consent.remember: session` an approval is kept: say so where the person approves.
     let rememberNote: HTMLElement | null = null;
     if (v.kind === 'action' && v.action && v.remembers) {
       rememberNote = this.#el('p', 'remember', `Allow is remembered: ${agent} may then run ${truncate(v.action.name, 80)} again without asking, with any arguments, until it disconnects. The "AI connected" indicator shows it, and you can take it back there.`);
     }
-    buttons.push(deny, ...extra, allow);
+    buttons.push(deny, ...(later ? [later] : []), ...extra, allow, ...offerBoxes);
     listen(
       body,
       'scroll',
-      () => {
-        if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) seenEnd = true;
-        refresh();
-      },
+      () => refresh(),
       { passive: true },
     );
     const arm = () => {
@@ -1774,9 +2092,21 @@ export class Overlay implements CursorView {
       arm();
       delay(ALLOW_ARM_MS);
     };
-    foot.append(timer, this.#queueNote, deny, ...extra, allow);
+    // The foot: what happens if nobody answers, then the buttons. What refuses or puts off is
+    // on the left, what approves on the right, the plain Allow last.
+    const meta = this.#el('div', 'meta');
+    meta.append(timer, this.#queueNote);
+    const btns = this.#el('div', 'btns');
+    const refusing = this.#el('span', 'bl');
+    refusing.append(deny, ...(later ? [later] : []));
+    const approves = this.#el('span', 'br');
+    approves.append(...extra, allow);
+    btns.append(refusing, approves);
+    foot.append(meta, btns);
+    // The second step, and the choice of how long under it, are drawn inside the body: they
+    // scroll with it, and leave the card's foot where it is on a short screen.
+    if (alwaysOn || offersOn) body.append(moreNote);
     card.append(more);
-    if (alwaysNote) card.append(alwaysNote);
     if (rememberNote) card.append(rememberNote);
     card.append(foot);
     this.#updateQueueNote();
@@ -1784,10 +2114,10 @@ export class Overlay implements CursorView {
     const countdown = () => {
       if (over()) return;
       const left = Math.max(0, Math.ceil((deadline - tick()) / 1000));
-      timer.textContent = `Denies automatically in ${left} s`;
+      // What happens when nobody answers: it stays in the list, it goes there, or it is refused.
+      timer.textContent = v.review ? `Stays in the waiting list. This closes in ${left} s` : v.later ? `Goes to the waiting list in ${left} s` : `Denies automatically in ${left} s`;
     };
     const interval = every(countdown, 1000);
-    const timeout = this.#later(() => close('timeout'), prompt.timeoutMs);
 
     /**
      * A key was pressed while the card is up. `inside`: the focus is in the card, and this is
@@ -1874,8 +2204,6 @@ export class Overlay implements CursorView {
       if (finished) return;
       finished = true;
       cancelEvery(interval);
-      cancelLater(timeout);
-      this.#timers.delete(timeout);
       if (armTimer) {
         cancelLater(armTimer);
         this.#timers.delete(armTimer);
@@ -1902,7 +2230,10 @@ export class Overlay implements CursorView {
       // What was under the card is under the pointer now: a click that was on its way to the
       // card must not land on a control of the panel that lets an agent do more.
       this.#panel.settle();
-      prompt.resolve(outcome);
+      const answer: ConsentAnswer = { outcome };
+      if (outcome === 'allow' && step === 'more' && ticked.size > 0) answer.rules = (v.offers ?? []).map((o) => o.name).filter((n) => ticked.has(n));
+      if ((outcome === 'always' || answer.rules !== undefined) && timed && allowMs > 0) answer.ms = allowMs;
+      this.#settle(prompt, answer);
       // Give the focus back to where the person was: in the overlay (the chat composer, a
       // control of the panel, or what was drawn in its place), else in the page.
       let back: HTMLElement | null = null;
@@ -1917,7 +2248,7 @@ export class Overlay implements CursorView {
       }
       if (this.#prompts.length && !this.#hold) this.#next();
     };
-    this.#current = { prompt, deadline, close };
+    this.#current = { prompt, close };
     this.#cardEl = card;
     // Below the indicator (also by z-index), so Pause and Stop stay visible and usable. The
     // card ends 72 px above the bottom edge and the indicator, which comes after the backdrop,
@@ -1952,7 +2283,7 @@ export class Overlay implements CursorView {
     card.setAttribute('aria-label', 'Request withdrawn');
     const head = this.#el('div', 'head');
     const titles = this.#el('div');
-    titles.append(this.#el('h2', undefined, 'Request withdrawn'), this.#el('p', 'sub', 'The agent withdrew this request. Nothing was approved.'));
+    titles.append(this.#el('h2', undefined, 'Request withdrawn'), this.#el('p', 'sub', 'This request is no longer waiting for an answer. Nothing was approved.'));
     head.append(titles);
     card.replaceChildren(head);
     const hold = {
@@ -1976,6 +2307,97 @@ export class Overlay implements CursorView {
     // The notice is gone from over the panel: nothing there takes a click that was meant for it.
     this.#panel.settle();
     if (this.#prompts.length && !this.#current) this.#next();
+  }
+
+  // ───────── follow-up notices ─────────
+
+  /**
+   * Say what just happened, in the overlay's own words, with at most two things the person may
+   * do about it. It asks nothing: it is no dialog, takes no focus, holds nothing back and goes
+   * by itself after `FOLLOW_MS`, judged by the clock. It is not shown next to a prompt, and a
+   * prompt that comes up takes it down. Its buttons take the person's own click, and none for
+   * the first ALLOW_ARM_MS: a click on its way to the card that was just answered presses
+   * nothing here.
+   */
+  followUp(f: FollowUp): void {
+    if (this.#destroyed) return;
+    this.#sweep();
+    if (this.#current !== null || this.#hold !== null || this.#prompts.length > 0) return;
+    this.#dropFollow();
+    const box = this.#el('div', 'follow');
+    box.setAttribute('role', 'status');
+    const text = this.#el('p', undefined, f.text);
+    const row = this.#el('div', 'fb');
+    const shown = tick();
+    const mine = (): boolean => this.#follow?.el === box && tick() >= shown + ALLOW_ARM_MS;
+    const close = this.#button('Close', 'quiet', () => {
+      if (this.#follow?.el === box) this.#dropFollow();
+    });
+    close.setAttribute('data-k', 'follow:close');
+    for (const a of (f.actions ?? []).slice(0, 2)) {
+      const b = this.#button(a.label, '', () => {
+        if (!mine()) return;
+        const said = a.run();
+        if (typeof said !== 'string') {
+          this.#dropFollow();
+          return;
+        }
+        // Done: it says so for a moment, with nothing left to press but Close.
+        text.textContent = said;
+        row.replaceChildren(close);
+        this.#stayFollow(box, FOLLOW_DONE_MS);
+      });
+      b.setAttribute('data-k', `follow:${a.k}`);
+      row.append(b);
+    }
+    row.append(close);
+    box.append(text, row);
+    this.#follow = { el: box, until: 0, timer: this.#later(() => {}, 0) };
+    this.#stayFollow(box, typeof f.ms === 'number' && f.ms > 0 ? f.ms : FOLLOW_MS);
+    this.#placeFollow();
+  }
+
+  /** The follow-up notice stays this long from now. */
+  #stayFollow(box: HTMLElement, ms: number): void {
+    const f = this.#follow;
+    if (!f || f.el !== box) return;
+    cancelLater(f.timer);
+    this.#timers.delete(f.timer);
+    f.until = tick() + ms;
+    f.timer = this.#later(() => {
+      if (this.#follow?.el === box) this.#dropFollow();
+    }, ms);
+  }
+
+  /** Where the follow-up notice is: inside the open panel, else over the indicator. */
+  #placeFollow(): void {
+    const f = this.#follow;
+    if (!f) return;
+    if (this.#panel.isOpen) this.#panel.aside(f.el);
+    else {
+      this.#panel.aside(null);
+      this.#root.insertBefore(f.el, this.#pill);
+    }
+  }
+
+  #dropFollow(): void {
+    const f = this.#follow;
+    if (!f) return;
+    this.#follow = null;
+    cancelLater(f.timer);
+    this.#timers.delete(f.timer);
+    this.#panel.aside(null);
+    f.el.remove();
+  }
+
+  /**
+   * Open the panel on the Chat tab with one agent addressed. Called from a click of the person
+   * on a control of the overlay (the follow-up after a refusal), never by itself.
+   */
+  openChat(ag: string): void {
+    if (this.#destroyed || !this.#chat) return;
+    this.#panel.show(this.#chat.id);
+    this.#chat.address(ag);
   }
 
   // ───────── toasts and highlights ─────────

@@ -193,7 +193,7 @@ describe('capacity and shutdown', () => {
     const a = await connectAgent(broker);
     expect(a.welcome.limits.reqTimeoutMs).toBe(1234);
     const info = await a.peer.request('hub.info');
-    expect(info).toMatchObject({ name: 'test-hub', v: ['0.1'], profile: 'open', agents: 1, surfaces: 0 });
+    expect(info).toMatchObject({ name: 'test-hub', v: ['0.2', '0.1'], profile: 'open', agents: 1, surfaces: 0 });
   });
 
   it('surface origin shows up in surfaces.list, the URL and title once the agent may observe', async () => {

@@ -1,23 +1,29 @@
 // Renders the film in small pieces, for a machine with very little free disk.
 //
 //   node render.mjs            (run inside this folder; safe to run again: finished pieces are kept)
+//   OUT=/path/on/a/big/disk/renders node render.mjs    pieces and the result go there instead of ./renders
 //
 // With 2 GB or more of free disk, `npx hyperframes render` does the same job faster.
 //
 // `hyperframes render` first extracts every frame of the source recording to disk (about 150 MB here).
 // This asks HyperFrames for the film's frames a second and a half at a time (`hyperframes snapshot --at ...`),
 // encodes each batch to a short H.264 piece, deletes the stills, and joins the pieces at the end.
+// The film's length is read from index.html (the root's data-duration), so the two cannot disagree.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 
 const FPS = 30;
-const DURATION = 29.5;
+const DURATION = Number(/data-composition-id="main"[^>]*data-duration="([\d.]+)"/.exec(readFileSync('index.html', 'utf8'))?.[1]);
+if (!(DURATION > 0)) {
+  console.error('could not read the root data-duration from index.html');
+  process.exit(1);
+}
 const FRAMES = Math.round(DURATION * FPS);
 const BATCH = 45;
 const NEED_MB = Number(process.env.NEED_MB ?? 140); // a batch briefly needs about 100 MB
-const OUT = 'renders';
+const OUT = (process.env.OUT ?? 'renders').replace(/[\\/]+$/, '');
 const freeMb = () => {
-  const s = statfsSync('.');
+  const s = statfsSync(OUT);
   return Math.floor((Number(s.bavail) * Number(s.bsize)) / 1048576);
 };
 const run = (cmd, args) => {
@@ -30,6 +36,7 @@ const run = (cmd, args) => {
 };
 
 mkdirSync(OUT, { recursive: true });
+console.log(`${DURATION} s, ${FRAMES} frames, into ${OUT}`);
 const parts = [];
 for (let first = 0, n = 0; first < FRAMES; first += BATCH, n++) {
   const part = `${OUT}/part-${String(n).padStart(2, '0')}.mp4`;

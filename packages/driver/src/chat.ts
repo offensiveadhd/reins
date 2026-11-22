@@ -531,6 +531,22 @@ export class ChatTab implements PanelTab {
     return ta !== null && ta.isConnected && (ta.getRootNode() as ShadowRoot | Document).activeElement === ta;
   }
 
+  /**
+   * The person asked to write to one agent (a control of the overlay that leads here, after
+   * they refused a request of its): the message they type next is addressed to it. Only for an
+   * agent that is in the room; the choice shows as it always does and can be changed.
+   */
+  address(ag: string): void {
+    if (!this.#model.members.some((m) => m.ag === ag)) return;
+    this.#to = ag;
+    this.#toGone = null;
+    if (this.#body) {
+      this.#syncTo();
+      this.#showComposer();
+      this.refocus();
+    }
+  }
+
   /** Give the composer its focus back, when a command took it while the person was typing. */
   refocus(): void {
     const ta = this.#ta;
@@ -574,7 +590,7 @@ export class ChatTab implements PanelTab {
   }
 
   #forget(): void {
-    this.#log = this.#empty = this.#stat = this.#warn = this.#hear = this.#gone = this.#toRow = this.#count = null;
+    this.#log = this.#empty = this.#stat = this.#warn = this.#hear = this.#gone = this.#toRow = this.#count = this.#again = null;
     this.#ta = null;
     this.#sendBtn = null;
     this.#confirmBtn = null;
@@ -598,13 +614,29 @@ export class ChatTab implements PanelTab {
     return tick() >= this.#settleAt;
   }
 
+  /** Until then a pointer press on Send is held: what is under the pointer moved without the room changing. */
+  #layoutAt = 0;
+
+  /** Says, under the field, that a Send or an Enter was not taken because the room had just changed. */
+  #again: HTMLElement | null = null;
+  #showAgain(byKey: boolean | null): void {
+    const a = this.#again;
+    if (!a) return;
+    a.hidden = byKey === null;
+    a.textContent = byKey === null ? '' : `Just changed: ${byKey ? 'press Enter' : 'press Send'} again to send.`;
+  }
+
   /**
    * What is under the pointer changed without the person choosing it (a consent card went away
    * from over the panel, or the overlay was put back on top): for `armMs` Send, the "Send to"
    * choices and the controls that let agents hear more take no press.
    */
-  settle(): void {
-    if (this.#body) this.#settleAt = tick() + this.#kit.armMs;
+  settle(kind?: 'layout'): void {
+    if (!this.#body) return;
+    // A notice of the overlay's own coming or going above the tab moves what is under the
+    // pointer; it is not the room changing. A press is held for it, Enter in the field is not.
+    if (kind === 'layout') this.#layoutAt = tick() + this.#kit.armMs;
+    else this.#settleAt = tick() + this.#kit.armMs;
   }
 
   /** Run one of the driver's hooks for a press of the person. */
@@ -799,6 +831,8 @@ export class ChatTab implements PanelTab {
     ta.setAttribute('aria-describedby', `${PANEL_ID}-chat-hint`);
     ta.value = this.#draft;
     ta.addEventListener('input', (e) => {
+      // The note about a Send that was not taken goes with the next thing the person types.
+      if (isTrusted(e)) this.#showAgain(null);
       // Only what the person's own input left in the field is their text, and nothing is taken
       // while an action an agent asked for is running: what such an action puts into a focused
       // field is the agent's choice of words, not the person's.
@@ -814,7 +848,7 @@ export class ChatTab implements PanelTab {
       // Enter sends, Shift+Enter is a line break, and Enter that ends an IME composition is the composition's.
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
-      this.#send();
+      this.#send(true);
     });
     this.#ta = ta;
 
@@ -825,11 +859,15 @@ export class ChatTab implements PanelTab {
     count.setAttribute('aria-live', 'polite');
     count.hidden = true;
     this.#count = count;
-    const send = kit.button('Send', 'primary sm', () => this.#send());
+    const send = kit.button('Send', 'primary sm', () => this.#send(false));
     send.setAttribute('data-k', 'chat:send');
     this.#sendBtn = send;
     foot.append(hint, count, send);
-    form.append(toRow, ta, foot);
+    const again = kit.el('p', 'cagain');
+    again.setAttribute('role', 'status');
+    again.hidden = true;
+    this.#again = again;
+    form.append(toRow, ta, again, foot);
 
     wrap.append(warn, hear, log, stat, gone, form);
     body.append(wrap);
@@ -1055,8 +1093,12 @@ export class ChatTab implements PanelTab {
     else send.setAttribute('aria-disabled', 'true');
   }
 
-  /** Send what the person typed. Reached from a trusted click on Send or a trusted Enter only. */
-  #send(): void {
+  /**
+   * Send what the person typed. Reached from a trusted click on Send (`byKey` false) or a
+   * trusted Enter (`byKey` true) only. One that is not taken because the room just changed
+   * says so under the field, and the text stays where it is: it is never sent on its own.
+   */
+  #send(byKey: boolean): void {
     const ta = this.#ta;
     if (!ta) return;
     if (ta.value !== this.#draft) {
@@ -1065,11 +1107,16 @@ export class ChatTab implements PanelTab {
       this.#showComposer();
       return;
     }
-    // The room changed a moment ago: who would get this is not what the person last read.
-    if (!this.#settled()) return;
+    // The room changed a moment ago: who would get this is not what the person last read. A
+    // press on Send is held as well while what is under the pointer has just moved.
+    if (!this.#settled() || (!byKey && tick() < this.#layoutAt)) {
+      if (this.#sendable() !== undefined) this.#showAgain(byKey);
+      return;
+    }
     const text = this.#sendable();
     if (text === undefined) return;
     if (!this.#hooks.say(text, this.#to)) return;
+    this.#showAgain(null);
     this.#draft = '';
     ta.value = '';
     this.#showComposer();
@@ -1104,6 +1151,7 @@ export const CHAT_CSS = `
 .panel .chat .cstat{flex:none;min-height:16px;margin:0;color:var(--r-muted);font-size:12px;line-height:1.3;overflow-wrap:anywhere;overflow:hidden}
 .panel .chat .cq{font-style:italic}
 .panel .chat .cfrozen{flex:none;margin:0;padding:6px 9px;border-radius:8px;background:rgba(217,119,6,.15);color:var(--r-warn);font-size:12px;font-weight:600}
+.panel .chat .cagain{margin:4px 0 0;color:var(--r-warn);font-size:12px;font-weight:600}
 .panel .chat .cgone{flex:none;margin:0;padding:6px 9px;border-radius:8px;background:rgba(217,119,6,.15);color:var(--r-warn);font-size:12px;font-weight:600;overflow-wrap:anywhere;overflow:hidden}
 .panel .chat .cwarn{flex:none;margin:0;padding:6px 9px;border-radius:8px;background:rgba(220,38,38,.12);color:var(--r-danger);font-size:12px;font-weight:600;overflow-wrap:anywhere}
 .panel .chat .chear{flex:none;display:grid;gap:4px;padding:6px 8px;border-radius:8px;border:1px solid var(--r-line);font-size:12px;line-height:1.35;overflow:hidden}

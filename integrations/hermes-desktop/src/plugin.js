@@ -32,6 +32,26 @@
 //   - The reply belongs to the agent whose prompt it answers. Another agent on the same
 //     window, whatever it was granted, reads nothing of it.
 //
+// The person who drives Hermes from another window is not looking at this one. Four things
+// are there for that, and none of them takes a decision out of the person's hands:
+//
+//   - The card on which the person lets the agent connect offers the rule Allow for
+//     `prompt.send` as a box to tick ("without asking each time"), at the one moment they
+//     are in the Hermes window anyway. It is the same rule they could set in the panel, with
+//     the same second step, for fifteen minutes or until the agent disconnects, as they
+//     choose there. Unticked, nothing changes. `prompt.draft` is not offered: a draft
+//     nobody was asked about is the agent's words in the person's message box.
+//   - A request nobody answered is not refused any more. After a minute, or when the person
+//     presses Later, it waits in the panel for ten minutes; the agent is told that it waits
+//     and that nothing ran, and repeats it with the ticket once the person approved it
+//     there. An approval is good for that one request.
+//   - Prompts that run without a question are counted: after five in ten minutes the next
+//     one asks again, whatever waived the question. A prompt spends a turn of Hermes's
+//     model and whatever Hermes does with it.
+//   - While something waits for an answer and the Hermes window does not have the focus,
+//     the plugin raises one desktop notification, with words of its own and nothing an
+//     agent chose. It takes no focus and brings no window forward.
+//
 // Two conversations share the Hermes window once this runs, and they are not the same:
 //   - Hermes's own: the person and Hermes. `prompt.send` writes into it, `reply.read` reads it.
 //   - the Reins chat room: the Chat tab of the panel behind "AI connected", between the
@@ -45,6 +65,8 @@ const HUB = 'ws://127.0.0.1:7346';
 /** The longest reply kept for `reply.read`: enough to read, well under a frame. */
 const MAX_REPLY_CHARS = 16_000;
 
+const MIN = 60_000;
+
 /**
  * What an agent may be given in the Hermes window, and how the person may loosen it. The
  * guarded profile refuses a dangerous action outright; here the two that write are asked
@@ -55,8 +77,23 @@ const POLICY = {
   scopes: ['observe', 'act', 'show', 'chat'],
   exposure: 'none',
   actions: { 'prompt.send': 'confirm', 'prompt.draft': 'confirm' },
-  human: { levels: ['strict', 'ask', 'auto', 'bypass'] },
+  human: {
+    levels: ['strict', 'ask', 'auto', 'bypass'],
+    // The attach card may offer the rule Allow for sending prompts. Not for drafts.
+    offer: ['prompt.send'],
+    // A rule Allow can be given for this long instead of for the whole grant.
+    allowMs: 15 * MIN,
+    // Unasked runs of one action by one agent before the next one asks again. A prompt is a
+    // turn of a model with tools: far fewer than the profile's twenty.
+    burst: { max: 5, perMs: 10 * MIN },
+  },
+  // A request nobody answered waits this long in the panel instead of being refused.
+  consent: { waitMs: 10 * MIN },
 };
+
+/** The words of the desktop notification. Fixed: nothing an agent names or writes is ever in them. */
+const NOTE_TITLE = 'Hermes Desktop: a request is waiting for you';
+const NOTE_BODY = 'An AI agent asked for something in the Hermes window, and nothing has run. Open the window to answer.';
 
 const host = sdk.host;
 
@@ -239,6 +276,77 @@ export default {
       if (!mine(event) || reply.complete) return;
       reply.complete = true;
       reply.at = Date.now();
+    });
+
+    // ── someone has to look ──
+    // A card or a waiting request in a window the person is not looking at: one desktop
+    // notification for each such stretch. A stretch ends when nothing asks or waits any
+    // more, or when the window has the focus. Where there is no Notification API, or the
+    // app does not grant it, nothing happens; the plugin never asks for the permission.
+    let told = false;
+    let note = null;
+    const looking = () => {
+      try {
+        return document.hasFocus();
+      } catch {
+        return true;
+      }
+    };
+    const settle = () => {
+      told = false;
+      try {
+        note?.close();
+      } catch {
+        // it was gone already
+      }
+      note = null;
+    };
+    let open = false;
+    driver.on('attention', (n) => {
+      open = (Number(n?.asking) || 0) + (Number(n?.waiting) || 0) > 0;
+      if (!open) {
+        // A card that goes to the waiting list is counted as neither for an instant: the
+        // stretch is over only when nothing asks or waits a moment later.
+        (ctx.setTimeout ?? setTimeout)(() => {
+          if (!open) settle();
+        }, 300);
+        return;
+      }
+      if (looking()) return settle();
+      if (told) return;
+      told = true;
+      try {
+        const N = globalThis.Notification;
+        if (typeof N !== 'function' || N.permission !== 'granted') return;
+        note = new N(NOTE_TITLE, { body: NOTE_BODY, tag: 'reins-waiting' });
+        // A click on it is the person's own: it may bring the window they clicked for.
+        note.onclick = () => {
+          try {
+            window.focus();
+          } catch {
+            // the app decides
+          }
+        };
+      } catch {
+        // no notification: the card and the panel are there all the same
+      }
+    });
+    // The window's own focus, not that of something inside it: only then is the person looking.
+    const onFocus = () => {
+      if (looking()) settle();
+    };
+    try {
+      window.addEventListener('focus', onFocus);
+    } catch {
+      // no window to listen on
+    }
+    ctx.onDispose(() => {
+      try {
+        window.removeEventListener('focus', onFocus);
+      } catch {
+        // nothing was added
+      }
+      settle();
     });
 
     // Connects when the hub is there and keeps trying when it is not. Nothing is shown and

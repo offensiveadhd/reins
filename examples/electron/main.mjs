@@ -108,6 +108,10 @@ async function main() {
       MessageChannelMain,
       accept: (link, meta) => hub.broker.accept(link, meta),
       onRefused: (reason) => console.warn(`reins: refused a link: ${reason}`),
+      // While an agent's request waits for an answer and this window is not in front, its
+      // taskbar button flashes and the app's icon carries the count (where the platform has
+      // one). Nothing takes the focus. The page reports the counts (renderer/app.js).
+      attention: { app },
     });
   }
 

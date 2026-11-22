@@ -1,6 +1,6 @@
 ---
 title: Error codes
-description: The complete list of error codes in protocol 0.1, what each means and where the specification uses it.
+description: The complete list of error codes in protocol 0.2, what each means, where the specification uses it, and what E_WAITING carries.
 order: 30
 ---
 
@@ -13,6 +13,8 @@ There are {{fact name="errorCodes"}} codes, and the list is closed:
 <!-- @table file="docs/SPEC.md" under="6. Requests, responses, events" n="1" has="E_BAD_FRAME" -->
 
 `bye` also takes `OK`. A receiver reads an unknown code in a `res` as `E_INTERNAL` and in a `bye` as `E_GONE`.
+
+An error may carry `data`, a JSON value that goes with its code. `E_WAITING` (0.2) is the one code that does: `data` is `{tk, ms}`, the ticket of a request that waits for the person's answer and how long it stays in their list. Nothing ran. The agent repeats the request with the ticket once the person has allowed it; a 0.2 hub sends `E_WAITING` to an agent on protocol 0.1 as `E_CONSENT`, without its `data`. See [Requests that wait](../concepts/waiting-requests.md).
 
 ## Where each is used
 

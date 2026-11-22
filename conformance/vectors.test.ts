@@ -25,6 +25,7 @@ import {
   MAX_ACTIONS,
   MAX_MANIFEST_BYTES,
   MAX_NAME_CHARS,
+  MAX_OFFERS,
   MAX_RESULT_BYTES,
   MAX_SURFACE_SESSIONS,
   MAX_VALUE_CHARS,
@@ -44,6 +45,7 @@ import {
   allowRulePermitted,
   applyOps,
   binaryKind,
+  burstStep,
   canonicalJson,
   capLevels,
   capScopes,
@@ -69,8 +71,10 @@ import {
   mergeDiff,
   methodScope,
   navAllowed,
+  offeredActions,
   peerProof,
   playbackRate,
+  randomToken,
   sha256,
   renderCard,
   renderOps,
@@ -704,5 +708,46 @@ describe('vectors: audit chain (SPEC 13)', () => {
     expect((await verifyAuditChain(v.keyed, { key: `${v.key}x` })).ok).toBe(false);
     const last = v.unkeyed[v.unkeyed.length - 1];
     expect((await verifyAuditChain(v.unkeyed.slice(0, 2), { head: { seq: last.seq, hash: last.hash } })).ok).toBe(false);
+  });
+});
+
+describe('vectors: consent in 0.2 (SPEC 12)', () => {
+  const v = vector('consent.json');
+
+  it('VEC-CONSENT each profile has the waiting time, the time limit of a rule, the rate cap and the (empty) offers of the section 12 table', () => {
+    for (const [name, want] of Object.entries<any>(v.defaults)) {
+      const p: Policy = resolvePolicy(name as Policy['profile']);
+      expect({ waitMs: p.consent.waitMs, allowMs: p.human.allowMs, burst: p.human.burst, offer: p.human.offer }, name).toEqual(want);
+    }
+    expect(MAX_OFFERS).toBe(v.maxOffers);
+  });
+
+  it('VEC-CONSENT burstStep reproduces every row of the rate cap', () => {
+    for (const c of v.burst) expect(burstStep(c.runs, c.now, c.cap), c.name).toEqual(c.expect);
+  });
+
+  it('VEC-CONSENT offeredActions offers what the rule allow could be set for, and nothing the person tightened before', () => {
+    for (const c of v.offers) {
+      const kept = { level: c.kept.level, rules: new Set<string>(c.kept.rules ?? []) };
+      expect(offeredActions({ offer: c.offer, actions: c.actions, offered: c.levels, kept }), c.name).toEqual(c.expect);
+    }
+  });
+
+  it('VEC-CONSENT two act requests are the same request when the action is the same and the arguments are equal as canonical JSON', () => {
+    const key = (x: { a: string; args?: unknown }) => canonicalJson({ a: x.a, args: x.args === undefined ? {} : x.args });
+    for (const c of v.sameRequest) expect(key(c.x) === key(c.y), c.name).toBe(c.same);
+  });
+
+  it('VEC-CONSENT a ticket is 1 to 32 characters of the base64url alphabet, and the answers are allow, deny and expired', () => {
+    const re = new RegExp(v.ticket.pattern);
+    for (const t of v.ticket.valid) expect(re.test(t), JSON.stringify(t)).toBe(true);
+    for (const t of v.ticket.invalid) expect(re.test(t), JSON.stringify(t)).toBe(false);
+    // 16 bytes from the platform's CSPRNG, as the reference driver makes one: 128 bits, 22 characters.
+    const made = randomToken(16);
+    expect(re.test(made)).toBe(true);
+    expect(made).toHaveLength(22);
+    expect(16 * 8).toBeGreaterThanOrEqual(v.ticket.minRandomBits);
+    expect(v.answers).toEqual(['allow', 'deny', 'expired']);
+    expect(v.list).toEqual({ perAgent: 3, total: 12 });
   });
 });

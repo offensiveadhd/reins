@@ -21,12 +21,27 @@ async function main(): Promise<void> {
   const params = new URLSearchParams(location.search);
   const [hubRaw, mine] = linkPair();
   const profile = params.get('profile') === 'guarded' ? 'guarded' : 'open';
+  // What protocol 0.2 adds, each off unless the check asks for it, so that the older checks
+  // see a prompt end as it always did:
+  //   wait=<ms>   a request nobody answered waits that long in the panel's list (default 0: no list)
+  //   offer=1     the attach prompt offers order.submit and pay.send
+  //   allow=<ms>  a rule `allow` can be set for that long (default 0: no choice)
+  //   burst=<n>   at most n unasked runs of one action in a minute (default: no cap)
+  const num = (k: string, or: number): number => (params.get(k) === null ? or : Number(params.get(k)));
+  const burst = num('burst', 0);
   const d = createDriver({
     app: { id: 'check-app', name: 'Check App', version: '1.0.0' },
     link: mine,
-    policy: { profile, chatRelay: 'person', consent: { remember: params.get('remember') === 'session' ? 'session' : 'never', timeoutMs: Number(params.get('timeout') ?? '600000') }, human: { yieldMs: 0 } },
+    policy: {
+      profile,
+      chatRelay: 'person',
+      consent: { remember: params.get('remember') === 'session' ? 'session' : 'never', timeoutMs: num('timeout', 600_000), waitMs: num('wait', 0) },
+      human: { yieldMs: 0, offer: params.get('offer') === '1' ? ['order.submit', 'pay.send', 'cart.add'] : [], allowMs: num('allow', 0), burst: burst > 0 ? { max: burst, perMs: 60_000 } : false },
+    },
     reconnect: false,
   });
+  const attention: { asking: number; waiting: number }[] = [];
+  d.on('attention', (a) => void attention.push(a));
   const ran: string[] = [];
   for (const [name, risk] of [
     ['cart.add', 'safe'],
@@ -50,9 +65,11 @@ async function main(): Promise<void> {
       }
     };
   });
-  hubRaw.send(encodeFrame({ t: 'challenge', v: ['0.1'], nonce: randomToken(32), hub: { name: 'check', ver: '0' } }));
+  hubRaw.send(encodeFrame({ t: 'challenge', v: ['0.2', '0.1'], nonce: randomToken(32), hub: { name: 'check', ver: '0' } }));
   await hello;
-  hubRaw.send(encodeFrame({ t: 'welcome', v: '0.1', session: 's1', role: 'surface', limits: DEFAULT_LIMITS } as never));
+  // This hub waits as long for a prompt as the page's policy lets one stand: a check holds a
+  // prompt open for as long as it needs.
+  hubRaw.send(encodeFrame({ t: 'welcome', v: '0.2', session: 's1', role: 'surface', limits: { ...DEFAULT_LIMITS, consentTimeoutMs: 900_000 } } as never));
   await connected;
   const events: { topic: string; ag?: string; d: unknown }[] = [];
   const hub = new Peer(hubRaw, { event: (f) => void events.push(f as never) });
@@ -62,7 +79,7 @@ async function main(): Promise<void> {
   const scopes = ['observe', 'act', 'ui', 'cursor', 'show', ...(params.get('chat') === '1' ? ['chat'] : [])];
   // `cred`: the id of the agent's credential, as a hub sends it. `?cred=0`: a hub that sends none.
   const attach = (ag: string, name: string, cred: string | undefined = params.get('cred') === '0' ? undefined : `cred-${ag}`) =>
-    req('attach', { agent: { id: ag, name }, scopes, levels, decisions, chatRelay: 'person', ...(cred !== undefined && { cred }) }, ag);
+    req('attach', { agent: { id: ag, name }, scopes, levels, decisions, chatRelay: 'person', v: '0.2', ...(cred !== undefined && { cred }) }, ag);
   // `attach=0`: the check attaches later itself (to see an attach asked about, or refused).
   if (params.get('attach') !== '0') await attach('a1', params.get('name') ?? 'Claude');
 
@@ -86,10 +103,16 @@ async function main(): Promise<void> {
       () => 'ok',
       (e: { code?: string }) => e.code ?? 'error',
     );
+  /** Like `outcome`, with what an error carries: the ticket and the time of a request that waits. */
+  const heldData: Record<number, unknown> = {};
   const hold = (p: Promise<unknown>): number => {
     const n = ++heldSeq;
     held[n] = 'pending';
     void outcome(p).then((r) => (held[n] = r));
+    p.then(
+      () => {},
+      (e: { data?: unknown }) => (heldData[n] = e.data),
+    );
     return n;
   };
 
@@ -136,7 +159,23 @@ async function main(): Promise<void> {
     req: (m: string, p: object = {}, ag = 'a1') => outcome(req(m, p, ag)),
     hold: (a: string, ag = 'a1') => hold(req('act', { a }, ag)),
     holdArgs: (a: string, args: object, ag = 'a1') => hold(req('act', { a, args }, ag)),
+    /** The same with a ticket, as an agent repeats a request the person approved in the list. */
+    holdTicket: (a: string, args: object, tk: string, ag = 'a1') => hold(req('act', { a, args, tk }, ag)),
+    attachTicket: (ag: string, name: string, tk: string) => hold(req('attach', { agent: { id: ag, name }, scopes, levels, decisions, chatRelay: 'person', v: '0.2', cred: `cred-${ag}`, tk }, ag)),
     result: (n: number) => held[n],
+    /** What the error of a held request carried (`{tk, ms}` for one that waits). */
+    data: (n: number) => heldData[n] ?? null,
+    /** What `on('attention')` reported so far. */
+    attention,
+    /** Every element of the overlay that matches, as boxes: for the buttons of a list. */
+    rects: (sel: string) => Array.from(root().querySelectorAll(sel)).map((e) => box(e)),
+    attr: (sel: string, name: string) => root().querySelector(sel)?.getAttribute(name) ?? null,
+    /** Scroll the card's body, as a person's wheel would (the scroll event follows). */
+    scrollBody: (to: number) => {
+      const b = root().querySelector('.card .body') as HTMLElement | null;
+      if (b) b.scrollTop = to;
+    },
+    title: () => document.title,
     /** Where the focus is inside the overlay: `card` for a consent card itself, else a control's key, id or text. */
     active: () => {
       const a = root().activeElement as HTMLElement | null;

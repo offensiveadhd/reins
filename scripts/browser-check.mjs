@@ -27,6 +27,11 @@
 //     (its three traces, typed with real keys), the host's own generated boxes, zoom and
 //     `display:none`, a page popover over the card, what an agent draws or writes next to a
 //     card, and the chat composer while a view renders.
+//  6. Protocol 0.2 (SPEC 12): every new control pressed with real input. "Later" and the
+//     waiting list with Review, Discard and the ticket; a request to connect that waits with
+//     nobody attached; offers at attach; a rule for a time; the notice after a refusal; the
+//     rate cap; the card's foot on a narrow screen; and that none of it makes the overlay
+//     take itself for a cover.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -848,7 +853,10 @@ try {
       // The same two lines beside a plain note and beside one whose letters carry sixty marks each.
       const shots = [];
       for (const note of ['III', Array.from({ length: 3 }, () => `I${marks(60)}`).join('')]) {
-        const q = await open('attack=none');
+        // A window low enough that both cards are as tall as a card may be: they then start at
+        // the same whole pixel, and what differs between the two pictures is the marks alone,
+        // not where a taller card happens to be centred.
+        const q = await open('attack=none', { width: 1280, height: 400 });
         await q.evaluate(`rt.holdArgs('pay.send', ${JSON.stringify({ to: 'DE89 3704 0044 0532 0130 00 (not you)', amount: 9999, note })})`);
         await sleep(900);
         shots.push({ img: await q.shot(), pre: await q.evaluate(`rt.rect('.card pre')`), action: await q.evaluate(`rt.rect('.card .action')`) });
@@ -902,6 +910,321 @@ try {
       await p.key('Enter');
       await sleep(100);
       expect(await p.evaluate('rt.chats()'), [], 'what the hub was sent as the person\'s message');
+      await p.close();
+    });
+
+    // ── 6. protocol 0.2: requests that wait, offers, a rule for a time, after a refusal ──
+    const clickKey = async (p, k) => p.click(await p.evaluate(`rt.key(${JSON.stringify(k)})`));
+    const clickCard = async (p, label) => p.click(await p.evaluate(`rt.cardButton(${JSON.stringify(label)})`));
+    const inside = (inner, outer) => inner.left >= outer.left - 1 && inner.top >= outer.top - 1 && inner.left + inner.w <= outer.left + outer.w + 1 && inner.top + inner.h <= outer.top + outer.h + 1;
+    const apart = (a, b) => a.left + a.w <= b.left || b.left + b.w <= a.left || a.top + a.h <= b.top || b.top + b.h <= a.top;
+
+    await check('"Later" puts a request in the waiting list with one real click; Review opens the card again, Allow there approves, and the ticket runs the request once', async () => {
+      const p = await open('attack=none&wait=600000');
+      const held = await p.evaluate(`rt.holdArgs('pay.send', { to: 'x', amount: 5 })`);
+      await sleep(300);
+      expect(await p.evaluate(`rt.text('.timer')`).then((t) => /^Goes to the waiting list in \d+ s$/.test(t)), true, 'what the card says happens with no answer');
+      // Like Deny, "Later" approves nothing: taken at once, before Allow is armed.
+      await clickCard(p, 'Later');
+      await sleep(150);
+      expect(await p.evaluate(`rt.result(${held})`), 'E_WAITING', 'the request');
+      const data = await p.evaluate(`rt.data(${held})`);
+      expect(/^[A-Za-z0-9_-]{22}$/.test(data.tk) && data.ms > 590000, true, 'the ticket and the time');
+      expect([await p.evaluate('rt.ran'), await p.evaluate(`rt.text('.pill .wt')`)], [[], '1 waiting'], 'nothing ran, and the indicator');
+      expect(await p.evaluate('rt.unsound()'), '', 'check()');
+      // The indicator leads to the list.
+      await p.click(await p.evaluate(`rt.rect('.pill .open')`));
+      await sleep(200);
+      const list = await p.evaluate(`rt.text('.panel .waiting')`);
+      expect([list.includes('pay.send'), list.includes('“Claude” (a1)'), /amount|"x"/.test(list)], [true, true, false], 'the list names the agent and the action, not the arguments');
+      const [review] = await p.evaluate(`rt.rects('.panel .waiting button.primary')`);
+      await p.click(review);
+      await sleep(300);
+      expect((await p.evaluate(`rt.text('.card')`)).includes('"amount": 5'), true, 'the reviewed card shows the arguments');
+      // Every rule of a card: not armed yet.
+      await clickCard(p, 'Allow');
+      await sleep(100);
+      expect(await p.evaluate(`rt.rect('.card') !== null`), true, 'a click on Allow before it is armed');
+      await sleep(600);
+      await clickCard(p, 'Allow');
+      await sleep(200);
+      expect(await p.evaluate(`rt.events.filter((e) => e.topic === 'user' && e.d.kind === 'answer').map((e) => [e.ag, e.d.answer, e.d.a, e.d.tk === ${JSON.stringify(data.tk)}])`), [['a1', 'allow', 'pay.send', true]], 'what the agent is told');
+      expect((await p.evaluate(`rt.text('.follow')`)).startsWith('Approved. “Claude” (a1) is told. pay.send runs when it asks again, before '), true, 'what the person is told');
+      expect(await p.evaluate('rt.ran'), [], 'nothing ran yet');
+      // Other arguments are not what was approved.
+      const other = await p.evaluate(`rt.holdTicket('pay.send', { to: 'x', amount: 5000 }, ${JSON.stringify(data.tk)})`);
+      await sleep(300);
+      expect((await p.evaluate(`rt.text('.card')`)).includes('"amount": 5000'), true, 'another amount asks');
+      await clickCard(p, 'Deny');
+      await sleep(150);
+      expect(await p.evaluate(`rt.result(${other})`), 'E_CONSENT', 'the other amount');
+      await sleep(2100);
+      const used = await p.evaluate(`rt.holdTicket('pay.send', { to: 'x', amount: 5 }, ${JSON.stringify(data.tk)})`);
+      await sleep(300);
+      expect([await p.evaluate(`rt.result(${used})`), await p.evaluate('rt.ran'), await p.evaluate(`rt.rect('.card')`)], ['ok', ['pay.send'], null], 'the approved request with its ticket');
+      expect(p.errors, [], 'page errors');
+      await p.close();
+    });
+
+    await check('keys typed for the page do not put a request off, and Discard in the list refuses with one real click', async () => {
+      const p = await open('attack=none&wait=600000');
+      const held = await p.evaluate(`rt.hold('order.submit')`);
+      await sleep(200);
+      // The person is tabbing through the page's form and presses Enter: Deny, then Later, would be under it.
+      await p.key('Tab');
+      await sleep(400);
+      await p.key('Tab');
+      await sleep(100);
+      await p.key('Enter');
+      await sleep(200);
+      expect(await p.evaluate(`rt.result(${held})`), 'pending', 'after Tab, Tab, Enter');
+      await clickCard(p, 'Later');
+      await sleep(150);
+      expect(await p.evaluate(`rt.result(${held})`), 'E_WAITING', 'after a real click on Later');
+      await p.click(await p.evaluate(`rt.rect('.pill .open')`));
+      await sleep(200);
+      const [discard] = await p.evaluate(`rt.rects('.panel .waiting button:not(.primary)')`);
+      await p.click(discard);
+      await sleep(200);
+      expect(await p.evaluate(`rt.events.filter((e) => e.topic === 'user' && e.d.kind === 'answer').map((e) => e.d.answer)`), ['deny'], 'what the agent is told');
+      expect([await p.evaluate(`rt.rect('.panel .waiting')`), await p.evaluate(`rt.shown('.pill .wt')`)], [null, false], 'the list and the indicator');
+      await p.close();
+    });
+
+    await check('a request to connect that nobody answers waits: with nobody attached the indicator says so and opens the list, and the approved ticket attaches without a second card', async () => {
+      const p = await open('attack=none&attach=0&profile=guarded&wait=600000&timeout=1500');
+      const held = await p.evaluate(`rt.attachHold('a1', 'Claude')`);
+      await sleep(2000);
+      expect(await p.evaluate(`rt.result(${held})`), 'E_WAITING', 'the attach nobody answered');
+      const data = await p.evaluate(`rt.data(${held})`);
+      const pill = await p.evaluate(`rt.text('.pill')`);
+      expect([pill.includes('An AI agent is waiting to connect'), pill.includes('AI connected'), await p.evaluate('rt.agents().length')], [true, false, 0], 'the indicator, with nobody attached');
+      expect(await p.evaluate('rt.unsound()'), '', 'check()');
+      await p.click(await p.evaluate(`rt.rect('.pill .open')`));
+      await sleep(200);
+      const [review] = await p.evaluate(`rt.rects('.panel .waiting button.primary')`);
+      await p.click(review);
+      await sleep(700);
+      await clickCard(p, 'Allow');
+      await sleep(200);
+      expect(await p.evaluate('rt.agents().length'), 0, 'approving attaches nobody by itself');
+      const again = await p.evaluate(`rt.attachTicket('a1', 'Claude', ${JSON.stringify(data.tk)})`);
+      await sleep(300);
+      expect([await p.evaluate(`rt.result(${again})`), await p.evaluate('rt.agents().length'), await p.evaluate(`rt.rect('.card')`)], ['ok', 1, null], 'the attach with the ticket');
+      expect((await p.evaluate(`rt.text('.pill')`)).includes('AI connected: “Claude” (a1)'), true, 'the indicator afterwards');
+      await p.close();
+    });
+
+    await check('offers at attach: every box unticked, a real click ticks one only once the card is armed, Allow then names what was ticked, and only the second button, armed anew, grants with the rule', async () => {
+      const p = await open('attack=none&attach=0&profile=guarded&offer=1');
+      const held = await p.evaluate(`rt.attachHold('a1', 'Claude')`);
+      let boxes = [];
+      for (let i = 0; i < 100 && boxes.length === 0; i++) {
+        await sleep(20);
+        boxes = await p.evaluate(`rt.rects('.card .offer')`);
+      }
+      // cart.add runs anyway: two offers.
+      expect(boxes.length, 2, 'offers on the card');
+      // A tick before the card is armed is refused. The click has to land inside the arming
+      // time: as the key checks do, this tries again on a fresh page when it did not, and
+      // fails when it never did. (The visible Allow is asked: the second step's button is
+      // hidden and would always say "waiting".)
+      let landed = false;
+      for (let tries = 0; tries < 6 && !landed; tries++) {
+        const q = await open('attack=none&attach=0&profile=guarded&offer=1');
+        await q.evaluate(`rt.attachHold('a1', 'Claude')`);
+        let box = null;
+        for (let i = 0; i < 400 && !box; i++) {
+          box = await q.evaluate(`rt.rects('.card .offer')[0] ?? null`);
+          if (!box) await sleep(5);
+        }
+        await q.click(box);
+        const stillArming = await q.evaluate(`rt.shown('.card button.primary:not([hidden]).wait')`);
+        await sleep(80);
+        const checked = await q.evaluate(`rt.attr('.card .offer', 'aria-checked')`);
+        await q.close();
+        if (!stillArming) continue;
+        landed = true;
+        expect(checked, 'false', `a tick before the card is armed (try ${tries + 1})`);
+      }
+      if (!landed) throw new Error('no click landed inside the arming time in 6 tries');
+      await sleep(600);
+      await p.click(boxes[0]);
+      await sleep(80);
+      expect(await p.evaluate(`rt.attr('.card .offer', 'aria-checked')`), 'true', 'a tick once it is armed');
+      await clickCard(p, 'Allow');
+      await sleep(150);
+      expect([await p.evaluate('rt.agents().length'), (await p.evaluate(`rt.text('.card .always')`)).includes('to run this action without asking you, with any arguments, until this agent disconnects?order.submit')], [0, true], 'Allow with a tick opens the second step');
+      await clickCard(p, 'Allow with these');
+      await sleep(150);
+      expect(await p.evaluate('rt.agents().length'), 0, 'the second button before it is armed');
+      await sleep(600);
+      await clickCard(p, 'Allow with these');
+      await sleep(300);
+      expect([await p.evaluate(`rt.result(${held})`), await p.evaluate('rt.agents()[0].rules'), await p.evaluate(`rt.text('.pill .rul')`)], ['ok', { 'order.submit': 'allow' }, '1 rule'], 'the grant');
+      expect(await p.evaluate(`rt.act('order.submit')`), 'ok', 'the offered action, unasked');
+      await p.close();
+    });
+
+    await check('a rule for a time: "Always allow" lets the person choose with a real click, the button is named by the choice and armed anew, and the indicator shows when the rule ends', async () => {
+      const p = await open('attack=none&allow=900000');
+      const held = await p.evaluate(`rt.hold('order.submit')`);
+      await sleep(700);
+      await clickCard(p, 'Always allow');
+      await sleep(150);
+      expect([await p.evaluate(`rt.attr('[data-k="dur:grant"]', 'aria-checked')`), await p.evaluate(`rt.attr('[data-k="dur:timed"]', 'aria-checked')`)], ['true', 'false'], 'what is preselected');
+      await p.click(await p.evaluate(`rt.rect('[data-k="dur:timed"]')`));
+      await sleep(150);
+      expect(await p.evaluate(`rt.attr('[data-k="dur:timed"]', 'aria-checked')`), 'true', 'the time limit, chosen');
+      await clickCard(p, 'Allow for 15 minutes');
+      await sleep(150);
+      expect(await p.evaluate(`rt.result(${held})`), 'pending', 'the button right after the choice');
+      await sleep(600);
+      await clickCard(p, 'Allow for 15 minutes');
+      await sleep(300);
+      expect(await p.evaluate(`rt.result(${held})`), 'ok', 'the request');
+      expect(await p.evaluate(`rt.events.filter((e) => e.topic === 'user' && e.d.kind === 'rule').map((e) => [e.d.a, e.d.d, e.d.ms])`), [['order.submit', 'allow', 900000]], 'what the hub is told');
+      expect(/^1 rule until \d\d:\d\d$/.test(await p.evaluate(`rt.text('.pill .rul')`)), true, 'the indicator');
+      await p.close();
+    });
+
+    await check('after a refusal a notice sits above the indicator, covers neither it nor the panel, and its Block button takes one real click once armed; with the panel open it sits inside the panel', async () => {
+      const p = await open('attack=none&chat=1');
+      let held = await p.evaluate(`rt.hold('order.submit')`);
+      await sleep(300);
+      await clickCard(p, 'Deny');
+      await sleep(200);
+      expect(await p.evaluate(`rt.result(${held})`), 'E_CONSENT', 'the request');
+      const box = await p.evaluate(`rt.rect('.follow')`);
+      const pill = await p.evaluate(`rt.rect('.pill')`);
+      expect([box !== null, box !== null && apart(box, pill)], [true, true], 'the notice is there, clear of the indicator');
+      expect((await p.evaluate(`rt.text('.follow p')`)), 'Denied. order.submit did not run for “Claude” (a1).', 'what it says');
+      // The visibility observer has had time to speak: the overlay does not take its own notice for a cover.
+      await sleep(400);
+      expect(await p.evaluate('rt.unsound()'), '', 'check() with the notice up');
+      await clickKey(p, 'follow:block');
+      await sleep(200);
+      expect([await p.evaluate('rt.agents()[0].rules'), (await p.evaluate(`rt.text('.follow p')`)).startsWith('Blocked.')], [{ 'order.submit': 'deny' }, true], 'Block, in one click');
+      expect(await p.evaluate(`rt.act('order.submit')`), 'E_CONSENT', 'the blocked action');
+      // With the panel open the next notice is inside it.
+      await p.click(await p.evaluate(`rt.rect('.pill .open')`));
+      await sleep(2200);
+      held = await p.evaluate(`rt.holdArgs('pay.send', { to: 'x', amount: 1 })`);
+      await sleep(300);
+      await clickCard(p, 'Deny');
+      await sleep(600);
+      const inPanel = await p.evaluate(`rt.rect('.panel .aside .follow')`);
+      const panel = await p.evaluate(`rt.rect('.panel')`);
+      expect([inPanel !== null, inPanel !== null && inside(inPanel, panel)], [true, true], 'the notice inside the open panel');
+      expect(await p.evaluate('rt.unsound()'), '', 'check() with the notice in the panel');
+      await clickKey(p, 'follow:chat');
+      await sleep(200);
+      expect([await p.evaluate(`rt.attr('#reins-panel-tab-chat', 'aria-selected')`), await p.evaluate(`rt.rect('.follow')`)], ['true', null], 'the way into the chat');
+      await p.close();
+    });
+
+    await check('the rate cap asks after the unasked runs the policy allows, says why with the count, and one real click on Allow starts the count again', async () => {
+      const p = await open('attack=none&burst=2');
+      await p.click(await p.evaluate(`rt.rect('.pill .open')`));
+      await sleep(600);
+      await clickKey(p, 'rule:a1:order.submit:allow');
+      await sleep(700);
+      await clickKey(p, 'confirm:go');
+      await sleep(200);
+      expect([await p.evaluate(`rt.act('order.submit')`), await p.evaluate(`rt.act('order.submit')`)], ['ok', 'ok'], 'two unasked runs');
+      const held = await p.evaluate(`rt.hold('order.submit')`);
+      await sleep(300);
+      expect((await p.evaluate(`rt.text('.card .burst')`)).startsWith('“Claude” (a1) has run this action 2 times in the last 60 seconds without asking you, because your rule allows it.'), true, 'what the card says');
+      expect(await p.evaluate(`rt.cardButton('Always allow')`), null, 'no "Always allow" on it');
+      await sleep(600);
+      await clickCard(p, 'Allow');
+      await sleep(200);
+      expect([await p.evaluate(`rt.result(${held})`), await p.evaluate(`rt.act('order.submit')`)], ['ok', 'ok'], 'after Allow');
+      await p.close();
+    });
+
+    for (const size of [{ width: 600, height: 316 }, { width: 1280, height: 700 }]) {
+      await check(`the second step at ${size.width}x${size.height}: it is drawn inside the body, nothing of the step or the foot is outside the card, what was read stays read, and "Allow with these" is taken once armed`, async () => {
+        const p = await open('attack=none&attach=0&profile=guarded&offer=1&allow=900000', size);
+        const held = await p.evaluate(`rt.attachHold('a1', 'Claude')`);
+        let boxes = [];
+        for (let i = 0; i < 100 && boxes.length === 0; i++) {
+          await sleep(20);
+          boxes = await p.evaluate(`rt.rects('.card .offer')`);
+        }
+        await sleep(600);
+        // The person reads the whole body: scrolled to its end where it overflows.
+        await p.evaluate(`rt.scrollBody(1e6)`);
+        await sleep(150);
+        // The first offer, brought into view as a person scrolls to it, is ticked.
+        await clickKey(p, 'offer:order.submit');
+        await sleep(100);
+        expect(await p.evaluate(`rt.attr('.card .offer', 'aria-checked')`), 'true', 'the tick');
+        await p.evaluate(`rt.scrollBody(1e6)`);
+        await sleep(150);
+        expect(await p.evaluate(`rt.shown('.card .more')`), false, 'the scroll hint, with everything read');
+        await clickCard(p, 'Allow');
+        await sleep(250);
+        const cardBox = await p.evaluate(`rt.rect('.card')`);
+        const bodyBox = await p.evaluate(`rt.rect('.card .body')`);
+        const step = await p.evaluate(`rt.rect('.card .always')`);
+        const dur = await p.evaluate(`rt.rect('.card .dur')`);
+        const footBtns = [];
+        for (const n of ['Deny', 'Back', 'Allow with these']) footBtns.push([n, await p.evaluate(`rt.cardButton(${JSON.stringify(n)})`)]);
+        expect([step !== null, dur !== null, bodyBox !== null && bodyBox.h > 40], [true, true, true], 'the step, the choice and a body with room');
+        expect(footBtns.filter(([, b]) => !b || !inside(b, cardBox)).map(([n]) => n), [], 'foot buttons outside the card');
+        // The step is in the body and its top was brought into view. Where the step is taller
+        // than the body the hint asks for the rest, and once that is scrolled to, nothing of the
+        // step is left below the card; on a screen with room there is no hint at all.
+        expect(step.top >= bodyBox.top - 1 && step.top < bodyBox.top + bodyBox.h, true, 'the top of the step in view');
+        await sleep(400);
+        if (await p.evaluate(`rt.shown('.card .more')`)) {
+          expect(size.height <= 400, true, 'the scroll hint, only where the step is taller than the body');
+          await p.evaluate(`rt.scrollBody(1e6)`);
+          await sleep(150);
+        }
+        expect(await p.evaluate(`rt.shown('.card .more')`), false, 'the scroll hint once everything is read');
+        const durNow = await p.evaluate(`rt.rect('.card .dur')`);
+        expect(durNow !== null && durNow.top + durNow.h <= cardBox.top + cardBox.h + 1, true, 'the choice of how long, inside the card once scrolled to');
+        await sleep(600);
+        await clickCard(p, 'Allow with these');
+        await sleep(300);
+        expect([await p.evaluate(`rt.result(${held})`), await p.evaluate('rt.agents()[0]?.rules')], ['ok', { 'order.submit': 'allow' }], 'the second step, taken without re-reading');
+        await p.close();
+      });
+    }
+
+    await check('on a narrow screen the foot of a card with Deny, Later, Always allow and Allow stays inside the card, with no button over another and Allow last', async () => {
+      const p = await open('attack=none&wait=600000', { width: 360, height: 740 });
+      await p.evaluate(`rt.hold('order.submit')`);
+      await sleep(700);
+      const cardBox = await p.evaluate(`rt.rect('.card')`);
+      const names = ['Deny', 'Later', 'Always allow', 'Allow'];
+      const boxes = [];
+      for (const n of names) boxes.push(await p.evaluate(`rt.cardButton(${JSON.stringify(n)})`));
+      expect(boxes.map((b) => b !== null && inside(b, cardBox)), [true, true, true, true], 'every button inside the card');
+      const overlaps = [];
+      for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) if (!apart(boxes[i], boxes[j])) overlaps.push(`${names[i]}/${names[j]}`);
+      expect(overlaps, [], 'buttons that overlap');
+      // What refuses or puts off is left of what approves, and Allow is the last one.
+      expect([boxes[0].left < boxes[1].left, boxes[3].left + boxes[3].w >= Math.max(...boxes.map((b) => b.left + b.w)) - 1, boxes[3].top >= boxes[2].top], [true, true, true], 'the order');
+      expect(await p.evaluate('rt.unsound()'), '', 'check()');
+      await clickCard(p, 'Allow');
+      await sleep(200);
+      expect(await p.evaluate('rt.ran'), ['order.submit'], 'Allow works there');
+      await p.close();
+    });
+
+    await check('attention reports counts only, and the page title stays the page\'s', async () => {
+      const p = await open('attack=none&wait=600000&name=SECRET');
+      const before = await p.evaluate('rt.title()');
+      await p.evaluate(`rt.holdArgs('pay.send', { to: 'SECRET', amount: 1 })`);
+      await sleep(300);
+      await clickCard(p, 'Later');
+      await sleep(200);
+      const seen = await p.evaluate('rt.attention');
+      expect(seen, [{ asking: 1, waiting: 0 }, { asking: 0, waiting: 0 }, { asking: 0, waiting: 1 }], 'what the app heard');
+      expect([JSON.stringify(seen).includes('SECRET'), await p.evaluate('rt.title()')], [false, before], 'no words of an agent, and the title');
       await p.close();
     });
 

@@ -1,7 +1,7 @@
 {
   "name": "@reins/example-electron",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Notes: a small Electron app that is a Reins surface, with a scripted agent. Not an npm workspace of the repository: Electron is installed here only.",
   "type": "module",
   "main": "main.mjs",

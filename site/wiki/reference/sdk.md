@@ -16,9 +16,10 @@ The signatures on this page are taken from section 15 of the specification when 
 
 <!-- @code file="docs/SPEC.md" under="@reins/driver (browser)" n="1" has="createDriver(options" -->
 
+
 Actions, views and state are registered before `connect()`. `createDriver` throws when the profile is `kiosk` and the driver would dial a hub without a `key`. `connect()` rejects with `E_DENIED`, and connects to nothing, in a page inside a frame whose policy does not set `framed`.
 
-The events `level`, `rule` and `scopes` fire when the person changes one in the panel, and `agents()` returns each attached agent with what the person set for it. The API only reads them: nothing in it sets a level, a rule or a scope switch, and no option opens the panel. The event `chat` says who posted a message and how long it is, not its text, and nothing in the API posts a message or reads the transcript.
+The events `level`, `rule` (with `ms` on a rule `allow` set for a time) and `scopes` fire when the person changes one in the panel, and `agents()` returns each attached agent with what the person set for it, `timed` saying when each rule for a time ends. The event `attention` (0.2) fires when the number of consent prompts showing or queued, or of requests that wait, changes: two counts and nothing an agent wrote, for an app to flash its taskbar entry or raise a notification; the driver changes nothing of the page for it. `hubProtocol` is the protocol version spoken with the hub. The policy keys of 0.2 (`consent.waitMs`, `human.offer`, `human.allowMs`, `human.burst`) are the page's own; with an app's own `consent` handler there is no waiting list, no offer and no notice after a refusal. The API only reads them: nothing in it sets a level, a rule or a scope switch, and no option opens the panel. The event `chat` says who posted a message and how long it is, not its text, and nothing in the API posts a message or reads the transcript.
 
 Guides: [Make an app drivable](../start/make-an-app-drivable.md), [Writing good actions and risk tiers](../guides/actions-and-risk.md).
 
@@ -31,6 +32,8 @@ Guides: [Make an app drivable](../start/make-an-app-drivable.md), [Writing good 
 `connect` reads the key from `options.key`, else `REINS_TOKEN`, else the file named by `REINS_TOKEN_FILE`, else the token file that the running hub at `options.url` announced in the Reins folder, else `.reins/token` in the working directory (Node only).
 
 `attach` asks for `observe`, `act`, `cursor` and `show` unless told otherwise: an agent that wants to be in the chat room names `chat`. `grant.scopes` holds the scopes in force and follows the person's switches; `level` and `rules` hold what the person last set. An agent cannot change any of it.
+
+**Requests that wait** (0.2). `act` and `attach` may be answered `E_WAITING`: the person has not answered, the request waits in their window, nothing ran. By default the SDK then waits for the answer up to ten minutes, or as long as the request stays in the list if that is shorter, and once it is allowed repeats the same request with its ticket; a refusal, or no answer in time, is `E_CONSENT`. `wait: false` throws the `WaitingError` at once (`ticket`, `ms`, `action`, and the wire's `code` and `data`), and a number waits at most that many milliseconds. The SDK keeps each ticket with the request it stands for, so the same call made again is the repeat; `waiting()` on the handle and on the client list what waits, and `on('answer', ...)` gets each answer. A grant that ends, or a connection that closes, ends a wait with `E_NOT_ATTACHED`. `ReinsClient.version` is the protocol version of the connection, and `connect({ versions })` limits an agent to some of the versions it speaks; a hub on 0.1 never produces `E_WAITING`. See [Requests that wait](../concepts/waiting-requests.md) and [Protocol versions](protocol-versions.md).
 
 Guide: [Drive it from Node](../start/drive-from-node.md).
 

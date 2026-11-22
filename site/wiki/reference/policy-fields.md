@@ -36,6 +36,10 @@ An unknown field, or a value of the wrong type, is refused when the policy is re
 | `human.panel` | boolean | The indicator opens the panel: levels, per-action rules, scope switches, activity and chat. |
 | `consent.timeoutMs` | number | A prompt nobody answers is a refusal after this long. |
 | `consent.remember` | `never` or `session` | With `session`, an approved action is not asked again under the same grant. |
+| `consent.waitMs` | number | (0.2) How long a request nobody answered in time, or one the person put off with "Later", waits in the panel's list; 0 switches the list off. 10 minutes under `open` and `guarded`, 0 under `kiosk`. |
+| `human.offer` | list of action names | (0.2) Up to 8 actions the attach prompt may offer to allow without asking each time, each as an unticked box. None by default. |
+| `human.allowMs` | number | (0.2) How long a rule `allow` set "for a time" lasts; 0 means the confirm step offers no time. 15 minutes in every profile. |
+| `human.burst` | `{max, perMs}` or `false` | (0.2) How many runs of one action by one agent whose prompt was waived go unasked within `perMs` before the next call asks again. 60 in 10 minutes under `open`, 20 under `guarded`, off under `kiosk`. |
 
 A decision is `allow`, `confirm` or `deny`. The strictness order is allow < confirm < deny, and exposure is ordered the same way: auto < annotated < none. For `chatRelay` the strictest is `off`, then `person`, then `on`. A level is `strict`, `ask`, `auto` or `bypass`.
 

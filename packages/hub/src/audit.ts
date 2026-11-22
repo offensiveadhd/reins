@@ -68,6 +68,8 @@ export interface AuditRecord {
   origin?: string;
   /** Connection records of agents: the credential id the agent named. */
   kid?: string;
+  /** Connection records of an admitted peer: the protocol version its link speaks. */
+  v?: string;
   method?: string;
   /** `act`, and `person` records of a rule: the action name. */
   action?: string;
@@ -79,8 +81,10 @@ export interface AuditRecord {
   outcome: string;
   /** base64url HMAC-SHA256 under the audit key (SHA-256 without one) of the canonical JSON of the request params (without `s`). */
   args?: string;
-  /** Duration in milliseconds. */
+  /** Duration in milliseconds: of a request; of a rule `allow` the person set for a time (`person` records of a rule). */
   ms?: number;
+  /** A request that waits for the person (`E_WAITING`), one repeated with its ticket, and the `person` record of its answer (`method` `answer`): the ticket. */
+  ticket?: string;
   /** Outcome records of accepted requests: the `seq` of the `accepted` record. */
   ref?: number;
   /** `suppressed` and `lost` summaries: how many records they stand for. */

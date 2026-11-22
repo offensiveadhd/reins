@@ -53,6 +53,7 @@ if (!target) {
 
 step(1, `attach to ${printable(target.app.name)} (${printable(target.origin)}, profile ${printable(target.profile)})`);
 console.log('    asking for: observe act ui cursor show chat. Approve on the page if it asks.');
+console.log('    The prompt offers "Without asking each time": tick order.submit there and step 11 runs unasked.');
 const kiosk = await client.attach(target.s, {
   scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'chat'],
   reason: 'Help you order a coffee',
@@ -165,6 +166,7 @@ await sleep(pace);
 
 step(11, 'a sensitive action: placing the order needs the person');
 console.log('    Approve or refuse on the page. Under the kiosk profile this is refused outright.');
+console.log('    Press "Later", or do nothing for a minute, and the request waits in the panel ("1 waiting" on the indicator): this step waits with it.');
 await attempt('cursor.move #order.submit', () => kiosk.cursor.move('#order.submit'));
 const order = await attempt('act order.submit', () => kiosk.act('order.submit'));
 if (!order) {

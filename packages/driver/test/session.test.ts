@@ -30,7 +30,7 @@ describe('connection and manifest', () => {
     expect(hello.auth?.kid).toBe('test-app');
     expect(h.d.hubVerified).toBe(true);
     const m = hello.surface!.manifest;
-    expect(m.reins).toBe('0.1');
+    expect(m.reins).toBe('0.2');
     expect(m.app).toEqual({ id: 'test-app', name: 'Test App', version: '1.0.0', description: 'A test app' });
     expect(m.actions).toEqual([{ name: 'cart.add', description: 'Add an item', risk: 'safe', params: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] }, returns: 'cart' }]);
     expect(m.views).toEqual([{ name: 'chart', description: 'Bar chart' }]);
@@ -321,7 +321,8 @@ describe('human control', () => {
 
 describe('built-in consent prompt', () => {
   it('ignores untrusted clicks and keys, and denies on timeout', async () => {
-    h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 3000 } } });
+    // Without a waiting list (`waitMs: 0`) a prompt nobody answers is a refusal, as in 0.1.
+    h = await connectVerified({ policy: { profile: 'guarded', consent: { timeoutMs: 3000, waitMs: 0 } } });
     const p = code(h.attach(['observe', 'act']));
     await sleep(20);
     const { root } = overlay();

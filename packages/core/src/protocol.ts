@@ -1,5 +1,6 @@
 /**
- * Reins protocol v0.1: the wire contract.
+ * Reins protocol v0.2: the wire contract. What a link that negotiated 0.1 leaves out of it
+ * is in versions.ts.
  *
  * This file is the single source of truth for frames, methods, errors and the data
  * shapes shared by the hub, the driver and the agent SDK. docs/SPEC.md describes the
@@ -10,8 +11,10 @@
 
 // ───────────────────────────── versions and constants ─────────────────────────────
 
-export const PROTOCOL_VERSION = '0.1';
-export const SUPPORTED_VERSIONS: readonly string[] = ['0.1'];
+/** The version this implementation speaks when both ends can. */
+export const PROTOCOL_VERSION = '0.2';
+/** Every version it speaks, newest first: what a hub lists in `challenge.v`, and what a peer picks from. */
+export const SUPPORTED_VERSIONS: readonly string[] = ['0.2', '0.1'];
 /** WebSocket subprotocol every peer must request and the hub must select. */
 export const WS_SUBPROTOCOL = 'reins.v1';
 /** Default hub port on loopback ("REIN" on a phone keypad). */
@@ -61,6 +64,7 @@ export const ERROR_CODES = [
   'E_SCOPE', // grant lacks the scope this method needs
   'E_DENIED', // policy says no
   'E_CONSENT', // a human declined, or the consent prompt timed out
+  'E_WAITING', // 0.2: the request waits for the person's answer in the surface's list; nothing ran. `data` is `{tk, ms}`
   'E_PAUSED', // the human paused agent control
   'E_RATE', // rate limit hit
   'E_NO_TARGET', // handle does not resolve to a live, exposed element
@@ -246,14 +250,46 @@ export interface Policy {
     levels: Level[];
     /** The indicator opens the permissions panel (levels, per-action rules, scope switches, activity). */
     panel: boolean;
+    /**
+     * Actions, by name, that the attach prompt may offer to allow without asking each time
+     * (0.2). Each is listed unticked, and only where the person could set the rule `allow`
+     * for it in the panel. At most `MAX_OFFERS` names; empty offers nothing.
+     */
+    offer: string[];
+    /** How long a time-limited rule `allow` lasts (0.2). 0: no time limit is offered. */
+    allowMs: number;
+    /**
+     * How often one agent may run one action whose prompt was waived (by a rule, a level or
+     * a remembered approval) before the surface asks again: at most `max` times within
+     * `perMs` (0.2, `burstStep`). `false`: no cap.
+     */
+    burst: BurstCap | false;
   };
   consent: {
-    /** A prompt nobody answers is a refusal after this long. */
+    /**
+     * A prompt nobody answers ends after this long, counted from when the request reached
+     * the page, and never later than the hub waits (`Limits.consentTimeoutMs`).
+     */
     timeoutMs: number;
     /** `session`: an approved action is not asked again under the same grant. */
     remember: 'never' | 'session';
+    /**
+     * How long a request that nobody answered, or that the person put off with "Later",
+     * waits in the panel's list for an answer (0.2). 0: there is no list, and such a request
+     * is refused.
+     */
+    waitMs: number;
   };
 }
+
+/** A cap on runs whose prompt was waived: at most `max` within `perMs` (`Policy.human.burst`). */
+export interface BurstCap {
+  max: number;
+  perMs: number;
+}
+
+/** Actions `Policy.human.offer` may name at most. */
+export const MAX_OFFERS = 8;
 
 /** A profile name, or a profile plus overrides. Nested objects merge one level deep. */
 export type PolicyInput =
@@ -289,8 +325,8 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     pointerRate: 4000,
     ttlMs: 8 * HOUR,
     idleMs: 30 * MIN,
-    human: { yieldMs: 600, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true },
-    consent: { timeoutMs: 60_000, remember: 'session' },
+    human: { yieldMs: 600, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, offer: [], allowMs: 15 * MIN, burst: { max: 60, perMs: 10 * MIN } },
+    consent: { timeoutMs: 60_000, remember: 'session', waitMs: 10 * MIN },
   },
   // Default for a person's own browser: the user approves every attach and every sensitive action.
   guarded: {
@@ -310,8 +346,8 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     pointerRate: 2000,
     ttlMs: 2 * HOUR,
     idleMs: 15 * MIN,
-    human: { yieldMs: 800, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true },
-    consent: { timeoutMs: 60_000, remember: 'never' },
+    human: { yieldMs: 800, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, offer: [], allowMs: 15 * MIN, burst: { max: 20, perMs: 10 * MIN } },
+    consent: { timeoutMs: 60_000, remember: 'never', waitMs: 10 * MIN },
   },
   // Unattended station: a fixed allowlist, no synthetic input, no navigation, nobody to ask.
   kiosk: {
@@ -331,9 +367,10 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     pointerRate: 2000,
     ttlMs: 8 * HOUR,
     idleMs: 5 * MIN,
-    // A kiosk visitor is not the owner: no level to switch, no panel to open.
-    human: { yieldMs: 400, pause: true, stop: false, levels: [], panel: false },
-    consent: { timeoutMs: 30_000, remember: 'never' },
+    // A kiosk visitor is not the owner: no level to switch, no panel to open, nobody to come
+    // back to a request that waits, and no prompt that a rule or a level could waive.
+    human: { yieldMs: 400, pause: true, stop: false, levels: [], panel: false, offer: [], allowMs: 15 * MIN, burst: false },
+    consent: { timeoutMs: 30_000, remember: 'never', waitMs: 0 },
   },
 };
 
@@ -363,6 +400,11 @@ export interface SurfaceInfo {
    * session is sealed). False for an unkeyed surface: its app id is only a claim.
    */
   verified: boolean;
+  /**
+   * The protocol version the surface speaks with the hub (0.2 on). A surface on `0.1` has no
+   * chat, and reports no level, rule or scope switch. Absent from a hub that speaks 0.1.
+   */
+  v?: string;
 }
 
 export interface Grant {
@@ -512,7 +554,8 @@ export interface AgentMethods {
   // answered by the hub
   'hub.info': { p: Record<string, never>; r: HubInfo };
   'surfaces.list': { p: Record<string, never>; r: { surfaces: SurfaceInfo[] } };
-  'surface.attach': { p: OnSurface<{ scopes: Scope[]; reason?: string }>; r: AttachResult };
+  /** `tk`: the ticket of a waiting attach request the person allowed (0.2, section 6): the same request runs without a prompt. */
+  'surface.attach': { p: OnSurface<{ scopes: Scope[]; reason?: string; tk?: string }>; r: AttachResult };
   'surface.detach': { p: OnSurface<object>; r: Record<string, never> };
   'stream.open': { p: OnSurface<{ kind: 'pointer' }>; r: { ch: number; credit: number } };
   'stream.close': { p: { ch: number }; r: Record<string, never> };
@@ -523,7 +566,8 @@ export interface AgentMethods {
   sub: { p: OnSurface<{ topics: Topic[] }>; r: { topics: Topic[] } };
   unsub: { p: OnSurface<{ topics: Topic[] }>; r: { topics: Topic[] } };
   // scope `act`
-  act: { p: OnSurface<{ a: string; args?: Record<string, unknown> }>; r: { result?: unknown; rev: number } };
+  /** `tk`: the ticket of a waiting request the person allowed (0.2): the same action with the same args runs without a prompt. */
+  act: { p: OnSurface<{ a: string; args?: Record<string, unknown>; tk?: string }>; r: { result?: unknown; rev: number } };
   // scope `ui`
   'ui.click': { p: OnSurface<{ h: Target }>; r: UiResult };
   'ui.type': { p: OnSurface<{ h: Target; text: string; clear?: boolean; enter?: boolean }>; r: UiResult };
@@ -625,7 +669,7 @@ export interface SurfaceMethods {
    * `scopes` are the scopes granted and `kept` is what stays of the person's earlier settings.
    */
   attach: {
-    p: { agent: AgentInfo; scopes: Scope[]; reason?: string; levels?: Level[]; decisions?: Record<string, Decision>; chatRelay?: ChatRelay; cred?: string };
+    p: { agent: AgentInfo; scopes: Scope[]; reason?: string; levels?: Level[]; decisions?: Record<string, Decision>; chatRelay?: ChatRelay; cred?: string; v?: string; tk?: string };
     r: { scopes: Scope[]; ttlMs: number; kept?: KeptSettings };
   };
   /**
@@ -659,7 +703,14 @@ export interface EventPayloads {
    * whether the person lets it hear, and be heard by, the other agents in the chat they
    * switched on (`policy.chatRelay` is `person`).
    */
-  user: { kind: 'override' | 'pause' | 'resume' } | { kind: 'level'; level: Level } | { kind: 'rule'; a: string; d: Decision | null } | { kind: 'relay'; on: boolean };
+  user:
+    | { kind: 'override' | 'pause' | 'resume' }
+    | { kind: 'level'; level: Level }
+    /** `ms`: how long a rule `allow` set for a time lasts from now; absent when it lasts for the grant (0.2). */
+    | { kind: 'rule'; a: string; d: Decision | null; ms?: number }
+    | { kind: 'relay'; on: boolean }
+    /** The person answered a waiting request, or it ran out of time (0.2): `tk` its ticket, `a` the action of an `act` request. Sent with `ag`, also for an attach request, before any grant exists. */
+    | { kind: 'answer'; tk: string; answer: 'allow' | 'deny' | 'expired'; a?: string };
   nav: { url: string; title: string };
   /**
    * Surface to hub: the human pressed Stop (`revoked`), or switched scopes of one grant off

@@ -25,7 +25,8 @@ broker.accept(brokerEnd, { origin: location.origin });
 const driver = createDriver({
   app: { id: 'brew-kiosk', name: 'Brew Kiosk', version: '1.0.0', description: 'Self-service coffee ordering.' },
   link: pageEnd,
-  policy: { profile: 'guarded', nav: [] },
+  // `offer`: the attach prompt offers to let the assistant place orders without asking each time.
+  policy: { profile: 'guarded', nav: [], human: { offer: ['order.submit'] } },
 });
 registerActions(driver, { app, ReinsError });
 app.subscribe(() => driver.notify());

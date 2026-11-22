@@ -32,7 +32,7 @@ Both writing actions are `dangerous`, and that is the point of the word here: th
 
 <!-- @table file="docs/ELECTRON.md" under="6.1 With the Hermes Desktop plugin (recommended)" n="2" has="Bypass" -->
 
-Bypass is the one way to let prompts through without the question; the rule Allow for one of the two actions does the same for that action, and is offered for the same reason. It is set in two steps, the second of which names the agent and the actions, and the indicator shows it in red for as long as it holds.
+Bypass is the one level that lets prompts through without the question. The rule Allow for `prompt.send` does the same for that one action, and that rule is the easy way: the card that lets Claude connect offers it as a box to tick, under "Without asking each time", for fifteen minutes or until Claude disconnects. Either takes two steps, the second of which names the agent and the actions, and the indicator shows it in red for as long as it holds. Whatever waives the question, unasked prompts are counted: after five in ten minutes the next one asks, on a card that says why. `prompt.draft` is not offered on the connect card: a draft nobody was asked about is Claude's words in your message box, one Enter from Hermes.
 
 **A prompt is approved on a card that shows all of it, or not at all.** A consent card holds 2000 characters, the argument's name and quotation marks included, which leaves about 1,900 for a prompt in plain text. A longer prompt is refused with `E_TOO_LARGE` under Strict, Ask and Auto, before anyone is asked. Only under Bypass does a long prompt go through, because there nobody is asked at all.
 
@@ -47,6 +47,12 @@ What you would ask Claude, and the tools it would call:
 <!-- @code file="docs/ELECTRON.md" under="6.1 With the Hermes Desktop plugin (recommended)" n="2" has="reins_attach" -->
 
 The Hermes window asks twice: for the attach, and for each `prompt.send`. `reply.read` answers the agent that sent the prompt, and nobody else: a second agent attached to the Hermes window, whatever it was granted, gets an empty reply, and there is no state to read it from.
+
+**What you and Claude see, in order.** You sit in Claude's window; the cards come up in the Hermes window. Each step is run against the stand-in for Hermes's SDK, and none with Hermes or Claude Code; the same waiting list, offer and card are run in a real Electron with the Notes example in place of Hermes (`waiting`).
+
+<!-- @table file="docs/ELECTRON.md" under="6.1 With the Hermes Desktop plugin (recommended)" n="4" has="You miss the card" -->
+
+A card you missed is not a refusal: after a minute the request waits in the Hermes window's panel for ten minutes, Claude is told that it waits and that nothing ran, and while the Hermes window is not in front you get one desktop notification, "Hermes Desktop: a request is waiting for you", with nothing in it that Claude chose. Three requests of one agent can wait at a time, and twelve in the window. The notification needs Hermes Desktop to grant its page the Web Notifications API, which was not verified in a live Hermes; the card and the list are there all the same. See [Requests that wait](../concepts/waiting-requests.md).
 
 > [!WARNING]
 > **Letting prompts through without the question is your step, and a deliberate one.** In the panel you can set Claude to Bypass, or give `prompt.send` the rule Allow. From then until Claude disconnects or you set it back, every prompt Claude writes goes to Hermes unseen by you, at any length, and Hermes acts on it with its own tools: its files, its shell, its accounts, under whatever Hermes's own approvals are set to. What a web page, a document or another agent managed to tell Claude can then reach those tools through Hermes. Leave it at Ask unless you are watching, or Hermes itself asks before it acts. Auto does not do this: under Auto both actions still ask.
@@ -134,6 +140,7 @@ From then on what one agent says reaches the other, marked for its model as anot
 - **Each agent asked for itself.** The window showed one prompt per agent, with its name and the scopes it wanted.
 - **Both are named.** The indicator reads "AI connected: “Claude” (a1), “Hermes” (a2)", and with two agents attached a row above the chat's field lets you address one of them or everyone.
 - **Nothing is approved in the chat.** Whoever says "yes", an action that needs approval asks on its prompt.
+- **A card nobody answers waits.** It goes to the panel under "Waiting for your answer" with the agent's name, and each agent is told about its own request.
 - **Pause** holds every agent. They can still talk. **Stop** ends every grant.
 - **One at a time.** In the Permissions tab each agent has its own section: its level, its rules, its scope switches, and Disconnect. Setting Claude to Auto leaves Hermes at Ask.
 - **They share the page, not a budget.** Commands that change the page run one after another, whoever sent them. While a prompt is up, every agent's commands that change the page are answered `E_BUSY`.

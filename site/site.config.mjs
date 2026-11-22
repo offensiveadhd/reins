@@ -45,7 +45,7 @@ export default {
       slug: 'specification',
       order: 80,
       navTitle: 'Specification',
-      description: 'Reins Protocol 0.1 in full: the normative text, rendered from docs/SPEC.md.',
+      description: 'Reins Protocol 0.2 in full, with what a link on 0.1 leaves out: the normative text, rendered from docs/SPEC.md.',
     },
     {
       source: 'docs/SECURITY.md',
@@ -102,6 +102,14 @@ export default {
       order: 20,
       navTitle: 'The conformance suite',
       description: 'What the conformance suite checks, how to run it and what it does not cover. Rendered from conformance/README.md.',
+    },
+    {
+      source: 'CHANGELOG.md',
+      section: 'community',
+      slug: 'changelog',
+      order: 18,
+      navTitle: 'Changelog',
+      description: 'What changed in each version of the package and of the protocol it speaks. Rendered from CHANGELOG.md.',
     },
   ],
 

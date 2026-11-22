@@ -1,7 +1,7 @@
 {
   "name": "@offensiveadhd/reins",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Reins: a realtime protocol that lets AI agents drive web apps in the browser through a local hub, under the app's and the user's control.",
   "license": "Apache-2.0",
   "repository": "github:offensiveadhd/reins",
@@ -79,7 +79,8 @@
     "integrations/hermes-desktop/hub.json",
     "LICENSE",
     "NOTICE",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "workspaces": [
     "packages/*",

@@ -16,6 +16,10 @@
 /** IPC channel between preload and main, and the name of the bridge object in the page. */
 export const CHANNEL = 'reins';
 export const BRIDGE_NAME = 'reinsElectron';
+/** Added to the channel's name for the page's attention counts (two numbers, page to main). */
+export const ATTENTION_SUFFIX = ':attention';
+/** The largest count that is passed on: more than this many prompts or waiting requests say nothing more. */
+export const ATTENTION_MAX = 99;
 
 /** What a page's request is tagged with: 8 to 64 base64url characters, made by the page. */
 export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
@@ -41,6 +45,12 @@ export interface PageMessage {
 export interface ReinsElectronBridge {
   /** Ask the main process for a link. The answer arrives as a `message` event on `window`. */
   connect(token: string): void;
+  /**
+   * Tell the main process how many consent prompts are up and how many requests wait for
+   * the person (`driver.on('attention')`): two small numbers and nothing else. Absent in a
+   * preload older than this.
+   */
+  attention?(asking: number, waiting: number): void;
   /** Present in place of a working bridge, with the reason, when the preload could not make one. */
   unavailable?: string;
 }
@@ -124,6 +134,13 @@ export function exposeReins(electron: PreloadElectronLike, win: PreloadWindow = 
   const bridge: ReinsElectronBridge = {
     connect(token: string): void {
       if (typeof token === 'string' && TOKEN_PATTERN.test(token)) ipcRenderer.send(channel, { token });
+    },
+    attention(asking: number, waiting: number): void {
+      const count = (n: unknown): number | undefined => (typeof n === 'number' && Number.isInteger(n) && n >= 0 ? Math.min(n, ATTENTION_MAX) : undefined);
+      const a = count(asking);
+      const w = count(waiting);
+      // Numbers or nothing: no text crosses here.
+      if (a !== undefined && w !== undefined) ipcRenderer.send(`${channel}${ATTENTION_SUFFIX}`, { asking: a, waiting: w });
     },
   };
   contextBridge.exposeInMainWorld(BRIDGE_NAME, bridge);
