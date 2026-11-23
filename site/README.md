@@ -92,7 +92,8 @@ dist/                the built site (ignored by git)
    to GitHub. A link to a file that does not exist stops the build.
 6. **Writes** every page as HTML and as Markdown (`page.html` and `page.md`), the wiki's
    front page, the home page, the playground and `404.html`.
-7. **Copies assets**: `src/assets`, the Reins bundle, the demo app's logic, and the media
+7. **Copies assets**: `src/assets`, the Reins bundle (without its source map, whose
+   `sourcesContent` is the TypeScript of every package), the demo app's logic, and the media
    the pages use from `docs/`. For an animated SVG it also writes a still, which pages
    offer under `prefers-reduced-motion`.
 8. **Writes the rest**: `search-index.json`, `sitemap.xml`, `robots.txt`, `llms.txt`,
@@ -214,6 +215,7 @@ The last step reads `dist/` and stops the build on:
 - an inline script, an inline style, a `style` attribute or an inline event handler, all of
   which the site's Content Security Policy would block;
 - a script that imports a file that is not in the build, or uses `eval`;
+- a source map, or a script or style sheet that names one in a `sourceMappingURL` comment;
 - a page without exactly one `<h1>`, a title, a description, or the target of the skip link;
 - an image without alt text, or without a width and a height.
 

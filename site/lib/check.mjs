@@ -121,6 +121,12 @@ export function checkSite(dist, { site, repoRoot }) {
     }
   }
 
+  // no source maps, the Reins bundle included: a map's sourcesContent is the source itself
+  for (const f of files) {
+    if (f.endsWith('.map')) errors.push(`${f}: a source map (its sourcesContent would publish the source)`);
+    else if (/\.(?:js|mjs|css)$/.test(f) && /[#@]\s*sourceMappingURL=/.test(load(f))) errors.push(`${f}: a sourceMappingURL comment`);
+  }
+
   // style sheets and scripts written for the site: nothing from another host, every import present
   for (const f of files) {
     if (f.startsWith('assets/reins/')) continue; // the Reins bundle is published as built

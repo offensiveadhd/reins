@@ -352,8 +352,9 @@ async function build() {
 
   // ── 7. assets ──
   for (const f of walk(join(here, 'src/assets'))) copy(join(here, 'src/assets', f), join(dist, 'assets', f));
-  copy(bundlePath, join(dist, 'assets/reins/reins.js'));
-  if (existsSync(`${bundlePath}.map`)) copy(`${bundlePath}.map`, join(dist, 'assets/reins/reins.js.map'));
+  // The bundle without its source map or the comment that names it: the map's sourcesContent
+  // is the TypeScript of every package. The check in step 9 refuses a map in dist/.
+  out('assets/reins/reins.js', bundle.replace(/\n\/\/# sourceMappingURL=\S*\s*$/, '\n'));
   for (const f of site.playground.kiosk) copy(repo(f), join(dist, 'assets/kiosk', posix.basename(f)));
   for (const [to, a] of assets) {
     if (a.text !== undefined) out(to, a.text);
