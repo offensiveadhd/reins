@@ -128,7 +128,7 @@ on any page and through any include, is shown as the drawing. The source keeps i
 so GitHub, the Markdown copies, the search index and `llms.txt` still show it.
 
 At present one block is drawn: the roles of section 2 of the specification, which the
-"Roles and trust" page includes too. When the art in the source changes, nothing matches
+pages "What is Reins" and "Roles and trust" include too. When the art in the source changes, nothing matches
 and the build stops: redraw the entry from the new art and copy the art into it.
 
 A table or a code block is picked by its number, so a new one inserted above it would
