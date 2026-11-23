@@ -105,8 +105,9 @@ function codeBlock(content, lang) {
     `<pre><code>${highlight(content.replace(/\n$/, ''), lang)}</code></pre></div>\n`
   );
 }
-md.renderer.rules.fence = (tokens, idx) => codeBlock(tokens[idx].content, tokens[idx].info.trim().split(/\s+/)[0] ?? '');
-md.renderer.rules.code_block = (tokens, idx) => codeBlock(tokens[idx].content, '');
+// A block of ASCII art the site draws properly (lib/diagrams.mjs) is replaced by its drawing.
+md.renderer.rules.fence = (tokens, idx, _opts, env) => env.diagram?.(tokens[idx].content) ?? codeBlock(tokens[idx].content, tokens[idx].info.trim().split(/\s+/)[0] ?? '');
+md.renderer.rules.code_block = (tokens, idx, _opts, env) => env.diagram?.(tokens[idx].content) ?? codeBlock(tokens[idx].content, '');
 
 // ── links and images go through the build's resolver ──
 md.core.ruler.push('reins_links', (state) => {
@@ -132,7 +133,8 @@ md.renderer.rules.image = (tokens, idx, _opts, env) => {
 /**
  * Render Markdown.
  * @param source  Markdown text
- * @param hooks   { resolveLink(href) -> { href, external? }, resolveImage(src) -> { src, width?, height? } }
+ * @param hooks   { resolveLink(href) -> { href, external? }, resolveImage(src) -> { src, width?, height? },
+ *                  diagram(code) -> HTML to show in place of that code block, or undefined }
  * @returns { html, toc: [{ level, id, text }], sections: [{ id, title, text }] }
  */
 export function render(source, hooks = {}) {

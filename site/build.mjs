@@ -13,6 +13,7 @@ import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import site from './site.config.mjs';
 import { checkSite } from './lib/check.mjs';
+import { DIAGRAMS, diagramFor } from './lib/diagrams.mjs';
 import { directiveHandlers, requirementsMarkdown, vectorPages } from './lib/generated.mjs';
 import { render } from './lib/markdown.mjs';
 import { expandDirectives, headings, nthCode, nthTable, parseFrontMatter, sectionUnder, tableRows } from './lib/source.mjs';
@@ -223,10 +224,21 @@ async function build() {
   };
 
   // ── 4. render ──
+  // ASCII art the site draws properly: each drawing must still find the art it was drawn from
+  const drawn = new Set();
+  const diagram = (code) => {
+    const d = diagramFor(code);
+    if (!d) return undefined;
+    drawn.add(d);
+    return d.html;
+  };
   for (const p of pages) {
     p.markdown = expandDirectives(fillFacts(p.body, p.source), handlers, p.source);
-    const out = render(p.markdown, { resolveLink: (href) => resolveLink(href, p), resolveImage: (src) => resolveImage(src, p) });
+    const out = render(p.markdown, { resolveLink: (href) => resolveLink(href, p), resolveImage: (src) => resolveImage(src, p), diagram });
     Object.assign(p, out);
+  }
+  for (const d of DIAGRAMS) {
+    if (!drawn.has(d)) throw new BuildError(`site/lib/diagrams.mjs: the diagram "${d.name}" draws ASCII art from ${d.source}, and no page has that art any more. Redraw it from the new art and copy the art into its entry.`);
   }
 
   // every error code has its entry on the troubleshooting page
