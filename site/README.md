@@ -86,7 +86,8 @@ dist/                the built site (ignored by git)
    is replaced by that table from that file. See the list below.
 5. **Renders Markdown** to HTML: heading ids as GitHub makes them (so anchors written for
    the files on GitHub work on the site), a table of contents, code blocks with a copy
-   button and build-time colouring, scrollable tables, callouts. Links between Markdown
+   button and build-time colouring, scrollable tables, callouts, and
+   [diagrams](#diagrams) in place of the ASCII art they draw. Links between Markdown
    files become links between pages; links to other files in the repository become links
    to GitHub. A link to a file that does not exist stops the build.
 6. **Writes** every page as HTML and as Markdown (`page.html` and `page.md`), the wiki's
@@ -117,6 +118,18 @@ include is a line of its own and reads as a comment on GitHub.
 
 `under` is the heading's text, with or without its section number. If the heading, the
 table or the code block is gone, the build stops and says so: that is the point.
+
+### Diagrams
+
+A block of ASCII art in a source file can be drawn properly on the site. `lib/diagrams.mjs`
+holds, for each drawing, a copy of the art and the HTML that replaces it; the styles are
+under "diagrams" in `src/assets/site.css`. A code block whose text is exactly that art,
+on any page and through any include, is shown as the drawing. The source keeps its art,
+so GitHub, the Markdown copies, the search index and `llms.txt` still show it.
+
+At present one block is drawn: the roles of section 2 of the specification, which the
+"Roles and trust" page includes too. When the art in the source changes, nothing matches
+and the build stops: redraw the entry from the new art and copy the art into it.
 
 A table or a code block is picked by its number, so a new one inserted above it would
 silently change which one a page shows. `has="..."` guards against that: the build stops
