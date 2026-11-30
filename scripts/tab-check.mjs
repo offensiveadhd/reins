@@ -29,7 +29,7 @@ import path from 'node:path';
 import { connect } from '../packages/agent/dist/index.js';
 import { randomToken } from '../packages/core/dist/index.js';
 import { Cdp, pipeTransport } from '../packages/electron/dist/cdp.js';
-import { startHub } from '../packages/hub/dist/index.js';
+import { mintPass, startHub } from '../packages/hub/dist/index.js';
 import { memoryAudit } from '../packages/hub/dist/broker.js';
 import { bookmarklet, integrity, loaderCode, loaderTag, pasteCode, readBundle, serveTab } from '../packages/tab/dist/index.js';
 import { buildExtension } from './browser-build.mjs';
@@ -353,7 +353,8 @@ async function main() {
 
     await check('extension: a tab that was not handed over is no surface, and its page holds nothing of Reins', async () => {
       expect((await surfaces()).length, 0, 'surfaces at the hub');
-      expect(await win.shown('adopt'), true, 'the button that hands the tab over');
+      // The window asks its worker about the tab before it shows anything of it.
+      await until('the window to show the button that hands the tab over', () => win.shown('adopt'));
       expect(await win.shown('release'), false, 'the button that takes it back');
       expect(await win.line(), 'This tab is yours alone. No agent can see it or reach it.', 'the window');
       expect(await win.text('id'), extId, 'the id the window shows');
@@ -611,8 +612,138 @@ async function main() {
       }
     });
 
+    // ─────────── what a server learns about the tab that connects ───────────
+    await check('a server learns the origin of the page that opens a socket to it, and nothing that tells one tab from another', async () => {
+      // A server that takes no connection and writes down what each request carried.
+      const seen = [];
+      const listener = createServer();
+      listener.on('upgrade', (req, socket) => {
+        seen.push({ url: req.url, headers: { ...req.headers } });
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      });
+      await new Promise((r) => listener.listen(0, '127.0.0.1', r));
+      const tabs = [];
+      try {
+        // Pages without a policy of their own: one that forbids connections would send nothing at all.
+        for (const url of [`${pages.origin}/plain.html?account=7`, `${pages.origin}/plain.html?account=8`, `${pages.other}/plain.html`]) {
+          const p = await browser.page(url);
+          tabs.push(p);
+          const before = seen.length;
+          await p.evaluate(`new WebSocket('ws://127.0.0.1:${listener.address().port}/', 'reins.v1'); 0`);
+          await until('the request', () => seen.length > before);
+        }
+        const [a, b, c] = seen.map((x) => x.headers);
+        expect([a.origin, b.origin, c.origin], [pages.origin, pages.origin, pages.other], 'the Origin header of the three');
+        // Two tabs of one site: the same in everything but the random key of the handshake.
+        const differ = (x, y) => [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => x[k] !== y[k]).sort();
+        expect(differ(a, b), ['sec-websocket-key'], 'headers in which two tabs of one site differ');
+        expect(differ(a, c), ['origin', 'sec-websocket-key'], 'headers in which tabs of two sites differ');
+        // Chrome's own id of the tab, the page's path and its query are in nothing the server got.
+        const all = JSON.stringify(seen);
+        for (const [what, text] of [...tabs.map((t) => ['a tab id', t.targetId]), ['the path', 'plain.html'], ['the query', 'account=']]) {
+          if (all.includes(text)) throw new Error(`${what} reached the server`);
+        }
+      } finally {
+        for (const t of tabs) await t.close();
+        await new Promise((r) => listener.close(r));
+      }
+    });
+
+    // ─────────── 3. pasted code with a pass ───────────
+    // A hub that names no origin at all and takes passes: what `reins-hub --allow-paste` is.
+    const pasteKey = randomToken(32);
+    const passAudit = memoryAudit();
+    const passHub = await startHub({ port: 0, agents: [{ kid: 'default', key: agentKey }], surfaces: { origins: [] }, pasteKey, policy: 'guarded', audit: passAudit });
+    closers.unshift(() => passHub.close());
+    const agent3 = await connect({ url: passHub.url, key: agentKey, name: 'Tab check' });
+    closers.unshift(() => agent3.close());
+    const listed3 = () => agent3.surfaces();
+    let usedPass;
+
+    await check('pass: pasted code that carries a pass makes the tab a surface at a hub that names no site, and an agent attaches', async () => {
+      const p = await browser.page(`${pages.origin}/plain.html`);
+      try {
+        usedPass = mintPass(pasteKey);
+        await p.evaluate(pasteCode(min, { hub: passHub.url, pass: usedPass }));
+        const s = await until('the surface', async () => (await listed3()).find((x) => x.origin === pages.origin));
+        expect([s.verified, s.app.id], [false, 'browser-tab'], 'the surface');
+        const rec = passAudit.records.find((r) => r.kind === 'connect' && r.role === 'surface' && r.outcome === 'ok');
+        expect([rec?.origin, rec?.via], [pages.origin, 'pass'], 'the audit record');
+        if (JSON.stringify(passAudit.records).includes(usedPass.split('.')[3])) throw new Error('the audit log holds the pass');
+        await p.front();
+        const attaching = agent3.attach(s.s, { scopes: ['observe', 'ui'], wait: false });
+        attaching.catch(() => {});
+        const allow = await until('the consent prompt', () => p.button('Allow'));
+        await sleep(700);
+        await p.click(allow);
+        const h = await attaching;
+        const text = await h.observeText({ full: true });
+        await h.click(/\b(e\d+)\b/.exec(text.split('\n').find((l) => l.includes('Count one')) ?? '')?.[1]);
+        await until('the click to arrive', async () => (await p.evaluate('window.__clicks')) === 1);
+        // The address the page dialled holds nothing of the pass.
+        const urls = await p.evaluate(`performance.getEntriesByType('resource').map((e) => e.name).join(' ')`);
+        if (urls.includes(usedPass.split('.')[3])) throw new Error('the pass is in an address the page asked for');
+        await p.evaluate('ReinsTab.stop()');
+        await until('the surface to go', async () => (await listed3()).length === 0);
+      } finally {
+        await p.close();
+      }
+    });
+
+    await check('pass: the same pass, pasted into a tab of another site, admits nothing there, and the console says what to do', async () => {
+      const p = await browser.page(`${pages.other}/plain.html`);
+      try {
+        await p.evaluate(pasteCode(min, { hub: passHub.url, pass: usedPass }));
+        await until('the console to say that the pass was not taken', () => p.consoleLines.some((l) => l.includes('did not take the pass in this code')));
+        expect((await listed3()).length, 0, 'surfaces');
+      } finally {
+        await p.close();
+      }
+      // The site it was used on first still has it: a reload there, pasted again, is listed again.
+      const again = await browser.page(`${pages.origin}/plain.html`);
+      try {
+        await again.evaluate(pasteCode(min, { hub: passHub.url, pass: usedPass }));
+        await until('the surface', async () => (await listed3()).some((x) => x.origin === pages.origin));
+        await again.evaluate('ReinsTab.stop()');
+        await until('the surface to go', async () => (await listed3()).length === 0);
+      } finally {
+        await again.close();
+      }
+    });
+
+    await check('pass: a pass older than ten minutes, a pass under another key and no pass at all admit nothing at that hub', async () => {
+      for (const [what, pass] of [
+        ['an old pass', mintPass(pasteKey, { now: Date.now() - 11 * 60_000 })],
+        ['a pass under another key', mintPass(randomToken(32))],
+        ['no pass', undefined],
+      ]) {
+        const p = await browser.page(`${pages.origin}/plain.html`);
+        try {
+          await p.evaluate(pasteCode(min, { hub: passHub.url, ...(pass !== undefined && { pass }) }));
+          await until(`the console to say that there is no connection (${what})`, () => p.consoleLines.some((l) => l.startsWith('[Reins] no connection to the hub')));
+          expect((await listed3()).length, 0, `surfaces with ${what}`);
+        } finally {
+          await p.close();
+        }
+      }
+    });
+
     const served = await serveTab({ source: min, port: 0 });
     closers.unshift(() => served.close());
+
+    await check('pass: a loader that carries a pass does the same with a few lines', async () => {
+      const p = await browser.page(`${pages.origin}/plain.html`);
+      try {
+        const code = loaderCode({ src: served.url, integrity: integrity(min), hub: passHub.url, pass: mintPass(pasteKey) });
+        await p.evaluate(code);
+        await until('the surface', async () => (await listed3()).some((x) => x.origin === pages.origin));
+        await p.evaluate('ReinsTab.stop()');
+        await until('the surface to go', async () => (await listed3()).length === 0);
+        return `${code.length} characters`;
+      } finally {
+        await p.close();
+      }
+    });
 
     await check('loader: a few lines fetch the pinned script from a loopback address and start it', async () => {
       const p = await browser.page(`${pages.origin}/plain.html`);

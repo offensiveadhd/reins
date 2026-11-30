@@ -325,7 +325,7 @@ machine, and the agent does the rest itself.
   starts one in the background and returns when it is listening. Run again with
   another origin, it restarts the hub it started so that both are admitted.
   `--allow-extension <id>` does the same for the tabs the [browser extension](#any-tab)
-  brings. It never
+  brings, and `--allow-paste` for pages that carry a pass from `reins-tab paste`. It never
   touches a hub you started by hand. `status` says what is running, `down` stops a
   hub that `up` started.
 - **No launcher yet?** A hub writes it when it starts, and so does `reins-tools setup`
@@ -453,7 +453,7 @@ install an extension.
 | The driver runs in | a world of its own, out of the page's reach | the page's own world | the page's own world |
 | The socket is opened by | the extension | the page | the page |
 | Under a strict Content Security Policy | works | works unless `connect-src` forbids the hub | works only if `script-src` allows the URL as well |
-| The hub admits the tab by | `--allow-extension <id>`, once | `--allow-origin <the page's origin>` | the same |
+| The hub admits the tab by | `--allow-extension <id>`, once | a pass in the pasted code (`--allow-paste`, once), or the page's origin | the same; a bookmark and a tag carry no pass |
 
 **What an attached agent can do in such a tab is everything you can do there with the
 mouse and the keyboard.** The page declared no actions, so there is no second question for
@@ -500,22 +500,41 @@ loopback port.
 
 For a browser you cannot install an extension in, or a quick look at a page of your own:
 
+1. **Start a hub that takes pasted pages, once:**
+
+   ```bash
+   node "$HOME/.reins/reins.mjs" up --allow-paste
+   ```
+
+2. **Copy the code** (`pbcopy` on macOS in place of `clip`):
+
+   ```bash
+   npx --no -- reins-tab paste | clip
+   ```
+
+3. **Paste it** into the console of the tab (F12), within ten minutes. The console says
+   `[Reins] this tab is now listed at the hub`.
+4. **Let an agent attach**, as in the [quick start](#quick-start), step 4.
+
+No site has to be named. The printed code carries a pass: a short text signed with a key
+only your account can read. The hub lets the page that presents it in, whatever site it
+is. A pass has to be used within ten minutes, and from its first use it works for that one
+site only. Without `--allow-paste` the hub has to name the page's site instead
+(`up --allow-origin https://example.com`).
+
+In place of the whole code, a few lines can fetch it:
+
 ```bash
-npx --no -- reins-tab paste | clip     # the driver and the call that starts it; pbcopy on macOS
-npx --no -- reins-tab serve            # or: serve it on 127.0.0.1 and print a short loader for it
+npx --no -- reins-tab serve            # serve it on 127.0.0.1 and print a short loader for it
 ```
 
-Paste either into the console of the tab (F12). The loader is a few lines that add the
+Paste that line into the console of the tab. The loader is a few lines that add the
 script from `http://127.0.0.1:7347/reins-tab.js` and start it. It is pinned to the hash of
 this package's build, so the page runs that script or none. `reins-tab loader
 --bookmarklet` gives it as a bookmark to press on any tab, `--tag` as one `<script>` tag
-for a page you can edit, and `--src <url>` points it at a copy you host yourself.
-
-The page opens the socket itself here, so the hub has to admit its origin:
-
-```bash
-node "$HOME/.reins/reins.mjs" up --allow-origin https://example.com
-```
+for a page you can edit, and `--src <url>` points it at a copy you host yourself. A
+bookmark and a tag are kept for longer than a pass lasts and carry none: for those the hub
+names the site.
 
 The console says what happened, in lines that start with `[Reins]`, and
 `ReinsTab.stop()` or a reload ends it. Two limits come with running in the page's own

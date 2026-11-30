@@ -16,7 +16,7 @@ opens the socket to the hub, and that decides where each one works.
 | The socket to the hub is opened by | the extension | the page | the page |
 | A page whose Content Security Policy forbids the connection | works | does not | does not |
 | A page whose Content Security Policy forbids other scripts | works | works | does not |
-| The hub admits the tab because | you started it with `--allow-extension <id>`, once | you named the page's origin with `--allow-origin` | the same |
+| The hub admits the tab because | you started it with `--allow-extension <id>`, once | the code carries a pass (`--allow-paste`, once), or you named the page's origin | the same; a bookmark and a tag carry no pass |
 | It ends | when you take the tab back, the tab leaves the site, or the extension goes | with the document: a reload ends it | with the document |
 
 Use the extension unless you cannot install one. The other two are for a browser you
@@ -213,18 +213,61 @@ console (F12), paste, press Enter. Chrome asks you to type `allow pasting` the f
 you paste into its console; that is the browser's own guard against pasted code, and worth
 a thought every time.
 
-The page opens the socket itself, so the hub has to admit its origin by name:
+### How the hub comes to admit the page
+
+Here the page opens the socket itself, and a browser tells the server at the other end
+one thing about the page that does so: its origin, `https://example.com`. It sends no id
+of the tab and nothing else that tells one page from another (**run**: three tabs against
+a server that prints what it gets). So the hub cannot see that you pasted something. It
+needs another reason to let that page in, and there are two.
+
+**A pass, in the pasted code.** Start the hub so that it takes passes, once:
+
+```bash
+node "$HOME/.reins/reins.mjs" up --allow-paste
+```
+
+By hand: `npx --no -- reins-hub --profile guarded --allow-paste`. From then on
+`reins-tab paste` puts a pass into the code it prints, and you name no site, ever. A pass
+is a short text signed with a key that only your account can read (`paste-key`, next to
+the hub's token file). The pasted code offers it when it connects, and the hub lets the
+page in, whatever site it is.
+
+- **Ten minutes.** A pass has to be used within ten minutes of being printed. Print the
+  code when you are about to paste it.
+- **One site.** Its first use ties the pass to the site it was pasted into. That site can
+  go on using it for twelve hours, which is what lets the driver connect again after a
+  dropped connection. No other site can use it at all.
+- **Nothing kept.** The hub remembers passes in memory only. Start the hub again, or
+  reload the tab after ten minutes, and you paste freshly printed code.
+
+**Run**: on a hub that named no site at all, pasted code with a pass made the tab a
+surface and an agent attached; the same pass pasted into a tab of another site let
+nothing in; neither did a pass eleven minutes old, a pass under another key, or no pass.
+
+**Or the page's origin, by name.** Without `--allow-paste`, or with `reins-tab paste
+--no-pass`, the hub has to be told the site:
 
 ```bash
 node "$HOME/.reins/reins.mjs" up --allow-origin https://example.com
 ```
 
-The console then says what happened, in a line that starts with `[Reins]`:
+`--allow-origin "*"` admits every website. It also lets any page you open list itself at
+your hub without your pasting anything, which is what a pass is there to avoid.
+
+`reins-tab paste` says on standard error which of the two the printed code relies on, and
+why when it carries no pass (no hub running, or one that was not started with
+`--allow-paste`).
+
+### What the console says
+
+In lines that start with `[Reins]`:
 
 | The console says | It means |
 |---|---|
 | "this tab is now listed at the hub ... as a page of https://example.com" | it is a surface. `ReinsTab.stop()`, or a reload, ends it |
-| "no connection to the hub at ...; trying again" | no hub runs there, it does not admit this origin, or the browser is asking in the address bar whether this site may reach programs on this device. It keeps trying |
+| "no connection to the hub at ...; trying again", with "it did not take the pass in this code" | the pass is older than ten minutes, was first used on another site, or the hub was not started with `--allow-paste` or was started again since. Print the code again and paste that |
+| "no connection to the hub at ...; trying again" | no hub runs there, it does not admit this page, or the browser is asking in the address bar whether this site may reach programs on this device. It keeps trying |
 | "this page's Content Security Policy does not let it connect to ..." | `connect-src` forbids the socket. Pasted code cannot change that: use the extension |
 | "not started: the hub must be on this machine ..." | the code dials a hub on a loopback address and no other, whatever it is given |
 
@@ -232,7 +275,7 @@ The console then says what happened, in a line that starts with `[Reins]`:
 `--hub ws://127.0.0.1:<port>` names another port.
 
 ```js
-ReinsTab.start({ hub: 'ws://127.0.0.1:7346', key, levels, scopes });   // all optional
+ReinsTab.start({ hub: 'ws://127.0.0.1:7346', pass, key, levels, scopes });   // all optional
 ReinsTab.stop();
 ```
 
@@ -245,6 +288,9 @@ What differs from the extension, and why it matters:
   whose script you trust as you trust the agent.
 - **It ends with the document.** A reload or a navigation takes the script away, and you
   paste again.
+- **The page can read the pass.** It runs in the page's world too. What the page's scripts
+  get from it is their own site's place in your hub's list, which the paste had just given
+  it, for twelve hours at most. It works on no other site.
 
 ## 3. A loader: a short payload and a URL
 
@@ -261,7 +307,9 @@ reins-tab: serving the page code at http://127.0.0.1:7347/reins-tab.js (loopback
 ```
 
 Paste that line into the console of the tab. **Run**: a line of 540 characters fetched
-the script and started the driver. Three more forms of the same:
+the script and started the driver. Where the hub takes passes, the line carries one, as
+pasted code does (**run**, 628 characters); a bookmark and a tag are kept for longer than
+a pass lasts and carry none, so for those the hub has to name the site. Three more forms of the same:
 
 | Command | Prints |
 |---|---|
@@ -329,6 +377,12 @@ The threat table of [docs/SECURITY.md](SECURITY.md) has these as T88 to T95. In 
   Surface keys are what closes this (section 1).
 - **Pasted code and a loader put the driver within reach of the page.** The extension does
   not. On a page with script you do not trust, only the extension keeps the prompt yours.
+- **A hub that takes passes takes any site you paste into.** Like `--allow-extension`,
+  `--allow-paste` is not a list of sites. What decides is that the code came from your own
+  `reins-tab paste`, minutes ago.
+- **A pass lies on your clipboard for a while.** Whatever can read the clipboard in those
+  ten minutes can use the pass first, for one site of its choosing, and yours is then
+  refused. The console tells you so, and the consent prompt still stands before any agent.
 - **Whoever gets you to paste code into a console gets that page.** That is true of any
   pasted code, with or without Reins. What this code adds is bounded: it dials a hub on
   your own machine and no other, and whoever is to drive the tab needs that hub's secret.
@@ -349,7 +403,9 @@ The threat table of [docs/SECURITY.md](SECURITY.md) has these as T88 to T95. In 
 | The tab was handed over and is not after a link | the link left the site | hand it over again there |
 | The prompt says "Unverified hub" | no surface key | section 1, "Verified, or not" |
 | The agent's grant is gone after a reload | a grant belongs to a document | the agent attaches again, and you are asked again |
-| Console: "no connection to the hub" (pasted code) | the hub does not admit the page's origin | `up --allow-origin <origin>`, with the origin the console named |
+| Console: "it did not take the pass in this code" | the pass is older than ten minutes, was used on another site first, or the hub was started again | print the code again (`reins-tab paste`) and paste that |
+| `reins-tab paste` says "It carries no pass" | no hub is running, or it was not started with `--allow-paste` | `up --allow-paste`, then print the code again |
+| Console: "no connection to the hub" (pasted code without a pass) | the hub does not admit the page's origin | `up --allow-paste` and print the code again; or `up --allow-origin <origin>`, with the origin the console named |
 | Console: the Content Security Policy line | `connect-src` of the page | use the extension |
 | "the script did not load" (a loader) | nothing serves at the address, the bytes are not the pinned ones, or `script-src` | run `reins-tab serve`; print the loader again after an upgrade; or paste the whole code |
 | The browser asks whether the site may reach other apps on this device | the page itself is opening a socket to this machine (pasted code, a loader) | allow it for that site, or use the extension, which does not make the page ask |
@@ -373,8 +429,9 @@ to answer the prompt: it plays one with real mouse and keyboard input, and finds
 prompt's Allow and Deny through the accessibility tree. Nothing is installed into your own
 browser profile.
 
-21 checks, all passing on Windows 11 with Chrome 158.0.8127.90, headless: 13 for the
-extension, 3 for pasted code, 5 for loaders.
+26 checks, all passing on Windows 11 with Chrome 158.0.8127.90, headless: 13 for the
+extension, 3 for pasted code, 4 for passes, 5 for loaders, and one for what a server
+learns about the tab that connects to it.
 
 **What it cannot do, and so what was not run:**
 
@@ -401,5 +458,5 @@ extension, 3 for pasted code, 5 for loaders.
 - **A browser whose extensions an administrator manages.**
 
 The conformance suite covers the rules with stand-ins for the browser: `CS-1` to `CS-5`
-for the carried socket (section 3 of the specification), and `TB-1` to `TB-3` for the
-extension and the page code (section 15).
+for the carried socket and `PS-1` to `PS-6` for passes (section 3 of the specification),
+and `TB-1` to `TB-3` for the extension and the page code (section 15).

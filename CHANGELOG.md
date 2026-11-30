@@ -21,6 +21,10 @@ and no frame changed; a hub of this version takes a new kind of socket (below).
   console, and `reins-tab serve` and `reins-tab loader` print a few lines that fetch it
   from a URL instead, pinned to the hash of the build, also as a bookmark or as one
   `<script>` tag. These run in the page's own world and open the page's own socket.
+- Pasted code needs no site named at the hub. With a hub that takes passes
+  (`--allow-paste`), `reins-tab paste` puts a pass into the code: made on your machine,
+  good for a first use within ten minutes, and from then on for the one site it was pasted
+  into, for twelve hours.
 
 ### For hubs
 
@@ -34,6 +38,13 @@ and no frame changed; a hub of this version takes a new kind of socket (below).
 - The carried socket is section 3 of the specification: a listed extension opens
   `/tab?origin=<origin>`, and the hub takes the `Origin` header for who it is and the
   query for which page it carries.
+- `reins-hub --allow-paste` (`pasteKey` in `startHub`), `--paste-key-file <path>`, and
+  `reins-tools up --allow-paste`: the hub takes a page of the web that offers a pass as a
+  second subprotocol of its socket (`reins.pass.<pass>`), whatever its origin. The key that
+  signs passes is a secret file next to the token file; the hub's announcement names the
+  file. Such a page is unverified without a surface key, its `connect` record has
+  `via: "pass"`, and no pass is written anywhere. Section 3 of the specification, "A page
+  with a pass".
 
 ### For implementers
 
@@ -44,8 +55,11 @@ and no frame changed; a hub of this version takes a new kind of socket (below).
 - `@offensiveadhd/reins/electron/page`: the page half of an adoption, which now also takes
   a port in place of the two functions a debugging connection puts in its world. A
   document that was told to stop can be started again by a later hand-over.
-- Conformance: `CS-1` to `CS-5` (the carried socket) and `TB-1` to `TB-3` (the extension
-  and the page code). `npm run test:tab` runs all three ways in a real Chromium.
+- `createDriver({ pass })` offers a pass whenever the driver dials. `mintPass` and
+  `PassBook` in `@offensiveadhd/reins/hub`; `pastePass` in `@offensiveadhd/reins/tab`.
+- Conformance: `CS-1` to `CS-5` (the carried socket), `PS-1` to `PS-6` (passes) and `TB-1`
+  to `TB-3` (the extension and the page code). `npm run test:tab` runs all three ways in a
+  real Chromium.
 
 ### Fixed
 

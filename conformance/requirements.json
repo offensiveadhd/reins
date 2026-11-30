@@ -2543,5 +2543,73 @@
     "tests": [
       "TB-3 the page code and the texts that start it refuse a hub that is not on a loopback address"
     ]
+  },
+  {
+    "id": "PS-1",
+    "section": "3",
+    "text": "A pass travels as a second subprotocol of the page's socket, never in a URL.",
+    "quotes": [
+      "A pass MUST NOT be put into a URL"
+    ],
+    "tests": [
+      "PS-1 the driver offers its pass as a second subprotocol of its socket, and never in the address it dials"
+    ]
+  },
+  {
+    "id": "PS-2",
+    "section": "3",
+    "text": "The hub takes a pass only when its mac verifies under the hub's key and its end is no more than ten minutes ahead.",
+    "quotes": [
+      "The hub MUST take a pass only when its mac verifies under the hub's key"
+    ],
+    "tests": [
+      "PS-2 a pass that was not signed with the hub's key, or that claims to last longer than ten minutes, admits nothing"
+    ]
+  },
+  {
+    "id": "PS-3",
+    "section": "3",
+    "text": "A pass is first used before its end; that use ties it to the origin the browser stated, which alone may present it again, for twelve hours.",
+    "quotes": [
+      "The first use of a pass MUST come before its `end`",
+      "from then on the hub MUST refuse it from every other origin"
+    ],
+    "tests": [
+      "PS-3 a pass is good for a first use within ten minutes, then for the origin that used it and no other, for twelve hours"
+    ]
+  },
+  {
+    "id": "PS-4",
+    "section": "3",
+    "text": "A pass admits a page of the web whatever the allowlist names; a page of any other origin has to be on the allowlist, with a pass or without.",
+    "quotes": [
+      "a page of any other origin MUST be on the allowlist to be admitted, with a pass or without"
+    ],
+    "tests": [
+      "PS-4 a pass admits a page of the web that no allowlist entry names; file://, null and an app origin only when one does"
+    ]
+  },
+  {
+    "id": "PS-5",
+    "section": "3",
+    "text": "A connection admitted by a pass takes the surface role only, and its surface is verified only by a surface key.",
+    "quotes": [
+      "The hub MUST give a connection that was admitted by a pass the surface role only",
+      "MUST NOT list its surface as `verified` unless it proved a surface key"
+    ],
+    "tests": [
+      "PS-5 a connection admitted by a pass takes the surface role only, and its surface is verified only by a surface key"
+    ]
+  },
+  {
+    "id": "PS-6",
+    "section": "3",
+    "text": "The hub writes no pass into its audit log; the connect record says that a pass admitted the page.",
+    "quotes": [
+      "The hub MUST NOT write a pass into its audit log"
+    ],
+    "tests": [
+      "PS-6 the audit log says that a pass admitted the page, and holds nothing of the pass"
+    ]
   }
 ]

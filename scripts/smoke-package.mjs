@@ -142,9 +142,12 @@ try {
     if (!out(r).includes('usage: reins-mcp')) throw new Error(`not the adapter's usage text: ${out(r).slice(0, 200)}`);
   });
 
-  // Any tab: what the README hands out for a page that was not built for Reins.
+  // Any tab: what the README hands out for a page that was not built for Reins. The Reins
+  // folder is an empty one here: a hub that happens to run on this machine and takes passes
+  // would otherwise put a pass into what `paste` prints.
+  const noHub = { ...process.env, REINS_HOME: path.join(tmp, 'reins-home-none') };
   await check('npx --no -- reins-tab extension prints the folder of the installed extension, and nothing else on standard output', async () => {
-    const r = npx(['--no', '--', 'reins-tab', 'extension'], { cwd: app });
+    const r = npx(['--no', '--', 'reins-tab', 'extension'], { cwd: app, env: noHub });
     if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 300)}`);
     const dir = String(r.stdout).trim();
     if (!existsSync(path.join(dir, 'manifest.json')) || !existsSync(path.join(dir, 'background.js'))) throw new Error(`not an extension folder: ${dir.slice(0, 200)}`);
@@ -152,14 +155,15 @@ try {
     if (!String(r.stderr).includes('Load unpacked')) throw new Error('standard error does not say how to load it');
   });
   await check('npx --no -- reins-tab paste prints the installed page code and the call that starts it', async () => {
-    const r = npx(['--no', '--', 'reins-tab', 'paste'], { cwd: app });
+    const r = npx(['--no', '--', 'reins-tab', 'paste'], { cwd: app, env: noHub });
     if (r.status !== 0) throw new Error(`exit ${r.status}: ${String(r.stderr).slice(0, 300)}`);
     const min = await readFile(path.join(installed, 'dist', 'bundle', 'reins-tab.min.js'), 'utf8');
     if (String(r.stdout) !== `${min.replace(/\s+$/, '')}\n;ReinsTab.start();\n`) throw new Error('standard output is not the bundle and the call');
     if (!String(r.stderr).includes('--allow-origin')) throw new Error('standard error does not name --allow-origin');
+    if (!String(r.stderr).includes('It carries no pass: no hub has announced itself')) throw new Error('standard error does not say why the code carries no pass');
   });
   await check('npx --no -- reins-tab loader pins the loader to the installed build', async () => {
-    const r = npx(['--no', '--', 'reins-tab', 'loader', '--src', 'https://cdn.example/reins-tab.js'], { cwd: app });
+    const r = npx(['--no', '--', 'reins-tab', 'loader', '--src', 'https://cdn.example/reins-tab.js'], { cwd: app, env: noHub });
     if (r.status !== 0) throw new Error(`exit ${r.status}: ${String(r.stderr).slice(0, 300)}`);
     const { createHash } = await import('node:crypto');
     const sri = `sha384-${createHash('sha384').update(await readFile(path.join(installed, 'dist', 'bundle', 'reins-tab.min.js'))).digest('base64')}`;
@@ -208,6 +212,36 @@ try {
       const r = tools(launcher, ['up', '--allow-extension', id]);
       if (r.status !== 0) throw new Error(`exit ${r.status}: ${out(r).slice(0, 400)}`);
       if (!out(r).includes(`takes tabs from: chrome-extension://${id}`) || !out(r).includes('admits: http://localhost:5173, https://app.example')) throw new Error(out(r).slice(0, 300));
+    });
+    await check('up --allow-paste makes the hub take passes, reins-tab paste then puts one into the code, and that hub lets a page of another site in on it', async () => {
+      const u = tools(launcher, ['up', '--allow-paste']);
+      if (u.status !== 0 || !out(u).includes('takes pages with a pass')) throw new Error(`exit ${u.status}: ${out(u).slice(0, 300)}`);
+      const hubUrl = `ws://127.0.0.1:${hubPort}/`;
+      const r = run(process.execPath, [path.join(installed, 'dist', 'tab', 'cli.js'), 'paste', '--hub', hubUrl], { cwd: agentDir, env: toolsEnv, timeout: 60_000 });
+      if (r.status !== 0) throw new Error(`exit ${r.status}: ${String(r.stderr).slice(0, 300)}`);
+      const m = /;ReinsTab\.start\(\{"hub":"ws:\/\/127\.0\.0\.1:\d+\/","pass":"(p1\.[0-9a-z]+\.[\w-]{22}\.[\w-]{43})"\}\);\n$/.exec(String(r.stdout));
+      if (!m) throw new Error(`the printed code does not end with a call that carries a pass: ...${String(r.stdout).slice(-160)}`);
+      if (!String(r.stderr).includes('It carries a pass for the hub at')) throw new Error('standard error does not say that the code carries a pass');
+      if (String(r.stderr).includes(m[1])) throw new Error('the pass is on standard error');
+      // What a page does with it: a socket from a site the hub was never told of, offering the pass.
+      const { WebSocket } = await import(pathToUrl(path.join(app, 'node_modules', 'ws', 'wrapper.mjs')));
+      const dial = (protocols) =>
+        new Promise((resolve) => {
+          const ws = new WebSocket(hubUrl, protocols, { origin: 'https://pasted.example', handshakeTimeout: 5000 });
+          ws.once('open', () => {
+            ws.terminate();
+            resolve('open');
+          });
+          ws.once('unexpected-response', (_q, res) => {
+            res.resume();
+            ws.terminate();
+            resolve(`http ${res.statusCode}`);
+          });
+          ws.once('error', () => resolve('error'));
+        });
+      const without = await dial(['reins.v1']);
+      const withPass = await dial(['reins.v1', `reins.pass.${m[1]}`]);
+      if (without !== 'http 403' || withPass !== 'open') throw new Error(`without a pass: ${without}; with it: ${withPass}`);
     });
   } finally {
     // Nothing may be left running, or holding a file under the temporary folder.

@@ -17,6 +17,8 @@ import {
   MAX_RESULT_BYTES,
   MAX_SURFACE_SESSIONS,
   PROTOCOL_VERSION,
+  PASS_PATTERN,
+  PASS_SUBPROTOCOL_PREFIX,
   PTR_INITIAL_CREDIT,
   Peer,
   READ_ONLY_METHODS,
@@ -127,6 +129,12 @@ export interface DriverOptions {
   link?: Link;
   /** Surface key, when the hub requires one. */
   key?: string;
+  /**
+   * A pass for the hub (SPEC 3, "A page with a pass"), as `reins-tab paste` makes one: the
+   * driver offers it whenever it dials, and a hub that takes passes then admits this page
+   * whatever its origin. It proves nothing about the hub, and is no surface key.
+   */
+  pass?: string;
   /** Default 'guarded'. */
   policy?: PolicyInput;
   /** Replaces the built-in consent prompt. */
@@ -651,6 +659,10 @@ class ReinsDriver implements Driver {
       // Nobody is there to confirm an unverified hub, so a kiosk must authenticate it.
       throw new ReinsError('E_BAD_ARGS', 'createDriver: the kiosk profile needs options.key (the surface key) to verify the hub, or an app-built options.link');
     }
+    // A pass travels as a subprotocol of the socket: anything that is not one would make every dial throw.
+    if (options.pass !== undefined && (typeof options.pass !== 'string' || !PASS_PATTERN.test(options.pass))) {
+      throw new ReinsError('E_BAD_ARGS', 'createDriver: options.pass is not a pass');
+    }
     const doc = options.root?.ownerDocument ?? globalThis.document;
     if (!doc || !doc.defaultView) throw new Error('@reins/driver needs a browser document');
     this.#doc = doc;
@@ -869,7 +881,9 @@ class ReinsDriver implements Driver {
     } else {
       const WS = this.#win.WebSocket ?? globalThis.WebSocket;
       if (typeof WS !== 'function') throw new ReinsError('E_GONE', 'WebSocket unavailable');
-      link = await wsLink(new WS(this.#o.hub ?? DEFAULT_HUB, WS_SUBPROTOCOL));
+      // With a pass, a second subprotocol carries it: the one header of its socket a page can write.
+      const pass = this.#o.pass;
+      link = await wsLink(new WS(this.#o.hub ?? DEFAULT_HUB, pass !== undefined ? [WS_SUBPROTOCOL, `${PASS_SUBPROTOCOL_PREFIX}${pass}`] : WS_SUBPROTOCOL));
     }
     if (epoch !== this.#epoch || !this.#want) {
       link.close();

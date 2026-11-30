@@ -4,8 +4,9 @@
  *           [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
  *           [--surface-key <appId>=<path>]... [--require-key] [--no-announce]
  *           [--agent <kid>=<path>]... [--no-surface-sockets] [--allow-extension <id>]...
+ *           [--allow-paste] [--paste-key-file <path>]
  */
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { carrierOrigin } from '@reins/core';
 import type { PolicyProfile } from '@reins/core';
@@ -20,7 +21,13 @@ const USAGE = `usage: reins-hub [--port 7346] [--profile open|guarded|kiosk] [--
                  [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
                  [--surface-key <appId>=<path>]... [--require-key] [--no-announce]
                  [--agent <kid>=<path>]... [--no-surface-sockets] [--allow-extension <id>]...
+                 [--allow-paste] [--paste-key-file <path>]
 
+--allow-paste lets a page in that carries a pass: the code that "reins-tab paste" prints
+for a tab's console holds one, made on this machine and good for ten minutes and one
+site. Such a page is admitted when it is a page of the web, also one that no
+--allow-origin names. The key that signs passes is kept in a file next to the token
+file, or in the one --paste-key-file names.
 --allow-extension lets the Reins browser extension with that id bring in tabs: the
 person hands a tab over in the browser, and the extension carries it to this hub. Such
 a tab is admitted when it shows a page of the web, also one that no --allow-origin
@@ -64,6 +71,10 @@ interface Args {
   origins: string[];
   /** `--allow-extension`: the origins of the browser extensions that may carry tabs here. */
   carriers: string[];
+  /** `--allow-paste`: take pages that present a pass. */
+  paste: boolean;
+  /** `--paste-key-file`: where the key that signs passes is kept; names it, and switches `paste` on. */
+  pasteKeyFile?: string;
   config?: string;
   tokenFile?: string;
   audit?: string;
@@ -78,7 +89,7 @@ interface Args {
 }
 
 function parseArgs(argv: string[]): Args {
-  const out: Args = { origins: [], carriers: [], surfaceKeys: [], agents: [], surfaceSockets: true, requireKey: false, announce: true, managed: false };
+  const out: Args = { origins: [], carriers: [], paste: false, surfaceKeys: [], agents: [], surfaceSockets: true, requireKey: false, announce: true, managed: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const eq = arg.indexOf('=');
@@ -113,6 +124,14 @@ function parseArgs(argv: string[]): Args {
         if (!out.carriers.includes(origin)) out.carriers.push(origin);
         break;
       }
+      case '--allow-paste':
+        if (eq > 0) die(`--allow-paste takes no value; name the key file with --paste-key-file\n${USAGE}`);
+        out.paste = true;
+        break;
+      case '--paste-key-file':
+        out.pasteKeyFile = value();
+        out.paste = true;
+        break;
       case '--config':
         out.config = value();
         break;
@@ -194,8 +213,8 @@ async function main(): Promise<void> {
   const carriers = Array.isArray(opts.surfaces.carriers) ? opts.surfaces.carriers : [];
   if (opts.surfaces.origins.length === 0) {
     if (profile === 'open') opts.surfaces.origins = [...OPEN_DEFAULT_ORIGINS];
-    // A hub that takes tabs from an extension and nothing else needs no origin named.
-    else if (carriers.length === 0) die(`profile ${profile} needs at least one --allow-origin <origin> or --allow-extension <id> (or surfaces.origins in --config)`);
+    // A hub that takes tabs from an extension, or pages with a pass, and nothing else needs no origin named.
+    else if (carriers.length === 0 && !args.paste) die(`profile ${profile} needs at least one --allow-origin <origin>, --allow-extension <id> or --allow-paste (or surfaces.origins in --config)`);
   }
 
   const lines: string[] = [];
@@ -224,6 +243,16 @@ async function main(): Promise<void> {
   } else {
     const fromConfig = opts.agents.length - args.agents.length;
     tokenLine = fromConfig > 0 ? `agents: ${fromConfig} configured in ${resolve(args.config ?? '')}` : `agents: ${opts.agents.map((a) => a.kid).join(', ')} (no credential "default": an agent names its own with --kid)`;
+  }
+
+  // The key that signs passes: next to the token file, where the person's own tools find the hub's other secret.
+  let pasteKeyFile: string | undefined;
+  if (args.paste) {
+    pasteKeyFile = resolve(args.pasteKeyFile ?? join(dirname(tokenFile ?? resolve('.reins/token')), 'paste-key'));
+    const { key, created } = loadOrCreateSecret(pasteKeyFile, 'paste key');
+    opts.pasteKey = key;
+    if (!args.surfaceSockets) process.stderr.write('reins-hub: warning: --no-surface-sockets closes the socket to surfaces, pages with a pass included: --allow-paste has no effect\n');
+    else lines.push(`pages with a pass: admitted when they are pages of the web, whatever their origin (reins-tab paste makes a pass)`, `paste key file: ${pasteKeyFile} (${created ? 'created' : 'reused'})`);
   }
 
   // Surface keys: one file per app id, holding the key.
@@ -310,6 +339,7 @@ async function main(): Promise<void> {
         profile,
         origins: [...opts.surfaces.origins],
         ...(carriers.length > 0 && { carriers: [...carriers] }),
+        ...(pasteKeyFile !== undefined && args.surfaceSockets && { pasteKeyFile }),
         ...(tokenFile !== undefined && { tokenFile }),
         ...(args.managed && { managed: true }),
       });

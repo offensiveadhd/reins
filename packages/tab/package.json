@@ -16,10 +16,14 @@
   "bin": {
     "reins-tab": "./dist/cli.js"
   },
-  "files": ["dist", "extension"],
+  "files": [
+    "dist",
+    "extension"
+  ],
   "dependencies": {
     "@reins/core": "*",
     "@reins/driver": "*",
-    "@reins/electron": "*"
+    "@reins/electron": "*",
+    "@reins/hub": "*"
   }
 }
