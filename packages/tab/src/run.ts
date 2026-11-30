@@ -9,12 +9,12 @@
 import { cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DEFAULT_HUB, PAGE_HOSTS, loopbackHub } from './hub-url.js';
-import { SERVE_PATH, SERVE_PORT, TAB_BUNDLE, TAB_BUNDLE_MIN, bookmarklet, extensionDir, integrity, loaderCode, loaderTag, pasteCode, readBundle, serveTab } from './index.js';
+import { SERVE_PATH, SERVE_PORT, TAB_BUNDLE, TAB_BUNDLE_MIN, bookmarklet, extensionDir, integrity, loaderCode, loaderTag, pasteCode, pastePass, readBundle, serveTab } from './index.js';
 
 export const USAGE = `usage: reins-tab extension [--copy-to <folder>]
-       reins-tab paste [--hub <ws url>] [--full]
-       reins-tab loader [--src <url>] [--hub <ws url>] [--tag | --bookmarklet] [--no-integrity]
-       reins-tab serve [--port ${SERVE_PORT}] [--hub <ws url>]
+       reins-tab paste [--hub <ws url>] [--full] [--no-pass] [--paste-key-file <path>]
+       reins-tab loader [--src <url>] [--hub <ws url>] [--tag | --bookmarklet] [--no-integrity] [--no-pass]
+       reins-tab serve [--port ${SERVE_PORT}] [--hub <ws url>] [--no-pass]
 
 Makes a browser tab that was not built for Reins a surface an agent can ask to attach
 to. The person at the tab is asked there first, and sees and can stop the agent. Three
@@ -43,11 +43,18 @@ loader       print a few lines that fetch that code from a URL and start it, pin
 serve        serve the script on 127.0.0.1 for a loader to fetch, and print the loader
 
 With paste, loader and serve the driver runs in the page's own world and the page opens
-the socket itself. So the hub has to admit the page's origin (--allow-origin), the
-page's Content Security Policy has to allow it, and the page's own scripts are not kept
-away from the driver: see docs/TAB.md.
+the socket itself. So the page's Content Security Policy has to allow it, and the page's
+own scripts are not kept away from the driver: see docs/TAB.md.
 
-  --hub <ws url>   the hub, on a loopback address (default ${DEFAULT_HUB})`;
+The hub admits such a page for a pass or for its origin. A pass is in the code these
+commands print when the hub was started with --allow-paste: it is made here, good for a
+first use within ten minutes, and from then on for the one site it was pasted into. A
+tag and a bookmark outlive a pass and carry none. Without a pass the hub has to name the
+page's origin (--allow-origin).
+
+  --hub <ws url>            the hub, on a loopback address (default ${DEFAULT_HUB})
+  --no-pass                 print the code without a pass
+  --paste-key-file <path>   the key that signs passes, when the hub did not announce it`;
 
 export interface TabIo {
   out(text: string): void;
@@ -58,6 +65,8 @@ export interface TabIo {
   bundle?(name: string): string;
   /** The extension's folder. Default: the one in this package's build. Tests replace it. */
   extension?(): string | undefined;
+  /** Make a pass for `hub`, or say why there is none. Default: `pastePass`, from the hub's announcement. Tests replace it. */
+  pass?(hub: string, keyFile: string | undefined): { pass: string } | { why: string };
 }
 
 export class UsageError extends Error {}
@@ -72,10 +81,13 @@ interface Args {
   full: boolean;
   form: 'script' | 'tag' | 'bookmarklet';
   pin: boolean;
+  /** `--no-pass`: print the code without a pass. */
+  noPass: boolean;
+  pasteKeyFile?: string;
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { cmd: undefined, help: false, full: false, form: 'script', pin: true };
+  const a: Args = { cmd: undefined, help: false, full: false, form: 'script', pin: true, noPass: false };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
     const value = (): string => {
@@ -119,6 +131,12 @@ export function parseArgs(argv: string[]): Args {
       case '--no-integrity':
         a.pin = false;
         break;
+      case '--no-pass':
+        a.noPass = true;
+        break;
+      case '--paste-key-file':
+        a.pasteKeyFile = value();
+        break;
       default:
         if (flag.startsWith('-')) throw new UsageError(`unknown option ${flag}`);
         if (a.cmd !== undefined) throw new UsageError(`one command at a time: ${a.cmd}, then ${flag}`);
@@ -138,22 +156,48 @@ export function parseArgs(argv: string[]): Args {
   only('--no-integrity', !a.pin, 'loader');
   only('--port', a.port !== undefined, 'serve');
   only('--hub', a.hub !== undefined, 'paste', 'loader', 'serve');
+  only('--no-pass', a.noPass, 'paste', 'loader', 'serve');
+  only('--paste-key-file', a.pasteKeyFile !== undefined, 'paste', 'loader', 'serve');
+  if (a.noPass && a.pasteKeyFile !== undefined) throw new UsageError('--paste-key-file makes a pass; --no-pass leaves it out');
   return a;
 }
 
+/** Why the code carries no pass, when it carries none; undefined when it carries one. */
+type NoPass = string | undefined;
+
 /** What is said, on standard error, with everything that puts the driver in the page's own world. */
-function inPageNotes(hub: string): string {
+function inPageNotes(hub: string, noPass: NoPass): string {
+  const admitted =
+    noPass === undefined
+      ? [
+          `It carries a pass for the hub at ${hub}. Paste it within ten minutes: the hub then admits`,
+          'that page whatever site it is, and the pass goes on working for that one site only.',
+        ]
+      : [
+          `It carries no pass: ${noPass}.`,
+          `The driver dials ${hub}. That hub has to take pages with a pass, after which this command puts one in:`,
+          '  node "$HOME/.reins/reins.mjs" up --allow-paste',
+          "or admit the page's origin by name:",
+          '  node "$HOME/.reins/reins.mjs" up --allow-origin <the origin of the page, as in https://example.com>',
+        ];
   return [
-    `The driver dials ${hub}. That hub has to admit the page's origin:`,
-    `  node "$HOME/.reins/reins.mjs" up --allow-origin <the origin of the page, as in https://example.com>`,
+    ...admitted,
     "It runs in the page's own world: the page's scripts can reach it, and a Content Security",
     'Policy that forbids the connection stops it. The extension has neither limit (reins-tab extension).',
   ].join('\n');
 }
 
-function printLoader(a: Args, io: TabIo, src: string, source: string): void {
+/** The pass for what is printed now, or why there is none. A tag and a bookmark are kept, and a pass is not. */
+function passFor(a: Args, io: TabIo, hub: string): { pass?: string; noPass: NoPass } {
+  if (a.noPass) return { noPass: '--no-pass was given' };
+  if (a.form !== 'script') return { noPass: `a ${a.form === 'tag' ? 'tag' : 'bookmark'} outlives a pass, which has to be used within ten minutes` };
+  const got = io.pass !== undefined ? io.pass(hub, a.pasteKeyFile) : pastePass({ hub, ...(a.pasteKeyFile !== undefined && { keyFile: a.pasteKeyFile }) });
+  return 'pass' in got ? { pass: got.pass, noPass: undefined } : { noPass: got.why };
+}
+
+function printLoader(a: Args, io: TabIo, src: string, source: string, pass: string | undefined): void {
   const o = { src, ...(a.pin && { integrity: integrity(source) }), ...(a.hub !== undefined && { hub: a.hub }) };
-  const text = a.form === 'tag' ? loaderTag(o) : a.form === 'bookmarklet' ? bookmarklet(loaderCode(o)) : loaderCode(o);
+  const text = a.form === 'tag' ? loaderTag(o) : a.form === 'bookmarklet' ? bookmarklet(loaderCode(o)) : loaderCode({ ...o, ...(pass !== undefined && { pass }) });
   io.out(`${text}\n`);
 }
 
@@ -200,27 +244,32 @@ export async function runTab(argv: string[], io: TabIo): Promise<number> {
       }
       case 'paste': {
         const source = bundle(a.full ? TAB_BUNDLE : TAB_BUNDLE_MIN);
-        io.out(pasteCode(source, a.hub !== undefined ? { hub: a.hub } : {}));
+        const { pass, noPass } = passFor(a, io, hub);
+        io.out(pasteCode(source, { ...(a.hub !== undefined && { hub: a.hub }), ...(pass !== undefined && { pass }) }));
         say(`that is the driver (${Math.round(source.length / 1024)} KiB) and the call that starts it: paste it into the console of the tab.`);
-        io.err(`${inPageNotes(hub)}\n`);
+        io.err(`${inPageNotes(hub, noPass)}\n`);
         return 0;
       }
       case 'loader': {
         const source = bundle(TAB_BUNDLE_MIN);
         const src = a.src ?? `http://127.0.0.1:${SERVE_PORT}${SERVE_PATH}`;
-        printLoader(a, io, src, source);
+        const { pass, noPass } = passFor(a, io, hub);
+        printLoader(a, io, src, source, pass);
         if (a.src === undefined) say(`the script is fetched from ${src}: run "reins-tab serve" for it to be there, or host dist/bundle/${TAB_BUNDLE_MIN} yourself and name it with --src.`);
         if (a.pin) say(`pinned to this build of ${TAB_BUNDLE_MIN}: the browser runs the script only if its bytes are these, and the server has to send Access-Control-Allow-Origin.`);
         else say('NOT pinned: the page runs whatever that address serves, now and later.');
-        io.err(`${inPageNotes(hub)}\n`);
+        io.err(`${inPageNotes(hub, noPass)}\n`);
         return 0;
       }
       case 'serve': {
         const source = bundle(TAB_BUNDLE_MIN);
         const server = await serveTab({ source, ...(a.port !== undefined && { port: a.port }) });
+        const { pass, noPass } = passFor(a, io, hub);
         say(`serving the page code at ${server.url} (loopback only). Paste this into the console of the tab, or run reins-tab loader --bookmarklet for a bookmark:`);
-        printLoader(a, io, server.url, source);
-        io.err(`${inPageNotes(hub)}\nreins-tab: Ctrl+C stops serving. A tab that has loaded the script keeps its driver until it is reloaded.\n`);
+        printLoader(a, io, server.url, source, pass);
+        io.err(`${inPageNotes(hub, noPass)}\n`);
+        if (pass !== undefined) say(`for another tab, or after ten minutes, print a line with a new pass: reins-tab loader --src ${server.url}`);
+        say('Ctrl+C stops serving. A tab that has loaded the script keeps its driver until it is reloaded.');
         const stop =
           io.stopSignal ??
           new Promise<void>((done) => {

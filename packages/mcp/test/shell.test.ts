@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createServer } from 'node:net';
 import type { AddressInfo, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ReinsClient, SurfaceHandle } from '@reins/agent';
 import { announceHub, readHubFile } from '@reins/hub';
@@ -92,8 +92,11 @@ async function run(...argv: string[]): Promise<{ code: number; out: string; err:
       // What a hub does when it has started: listen, and announce itself.
       const origins = args.flatMap((a, i) => (a === '--allow-origin' ? [args[i + 1]!] : []));
       const carriers = args.flatMap((a, i) => (a === '--allow-extension' ? [args[i + 1]!] : []));
+      // As the hub does it: the key that signs passes lies next to the token, unless a file was named.
+      const tokenFile = args[args.indexOf('--token-file') + 1]!;
+      const pasteKeyFile = args.includes('--paste-key-file') ? args[args.indexOf('--paste-key-file') + 1]! : args.includes('--allow-paste') ? join(dirname(tokenFile), 'paste-key') : undefined;
       announceHub(
-        { url: 'ws://127.0.0.1:7346/', port: 7346, pid: process.pid, started: new Date().toISOString(), profile: args[args.indexOf('--profile') + 1]!, origins, ...(carriers.length > 0 && { carriers }), tokenFile: args[args.indexOf('--token-file') + 1]!, managed: true },
+        { url: 'ws://127.0.0.1:7346/', port: 7346, pid: process.pid, started: new Date().toISOString(), profile: args[args.indexOf('--profile') + 1]!, origins, ...(carriers.length > 0 && { carriers }), ...(pasteKeyFile !== undefined && { pasteKeyFile }), tokenFile, managed: true },
         home,
       );
       ports.add(7346);
@@ -323,6 +326,30 @@ describe('reins-tools up: a hub without a person starting one', () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain('error E_ORIGIN');
     expect(r.err).toContain('--allow-extension chrome-extension://abcdefghijklmnopabcdefghijklmnop');
+    expect(killed).toEqual([]);
+  });
+
+  it('starts a hub that takes pages with a pass, with no origin named, and keeps the key file when it starts that hub again', async () => {
+    const r = await run('up', '--allow-paste');
+    expect(r.code).toBe(0);
+    expect(hubs).toEqual([{ args: ['--port', '7346', '--profile', 'guarded', '--allow-paste', '--token-file', join(home, 'token'), '--managed'], log: join(home, 'hub-7346.log') }]);
+    expect(r.out).toContain('takes pages with a pass');
+    expect(readHubFile(7346, home)?.pasteKeyFile).toBe(join(home, 'paste-key'));
+    // Asked again it is there; asked for an origin as well, it is started anew with the same key file.
+    expect((await run('up', '--allow-paste')).code).toBe(0);
+    expect(hubs.length).toBe(1);
+    expect((await run('up', '--allow-origin', ORIGIN)).code).toBe(0);
+    expect(hubs[1]!.args).toEqual(['--port', '7346', '--profile', 'guarded', '--allow-origin', ORIGIN, '--paste-key-file', join(home, 'paste-key'), '--token-file', join(home, 'token'), '--managed']);
+    expect(readHubFile(7346, home)?.pasteKeyFile).toBe(join(home, 'paste-key'));
+  });
+
+  it('says that a hub started by hand takes no pass, and what to add', async () => {
+    handStarted();
+    const r = await run('up', '--allow-paste');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('error E_ORIGIN');
+    expect(r.err).toContain('pages with a pass');
+    expect(r.err).toContain('--allow-paste added');
     expect(killed).toEqual([]);
   });
 

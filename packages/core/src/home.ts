@@ -36,6 +36,8 @@ export interface HubFile {
   origins: string[];
   /** The browser extensions that may carry tabs to the hub (`--allow-extension`), as origins. */
   carriers?: string[];
+  /** The file holding the key that signs passes, when the hub takes pages with a pass (`--allow-paste`). Never the key. */
+  pasteKeyFile?: string;
   /** The file holding the default agent credential's key, when the hub made one. */
   tokenFile?: string;
   /** Started by `reins-tools up`, which may restart it to admit another origin. */
@@ -74,13 +76,15 @@ function parseJson(text: string): unknown {
 export function parseHubFile(text: string): HubFile | undefined {
   const o = parseJson(text);
   if (!isObject(o) || o['v'] !== 1) return undefined;
-  const { url, port, pid, started, profile, origins, carriers, tokenFile, managed } = o;
+  const { url, port, pid, started, profile, origins, carriers, pasteKeyFile, tokenFile, managed } = o;
   if (!isText(url) || !isPort(port) || !isPid(pid) || !isText(started, 64) || !isText(profile, 32)) return undefined;
   if (!Array.isArray(origins) || origins.length > 256 || !origins.every((x) => isText(x, 512))) return undefined;
   if (tokenFile !== undefined && !isText(tokenFile)) return undefined;
   if (carriers !== undefined && !(Array.isArray(carriers) && carriers.length <= 64 && carriers.every((x) => isText(x, 128)))) return undefined;
+  if (pasteKeyFile !== undefined && !isText(pasteKeyFile)) return undefined;
   const out: HubFile = { v: 1, url, port, pid, started, profile, origins: [...(origins as string[])] };
   if (Array.isArray(carriers) && carriers.length > 0) out.carriers = [...(carriers as string[])];
+  if (pasteKeyFile !== undefined) out.pasteKeyFile = pasteKeyFile;
   if (tokenFile !== undefined) out.tokenFile = tokenFile;
   if (managed === true) out.managed = true;
   return out;

@@ -30,7 +30,7 @@ import type { SessionOptions, SessionSettings, ToolAnswer } from './session.js';
 import { closeJobs, processBorn } from './win-jobs.js';
 
 export const USAGE = `usage: reins-tools <tool> [arguments] [options]
-       reins-tools up [--allow-origin <origin>]... [--allow-extension <id>]... | status | stop | down | setup
+       reins-tools up [--allow-origin <origin>]... [--allow-extension <id>]... [--allow-paste] | status | stop | down | setup
        reins-tools chat-serve [options] --exec <command> [args...]
 
 tools, the same ten the MCP adapter has (the reins_ prefix may be left out):
@@ -54,7 +54,8 @@ arguments: the tool's arguments as one JSON object, given as
 commands:
   up       start a hub in the background unless one is running; --allow-origin names the
            page's origin, --allow-extension the id of the Reins browser extension that
-           may bring in tabs, --profile open|guarded|kiosk (default guarded), --port
+           may bring in tabs, --allow-paste takes pages that carry a pass (the code
+           reins-tab paste prints), --profile open|guarded|kiosk (default guarded), --port
   status   what is running: the hub, this session, the launcher
   stop     end this session; the page shows the agent has left
   down     stop a hub that \`up\` started
@@ -135,6 +136,8 @@ interface Parsed {
   origins: string[];
   /** `up --allow-extension`: browser extensions that may carry tabs to the hub, as origins. */
   carriers: string[];
+  /** `up --allow-paste`: the hub takes pages that present a pass. */
+  paste: boolean;
   profile?: string;
   /** `chat-serve`: the command and its arguments, everything after `--exec`. */
   exec?: string[];
@@ -149,7 +152,7 @@ interface Parsed {
 class UsageError extends Error {}
 
 function parse(argv: string[]): Parsed {
-  const p: Parsed = { cmd: undefined, rest: [], help: false, origins: [], carriers: [], once: false, allowUnverified: false };
+  const p: Parsed = { cmd: undefined, rest: [], help: false, origins: [], carriers: [], paste: false, once: false, allowUnverified: false };
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
@@ -214,6 +217,9 @@ function parse(argv: string[]): Parsed {
       }
       case '--allow-origin':
         p.origins.push(value());
+        break;
+      case '--allow-paste':
+        p.paste = true;
         break;
       case '--allow-extension': {
         const v = value();
@@ -496,7 +502,8 @@ async function runTool(tool: string, c: Ctx): Promise<number> {
 
 function describeHub(h: HubFile): string {
   const carried = h.carriers !== undefined && h.carriers.length > 0 ? `takes tabs from: ${h.carriers.join(', ')}\n` : '';
-  return printable(`hub running at ${h.url} (pid ${h.pid}, profile ${h.profile}${h.managed ? ', started by `up`' : ''})\nadmits: ${h.origins.length > 0 ? h.origins.join(', ') : 'no origin by name'}\n${carried}`);
+  const pasted = h.pasteKeyFile !== undefined ? 'takes pages with a pass: reins-tab paste puts one into the code it prints\n' : '';
+  return printable(`hub running at ${h.url} (pid ${h.pid}, profile ${h.profile}${h.managed ? ', started by `up`' : ''})\nadmits: ${h.origins.length > 0 ? h.origins.join(', ') : 'no origin by name'}\n${carried}${pasted}`);
 }
 
 /**
@@ -607,24 +614,30 @@ async function up(c: Ctx): Promise<number> {
   const wanted = [...new Set(p.origins)];
   let origins = wanted;
   let carriers = [...p.carriers];
+  let paste = p.paste;
+  /** A hub that is started again keeps the key its passes were signed with. */
+  let pasteKeyFile: string | undefined;
   const hub = await runningHub(c);
   if (hub !== undefined) {
     const missing = wanted.filter((o) => !originAllowed(o, hub.origins));
     const uncarried = carriers.filter((x) => !(hub.carriers ?? []).includes(x));
-    if (missing.length === 0 && uncarried.length === 0) {
+    const unpasted = paste && hub.pasteKeyFile === undefined;
+    if (missing.length === 0 && uncarried.length === 0 && !unpasted) {
       io.out(describeHub(hub));
       warnOrigins(c, hub);
       return 0;
     }
     if (!hub.managed) {
-      const flags = [...missing.map((o) => `--allow-origin ${o}`), ...uncarried.map((x) => `--allow-extension ${x}`)].join(' ');
-      const what = [...missing, ...uncarried.map((x) => `tabs from ${x}`)].join(', ');
+      const flags = [...missing.map((o) => `--allow-origin ${o}`), ...uncarried.map((x) => `--allow-extension ${x}`), ...(unpasted ? ['--allow-paste'] : [])].join(' ');
+      const what = [...missing, ...uncarried.map((x) => `tabs from ${x}`), ...(unpasted ? ['pages with a pass'] : [])].join(', ');
       io.err(printable(`error E_ORIGIN: the hub at ${hub.url} (pid ${hub.pid}) was started by hand and does not admit ${what}. Restart it where it runs with ${flags} added.\n`));
       return 1;
     }
     // One that `up` started: start it again admitting what it admitted and what is asked for. Pages reconnect by themselves.
     origins = [...new Set([...hub.origins, ...wanted])];
     carriers = [...new Set([...(hub.carriers ?? []), ...carriers])];
+    paste = paste || hub.pasteKeyFile !== undefined;
+    pasteKeyFile = hub.pasteKeyFile;
     const not = await endHub(c, hub);
     if (not !== undefined) {
       io.err(printable(`error E_BUSY: the announcement in ${c.home} names process ${hub.pid} as the hub on port ${c.port}, but ${not}. Nothing was ended. Stop what listens on that port where it runs, and run this again.\n`));
@@ -634,12 +647,14 @@ async function up(c: Ctx): Promise<number> {
     io.err(`error E_BUSY: something is listening on port ${c.port} and has not announced itself in ${c.home}: an older Reins hub, or another program. If it is a Reins hub, stop it and run this again.\n`);
     return 1;
   }
-  if (origins.length === 0 && carriers.length === 0) {
-    io.err(`error E_BAD_ARGS: no hub is running at ${c.url}; to start one, name the page's origin:  ${c.self} up --allow-origin https://example.com\nor the Reins browser extension that brings in tabs:  ${c.self} up --allow-extension <its id>\n`);
+  if (origins.length === 0 && carriers.length === 0 && !paste) {
+    io.err(
+      `error E_BAD_ARGS: no hub is running at ${c.url}; to start one, name the page's origin:  ${c.self} up --allow-origin https://example.com\nor the Reins browser extension that brings in tabs:  ${c.self} up --allow-extension <its id>\nor take pages that carry a pass (reins-tab paste):  ${c.self} up --allow-paste\n`,
+    );
     return 1;
   }
   const log = join(c.home, `hub-${c.port}.log`);
-  const args = ['--port', String(c.port), '--profile', p.profile ?? hub?.profile ?? 'guarded', ...origins.flatMap((o) => ['--allow-origin', o]), ...carriers.flatMap((x) => ['--allow-extension', x]), '--token-file', p.tokenFile ?? join(c.home, 'token'), '--managed'];
+  const args = ['--port', String(c.port), '--profile', p.profile ?? hub?.profile ?? 'guarded', ...origins.flatMap((o) => ['--allow-origin', o]), ...carriers.flatMap((x) => ['--allow-extension', x]), ...(paste ? (pasteKeyFile !== undefined ? ['--paste-key-file', pasteKeyFile] : ['--allow-paste']) : []), '--token-file', p.tokenFile ?? join(c.home, 'token'), '--managed'];
   let pid: number;
   if (io.spawnHub) pid = io.spawnHub(args, log);
   else {

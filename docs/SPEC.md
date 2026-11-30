@@ -146,6 +146,41 @@ A carrier MUST state the origin its browser reports for the document that asked 
 socket, and never one that the page sent. It MUST NOT dial a hub that is not on a
 loopback address.
 
+**A page with a pass.** A page that its person put the driver into by pasting code
+(section 15, `@reins/tab`) opens the socket itself, and all the hub learns about it from
+the browser is its origin. So that the allowlist need not name every site a person ever
+does that on, a hub MAY take *passes* (`pasteKey`). A pass is a short text made on the
+hub's own machine, by whoever can read that key:
+
+```
+p1.<end>.<nonce>.<mac>
+```
+
+`end` is a time in epoch milliseconds, written in base 36, at most ten minutes after the
+pass was made; `nonce` is 16 random bytes; `mac` is HMAC-SHA256 under the key over the
+three lines `reins.v1.pass`, `end` in decimal and `nonce`; nonce and mac are base64url.
+A page offers its pass as a second subprotocol of its socket, next to `reins.v1`:
+`reins.pass.` followed by the pass. That is the one header of its socket a page can write.
+A pass MUST NOT be put into a URL (rule 3 of section 14), and the hub never selects that
+subprotocol.
+
+The hub MUST take a pass only when its mac verifies under the hub's key, compared in
+constant time, and its `end` is no more than ten minutes ahead. The first use of a pass
+MUST come before its `end`. That use ties the pass to the `Origin` the browser stated
+with it: from then on the hub MUST refuse it from every other origin, and takes it from
+that origin for twelve hours and no longer, so that a driver can dial again after a
+dropped connection and a page cannot hand its pass to another site. A page of the web
+(`http:` or `https:`) whose pass the hub took is admitted whether or not the allowlist
+names its origin, as on a carried socket; a page of any other origin MUST be on the
+allowlist to be admitted, with a pass or without. The hub MUST give a connection that was
+admitted by a pass the surface role only, and MUST NOT list its surface as `verified`
+unless it proved a surface key: a pass says where the code came from, not what the page
+is. A pass that the hub does not take changes nothing, and the connection is held to the
+allowlist as one that offered none. The hub MUST NOT write a pass into its audit log:
+the `connect` record of such a connection has `via: "pass"` (section 13). Passes are kept
+in memory only, and a hub that starts anew knows none. A hub with `surfaceSockets: false`
+takes none.
+
 Every transport is wrapped as a `Link` (see `protocol.ts`). A link queues inbound
 messages until a handler is assigned, at most 4096 messages and 16 MiB; past either bound
 it drops the queue and closes.
@@ -1784,7 +1819,8 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
   text of a chat message MUST NOT be written to the audit log: a message is on record by
   its length and its digest. A `connect` record has `v`, the protocol version the
   connection speaks (section 16), and for a carried socket (section 3) `via`, the origin
-  of the carrier: `origin` is then what that carrier stated. A request that waited (`E_WAITING`), one repeated with
+  of the carrier: `origin` is then what that carrier stated. For a page that was admitted
+  by a pass, `via` is the word `pass`. A request that waited (`E_WAITING`), one repeated with
   its ticket, and the `person` record of its answer carry `ticket`. A record has `seq`
   (counting from 1), `ts`, `kind`, agent, surface, method, action name, `value`, `chars`, outcome,
   `args`, the duration, `prev` and `hash`. `args` covers the request params without `s`:
@@ -2047,7 +2083,9 @@ memoryAudit(): AuditSink & { records: AuditRecord[] }
 verifyAuditChain(records: AuditRecord[], opts?: { key?: string; head?: { seq: number; hash: string } }): Promise<{ ok: boolean; badSeq?: number }>
 
 // @reins/hub: Node only
-interface HubOptions extends BrokerConfig { host?: string; port?: number; auditFile?: string; surfaceSockets?: boolean }   // surfaceSockets false: agents only on the socket
+interface HubOptions extends BrokerConfig { host?: string; port?: number; auditFile?: string; surfaceSockets?: boolean; pasteKey?: string }   // surfaceSockets false: agents only on the socket; pasteKey: take pages with a pass (section 3)
+mintPass(key: string, options?: { now?: number; ttlMs?: number }): string   // a pass under that key, good for a first use within ten minutes
+class PassBook { constructor(key: string, now?: () => number); take(pass: string, origin: string): { ok: true; first: boolean } | { ok: false; why: 'forged' | 'expired' | 'elsewhere' | 'full' } }
 startHub(opts: HubOptions): Promise<{ broker: Broker; port: number; url: string; close(): Promise<void> }>
 fileAudit(path: string, opts?: { key?: string; head?: { seq: number; hash: string } }): AuditSink   // one JSON record per line; verifies an existing log first, throws if it is broken
 
@@ -2070,14 +2108,18 @@ Windows. It then reads the log in chunks and refuses it when a line is longer th
 CLI: `reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
 [--config hub.json] [--token-file <path>] [--surface-key <appId>=<path>]... [--require-key]
 [--audit <path>] [--audit-key-file <path>] [--agent <kid>=<path>]... [--no-surface-sockets]
-[--allow-extension <id>]... [--no-announce]`. With no agent configured it creates one
+[--allow-extension <id>]... [--allow-paste] [--paste-key-file <path>] [--no-announce]`. With no agent configured it creates one
 credential (`kid` `default`) and writes the secret to the token file (default
 `.reins/token`). `--agent <kid>=<path>` adds a credential with that `kid` whose key is in
 that file, created like any secret file when it is missing; with it and without
 `--token-file` there is no credential `default`. `--no-surface-sockets` is
 `surfaceSockets: false` (section 3). `--allow-extension <id>` adds a carrier (section 3):
 the id of a Chromium extension, 32 letters from `a` to `p`, or an extension's origin
-written out; with one, a hub under `guarded` or `kiosk` needs no `--allow-origin`. A malformed configuration stops it with "invalid configuration ...".
+written out; with one, a hub under `guarded` or `kiosk` needs no `--allow-origin`.
+`--allow-paste` makes the hub take pages with a pass (section 3). The key that signs
+passes is a secret file like the token file, created when missing: `paste-key` next to the
+token file, or the file `--paste-key-file` names, which the hub's announcement points to
+(`pasteKeyFile`) and never holds. A malformed configuration stops it with "invalid configuration ...".
 Secret files that do not exist are created with a random key: written inside a new
 temporary directory next to the file that is restricted to the current user first, then
 hard-linked into place (moved, on a volume without hard links); a file that appears
@@ -2111,6 +2153,7 @@ createDriver(options: {
   hub?: string                       // ws URL, default ws://127.0.0.1:7346
   link?: Link                        // use this link instead of a WebSocket
   key?: string                       // surface key, when the hub requires one
+  pass?: string                      // a pass for the hub (section 3): offered whenever the driver dials
   policy?: PolicyInput               // default 'guarded'
   consent?: (req: ConsentRequest) => Promise<boolean>
   indicator?: boolean                // default true
@@ -2440,7 +2483,9 @@ admits those origins is running, with its token in the Reins folder, and returns
 hub has announced itself. A hub that `up` started is restarted to admit a further origin;
 a hub started any other way is left alone, and `up` then reports what it does not admit.
 `--allow-extension <id>` is treated the same way, for the carriers of section 3, and may
-stand alone: a hub's announcement lists its carriers next to its origins.
+stand alone: a hub's announcement lists its carriers next to its origins. So is
+`--allow-paste`, and a hub that `up` starts again keeps the key file its passes were
+signed with.
 What such a hub warns about on its own console goes to a log file, so `up` prints it
 itself, when it starts the hub and when it finds it running: one line for an allowlist
 entry that names no page (`null`, `file://`; section 5, "Origins").
@@ -2644,8 +2689,9 @@ together with a debugging port.
 // @reins/tab: Node
 extensionDir(): string | undefined                             // the browser extension, as a folder to load unpacked
 bundlePath(name?: string): string | undefined                  // reins-tab.min.js (default) or reins-tab.iife.js
-pasteCode(source: string, options?: { hub?: string }): string  // the page bundle, then the call that starts it
-loaderCode(options: { src: string; integrity?: string; hub?: string }): string   // a few lines that fetch the bundle from src and start it
+pasteCode(source: string, options?: { hub?: string; pass?: string }): string   // the page bundle, then the call that starts it; plain ASCII
+pastePass(options?: { hub?: string; keyFile?: string; home?: string }): { pass: string; keyFile: string } | { why: string }   // a pass for that hub, from the key file its announcement names
+loaderCode(options: { src: string; integrity?: string; hub?: string; pass?: string }): string   // a few lines that fetch the bundle from src and start it
 loaderTag(options: { src: string; integrity?: string; hub?: string }): string    // the same as one <script> tag
 bookmarklet(code: string): string                              // script as the address of a bookmark
 integrity(bytes: Uint8Array | string): string                  // "sha384-" and the digest: what a loader pins
@@ -2662,7 +2708,7 @@ class Relay {                                                  // the extension'
 }
 
 // dist/bundle/reins-tab.iife.js and reins-tab.min.js: the page, as the global ReinsTab
-ReinsTab.start(options?: { hub?: string; key?: string; app?: Partial<AppInfo>; levels?: Level[]; scopes?: Scope[]; quiet?: boolean }): { readonly status: string; stop(): void }
+ReinsTab.start(options?: { hub?: string; pass?: string; key?: string; app?: Partial<AppInfo>; levels?: Level[]; scopes?: Scope[]; quiet?: boolean }): { readonly status: string; stop(): void }
 ReinsTab.stop(): void
 
 // @reins/electron/page: the page half of an adoption, which the extension's content script uses too
@@ -2706,9 +2752,12 @@ none; `serve` puts the bundle on `127.0.0.1` for it, and `--tag` and `--bookmark
 the loader as an HTML tag and as the address of a bookmark. Either way the driver runs
 in the page's own world, where the page's scripts are not kept from it
 (`docs/SECURITY.md`, "What Reins does not protect against"), and
-the page opens the socket itself: the hub has to admit the page's origin by name, and
-the page's Content Security Policy and the browser's permission for loopback apply
-(section 3). `ReinsTab.start` MUST NOT dial a hub that is not on a loopback address,
+the page opens the socket itself: the page's Content Security Policy and the browser's
+permission for loopback apply (section 3). The hub admits the page for a pass or for its
+origin. Where the hub that the code is to dial was started with `--allow-paste`, `paste`,
+`loader` and `serve` make a pass from the key file that hub announced and put it into
+the call that starts the driver; a tag and a bookmark outlive a pass and carry none, and
+`--no-pass` leaves it out. Without a pass the hub has to name the page's origin. `ReinsTab.start` MUST NOT dial a hub that is not on a loopback address,
 whatever it is given: script that a page was talked into loading is not something that
 can be pointed at another machine.
 

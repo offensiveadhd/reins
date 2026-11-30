@@ -11,9 +11,10 @@
  * - It runs in the page's own world. The page's scripts share every object with it and can
  *   defeat its prompt (docs/SECURITY.md, "Script in the page's own JavaScript realm"). Use
  *   it on a page whose script you trust as you trust the agent.
- * - The page opens the socket to the hub itself, so the hub has to admit the page's origin
- *   (`--allow-origin`), the page's Content Security Policy has to allow the connection, and
- *   the browser may ask whether this site may reach programs on this device.
+ * - The page opens the socket to the hub itself. The hub admits it for the pass the pasted
+ *   code carries (`reins-tab paste`, a hub started with `--allow-paste`), or else for its
+ *   origin (`--allow-origin`). The page's Content Security Policy has to allow the
+ *   connection, and the browser may ask whether this site may reach programs on this device.
  *
  * It dials a hub on a loopback address and no other.
  */
@@ -28,6 +29,8 @@ export interface TabOptions {
   hub?: string;
   /** The surface key, when the hub holds one for the app id. Anything in the page can read it. */
   key?: string;
+  /** A pass, as `reins-tab paste` puts one into the code it prints: the hub then admits this page whatever its origin. */
+  pass?: string;
   /** How the surface names itself. Default: id `browser-tab`, named after the page's host. */
   app?: Partial<AppInfo>;
   /** Permission levels the person may set beyond Strict and Ask. Default none. */
@@ -96,7 +99,9 @@ export function start(options: TabOptions = {}): TabHandle {
     hub,
     policy: pagePolicy({ ...(options.levels !== undefined && { levels: options.levels }), ...(options.scopes !== undefined && { scopes: options.scopes }) }),
     ...(typeof options.key === 'string' && options.key !== '' && { key: options.key }),
+    ...(typeof options.pass === 'string' && options.pass !== '' && { pass: options.pass }),
   });
+  const withPass = typeof options.pass === 'string' && options.pass !== '';
 
   // A connection the page's own policy forbids is said as that, not as a hub that is missing.
   let blocked = false;
@@ -120,8 +125,11 @@ export function start(options: TabOptions = {}): TabHandle {
       toldOffline = true;
       toldReady = false;
       say(
-        `no connection to the hub at ${hub}; trying again. Either no hub is running there, or it does not admit this page: start it with --allow-origin ${origin}. ` +
-          'The browser may also be asking, in its address bar, whether this site may reach programs on this device.',
+        withPass
+          ? `no connection to the hub at ${hub}; trying again. Either no hub is running there, or it did not take the pass in this code: a pass has to be used within ten minutes of being printed and works on one site, and the hub has to be started with --allow-paste. Print the code again (reins-tab paste) and paste that. ` +
+              'The browser may also be asking, in its address bar, whether this site may reach programs on this device.'
+          : `no connection to the hub at ${hub}; trying again. Either no hub is running there, or it does not admit this page: start it with --allow-paste and print the code again, or with --allow-origin ${origin}. ` +
+              'The browser may also be asking, in its address bar, whether this site may reach programs on this device.',
         'warn',
       );
     }

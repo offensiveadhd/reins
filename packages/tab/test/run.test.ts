@@ -5,7 +5,8 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { bookmarklet, integrity, loaderCode, loaderTag, pasteCode, serveTab } from '../src/index.js';
+import { PassBook, announceHub, mintPass } from '@reins/hub';
+import { asciiOnly, bookmarklet, integrity, loaderCode, loaderTag, pasteCode, pastePass, serveTab } from '../src/index.js';
 import type { TabServer } from '../src/index.js';
 import { USAGE, parseArgs, runTab } from '../src/run.js';
 
@@ -30,11 +31,20 @@ async function run(...argv: string[]): Promise<{ code: number; out: string; err:
     bundle: (name) => `/* ${name} */${BUNDLE}`,
     extension: () => extension,
     stopSignal: Promise.resolve(),
+    // Never this machine's own hub: what a test gets for a pass is what the test says.
+    pass: (hub, keyFile) => {
+      asked.push({ hub, keyFile });
+      return passAnswer;
+    },
   });
   return { code, out, err };
 }
 
 let extension: string | undefined;
+/** What the command gets when it asks for a pass, and what it asked with. */
+let passAnswer: { pass: string } | { why: string } = { why: 'no hub has announced itself for the test' };
+const asked: { hub: string; keyFile: string | undefined }[] = [];
+const PASTE_KEY = 'p'.repeat(43);
 
 function get(url: string, opts: { method?: string; headers?: Record<string, string> } = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
   return new Promise((resolve, reject) => {
@@ -54,6 +64,25 @@ describe('the texts', () => {
     expect(pasteCode(BUNDLE)).toBe(`${BUNDLE.trimEnd()}\n;ReinsTab.start();\n`);
     expect(pasteCode(BUNDLE, { hub: 'ws://127.0.0.1:7346' })).toBe(`${BUNDLE.trimEnd()}\n;ReinsTab.start();\n`);
     expect(pasteCode(BUNDLE, { hub: 'ws://localhost:9000' }).endsWith(';ReinsTab.start({"hub":"ws://localhost:9000/"});\n')).toBe(true);
+  });
+
+  it('the pasted code is plain ASCII whatever the bundle holds, and means the same', () => {
+    // What a bundle can hold outside ASCII: in a regular expression (a bundler leaves those
+    // as written), in a string, in a template, in a comment, and beyond the first plane.
+    const source = [
+      '// \u2500\u2500 a comment with a rule \u2500\u2500',
+      'var quotes = /[\u201C\u201D]/g, marks = /[\\p{Cc}\u200E\u202A-\u202E]/gu, face = /\u{1F600}/u;',
+      'var text = "caf\u00E9 \u201Cquoted\u201D \u200E mark \u{1F600}";',
+      'var ReinsTab = { start() { return [text.replace(quotes, "?").replace(marks, "!"), face.test(text), `\u2026${text.length}`]; } };',
+    ].join('\n');
+    const pasted = pasteCode(source);
+    expect(/^[\x00-\x7f]*$/.test(pasted)).toBe(true);
+    const run = (code: string): unknown => new Function(`${code}\nreturn ReinsTab.start();`)();
+    expect(run(pasted)).toEqual(run(source));
+    expect(run(pasted)).toEqual(['caf\u00E9 ?quoted? ! mark \u{1F600}', true, '\u202623']);
+    // ASCII stays as it is, byte for byte.
+    expect(asciiOnly('var a = "\\u201C";\n')).toBe('var a = "\\u201C";\n');
+    expect(asciiOnly('\u201C\u{1F600}')).toBe('\\u201C\\uD83D\\uDE00');
   });
 
   it('the integrity value is sha384 of the exact bytes', () => {
@@ -98,6 +127,55 @@ describe('the texts', () => {
     expect(mark.startsWith('javascript:')).toBe(true);
     expect(/[\s"<>]/.test(mark)).toBe(false);
     expect(decodeURIComponent(mark.slice('javascript:'.length))).toBe(loaderCode({ src: 'https://cdn.example/reins-tab.js' }));
+  });
+});
+
+describe('pastePass', () => {
+  function home(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'reins-tab-home-'));
+    dirs.push(dir);
+    return dir;
+  }
+  const announce = (dir: string, over: Record<string, unknown> = {}): void => {
+    announceHub({ url: 'ws://127.0.0.1:7346/', port: 7346, pid: process.pid, started: new Date().toISOString(), profile: 'guarded', origins: [], ...over } as Parameters<typeof announceHub>[0], dir);
+  };
+
+  it('makes a pass with the key the running hub announced, which that hub then takes', () => {
+    const dir = home();
+    const keyFile = join(dir, 'paste-key');
+    writeFileSync(keyFile, `${PASTE_KEY}\n`);
+    announce(dir, { pasteKeyFile: keyFile });
+    const got = pastePass({ home: dir });
+    if (!('pass' in got)) throw new Error(got.why);
+    expect(got.keyFile).toBe(keyFile);
+    expect(new PassBook(PASTE_KEY).take(got.pass, 'https://shop.example')).toEqual({ ok: true, first: true });
+    // Another hub, another port: its own announcement, or none.
+    expect(pastePass({ home: dir, hub: 'ws://127.0.0.1:9000' })).toEqual({ why: `no hub has announced itself for ws://127.0.0.1:9000/ in ${dir}` });
+    // A key file that is named is used whatever was announced.
+    const other = join(dir, 'other-key');
+    writeFileSync(other, 'o'.repeat(43));
+    const named = pastePass({ home: dir, hub: 'ws://127.0.0.1:9000', keyFile: other });
+    if (!('pass' in named)) throw new Error(named.why);
+    expect(new PassBook('o'.repeat(43)).take(named.pass, 'https://shop.example').ok).toBe(true);
+    expect(new PassBook(PASTE_KEY).take(named.pass, 'https://shop.example')).toEqual({ ok: false, why: 'forged' });
+  });
+
+  it('says why there is no pass: no hub, a hub that is gone, one that takes none, a key that cannot be had', () => {
+    const dir = home();
+    expect(pastePass({ home: dir })).toEqual({ why: `no hub has announced itself for ws://127.0.0.1:7346/ in ${dir}` });
+    announce(dir);
+    expect(pastePass({ home: dir })).toEqual({ why: 'the hub at ws://127.0.0.1:7346/ was not started with --allow-paste' });
+    const keyFile = join(dir, 'paste-key');
+    announce(dir, { pasteKeyFile: keyFile });
+    expect(pastePass({ home: dir })).toEqual({ why: `the paste key file ${keyFile} cannot be read` });
+    writeFileSync(keyFile, 'short\n');
+    expect(pastePass({ home: dir })).toEqual({ why: `the paste key file ${keyFile} holds no key` });
+    // An announcement that outlived its hub: nothing would take the pass.
+    writeFileSync(keyFile, PASTE_KEY);
+    announce(dir, { pasteKeyFile: keyFile, pid: 2 ** 22 + 12_345 });
+    expect(pastePass({ home: dir })).toEqual({ why: `no hub has announced itself for ws://127.0.0.1:7346/ in ${dir}` });
+    // A hub that is not on this machine is asked for nothing.
+    expect(() => pastePass({ home: dir, hub: 'ws://example.com:7346' })).toThrow(/on this machine/);
   });
 });
 
@@ -167,6 +245,52 @@ describe('reins-tab', () => {
     expect(full.out.startsWith('/* reins-tab.iife.js */')).toBe(true);
     expect(full.out.endsWith(';ReinsTab.start({"hub":"ws://localhost:9000/"});\n')).toBe(true);
     expect(full.err).toContain('The driver dials ws://localhost:9000/.');
+  });
+
+  it('paste and loader put a pass into the call when the hub gives one, and say what it is good for', async () => {
+    const pass = mintPass(PASTE_KEY);
+    passAnswer = { pass };
+    asked.length = 0;
+    try {
+      const r = await run('paste');
+      expect(r.code).toBe(0);
+      expect(r.out).toBe(pasteCode(`/* reins-tab.min.js */${BUNDLE}`, { pass }));
+      expect(r.out.endsWith(`;ReinsTab.start({"pass":"${pass}"});\n`)).toBe(true);
+      expect(r.err).toContain('It carries a pass for the hub at ws://127.0.0.1:7346/. Paste it within ten minutes');
+      expect(r.err).not.toContain('--allow-origin');
+      // The pass is in what is piped, and in nothing that is said about it.
+      expect(r.err.includes(pass)).toBe(false);
+      const loader = await run('loader', '--hub', 'ws://localhost:9000');
+      expect(loader.out).toContain(`ReinsTab.start({"hub":"ws://localhost:9000/","pass":"${pass}"})`);
+      expect(asked.map((x) => x.hub)).toEqual(['ws://127.0.0.1:7346/', 'ws://localhost:9000/']);
+      // A key file that is named goes to whatever makes the pass.
+      await run('paste', '--paste-key-file', 'C:/keys/paste-key');
+      expect(asked.at(-1)).toEqual({ hub: 'ws://127.0.0.1:7346/', keyFile: 'C:/keys/paste-key' });
+      // Left out when asked, and for what is kept longer than a pass lasts: nothing is even made.
+      asked.length = 0;
+      const none = await run('paste', '--no-pass');
+      expect(none.out.endsWith(';ReinsTab.start();\n')).toBe(true);
+      expect(none.err).toContain('It carries no pass: --no-pass was given.');
+      const tag = await run('loader', '--tag');
+      expect(tag.out).not.toContain('pass');
+      expect(tag.err).toContain('a tag outlives a pass');
+      const mark = await run('loader', '--bookmarklet');
+      expect(decodeURIComponent(mark.out)).not.toContain('pass');
+      expect(mark.err).toContain('a bookmark outlives a pass');
+      expect(asked).toEqual([]);
+      const both = await run('paste', '--no-pass', '--paste-key-file', 'x');
+      expect([both.code, both.out]).toEqual([2, '']);
+    } finally {
+      passAnswer = { why: 'no hub has announced itself for the test' };
+    }
+  });
+
+  it('without a pass it says why, and both ways to have the hub admit the page', async () => {
+    const r = await run('paste');
+    expect(r.out.endsWith(';ReinsTab.start();\n')).toBe(true);
+    expect(r.err).toContain('It carries no pass: no hub has announced itself for the test.');
+    expect(r.err).toContain('up --allow-paste');
+    expect(r.err).toContain('up --allow-origin');
   });
 
   it('loader: pinned to the build by default, for the address serve gives it unless another is named', async () => {

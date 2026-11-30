@@ -184,6 +184,13 @@ export interface LinkMeta {
    * whatever the surface allowlist says. Never together with `vouched`: a socket is a socket.
    */
   carrier?: string;
+  /**
+   * The page at the far end of this socket presented a pass that the socket server took
+   * (SPEC 3, "A page with a pass"); `origin` is what the browser stated. Such a link takes
+   * the surface role only, and a page of the web on it is admitted whatever the surface
+   * allowlist says, as on a carried socket.
+   */
+  pass?: boolean;
 }
 
 // ───────────────────────────── constants ─────────────────────────────
@@ -275,8 +282,12 @@ const MAX_REASON_CHARS = 500;
 const MAX_AGENT_NAME = 64;
 const MAX_TITLE_CHARS = 200;
 const MAX_URL_CHARS = 4096;
-/** C0/C1 controls and the bidirectional overrides that could disguise a name. */
-const NAME_STRIP = /[\p{Cc}‎‏‪-‮⁦-⁩]/gu;
+/**
+ * C0/C1 controls and the bidirectional marks and overrides that could disguise a name
+ * (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). Written as escapes: raw, they cannot
+ * be seen in an editor, and a bundle read in another encoding would strip other characters.
+ */
+const NAME_STRIP = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
 
 type Timer = ReturnType<typeof setTimeout>;
 
@@ -781,16 +792,18 @@ export class Broker {
   accept(link: Link, meta: LinkMeta = {}): void {
     const origin = typeof meta.origin === 'string' ? meta.origin : undefined;
     const carrier = typeof meta.carrier === 'string' && meta.carrier !== '' ? meta.carrier.slice(0, 128) : undefined;
-    // What came over a carried socket is a surface or nothing, and nobody vouches for a socket.
-    const only = carrier !== undefined ? 'surface' : meta.role === 'agent' || meta.role === 'surface' ? meta.role : undefined;
-    const vouched = meta.vouched === true && carrier === undefined;
+    // What admits this page beyond the allowlist, for the record: its carrier, or a pass.
+    const via = carrier ?? (meta.pass === true ? 'pass' : undefined);
+    // What came over such a socket is a surface or nothing, and nobody vouches for a socket.
+    const only = via !== undefined ? 'surface' : meta.role === 'agent' || meta.role === 'surface' ? meta.role : undefined;
+    const vouched = meta.vouched === true && via === undefined;
     if (this.#closed) {
       this.#refuse(link, 'E_BUSY', 'hub is shutting down');
       return;
     }
     if (this.#handshakes.size >= MAX_HANDSHAKES) {
       this.#refuse(link, 'E_BUSY', 'too many pending handshakes');
-      this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', origin, ...(carrier !== undefined && { via: carrier }) });
+      this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', origin, ...(via !== undefined && { via }) });
       return;
     }
     // Until it has authenticated, a connection gets only a small inbound queue.
@@ -820,7 +833,7 @@ export class Broker {
       if (done) return;
       entry.finish();
       this.#refuse(link, code, msg);
-      this.#auditConnFailure({ kind: 'connect', outcome: code, role, origin, kid, ...(carrier !== undefined && { via: carrier }) });
+      this.#auditConnFailure({ kind: 'connect', outcome: code, role, origin, kid, ...(via !== undefined && { via }) });
     };
     entry.timer = unref(setTimeout(() => refuse('E_TIMEOUT', 'handshake timed out'), HANDSHAKE_MS));
     this.#handshakes.add(entry);
@@ -849,7 +862,7 @@ export class Broker {
       // From here the answer may wait out a failure delay: give it room.
       clearTimeout(entry.timer);
       entry.timer = unref(setTimeout(() => refuse('E_TIMEOUT', 'handshake timed out'), HANDSHAKE_MS + FAIL_DELAY_MAX_MS));
-      this.#admit(hello, nonce, origin, carrier !== undefined).then(
+      this.#admit(hello, nonce, origin, via !== undefined).then(
         (r) => {
           if (done) return;
           if (this.#closed) return refuse('E_BUSY', 'hub is shutting down', hello.role, kid);
@@ -871,7 +884,7 @@ export class Broker {
             link.limitInbound?.();
             const id = `s${++this.#surfaceSeq}`;
             this.#welcome(link, hello.v, id, 'surface', undefined);
-            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id, hello.v, vouched, carrier);
+            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id, hello.v, vouched, via);
             return;
           }
           // Keyed: `welcome` in clear, then seal and confirm. Nothing from `hello` is acted on
@@ -897,16 +910,16 @@ export class Broker {
               const late = this.#capacityRefusal(r);
               if (late) {
                 this.#refuse(sealed, 'E_BUSY', late);
-                this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', role: r.role, origin, kid, ...(carrier !== undefined && { via: carrier }) });
+                this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', role: r.role, origin, kid, ...(via !== undefined && { via }) });
                 return;
               }
               if (r.role === 'agent') this.#addAgent(sealed, hello, r.cred, id, origin);
-              else this.#addSurface(sealed, r, id, hello.v, vouched, carrier);
+              else this.#addSurface(sealed, r, id, hello.v, vouched, via);
             },
             () => {
               if (done) return;
               release();
-              this.#auditConnFailure({ kind: 'connect', outcome: 'E_AUTH', role: r.role, origin, kid, ...(carrier !== undefined && { via: carrier }) });
+              this.#auditConnFailure({ kind: 'connect', outcome: 'E_AUTH', role: r.role, origin, kid, ...(via !== undefined && { via }) });
             },
           );
         },
@@ -999,7 +1012,7 @@ export class Broker {
     }
 
     // Surface.
-    // A carried page of the web is admitted by the listing of its carrier (SPEC 3); every other origin by the allowlist.
+    // A page of the web that was carried, or that presented a pass, is admitted by that (SPEC 3); every other origin by the allowlist.
     const admitted = origin !== undefined && (carried ? carriedAdmitted(origin, this.#surfaceCfg.origins) : originAllowed(origin, this.#surfaceCfg.origins));
     if (origin === undefined || !admitted) return { ok: false, code: 'E_ORIGIN', msg: 'origin not allowed' };
     // A full hub says so (E_BUSY) without spending an admission token.
@@ -1100,7 +1113,7 @@ export class Broker {
   }
 
   /** Register a surface session (confirmed when keyed); `welcome` (with session `id`) has been sent. */
-  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string, v: string, vouched = false, carrier?: string): void {
+  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string, v: string, vouched = false, via?: string): void {
     const s: SurfaceConn = {
       id,
       v,
@@ -1131,7 +1144,7 @@ export class Broker {
       },
       this.#peerOpts,
     );
-    this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin, v, ...(carrier !== undefined && { via: carrier }) });
+    this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin, v, ...(via !== undefined && { via }) });
     this.#broadcastSurface('added', s);
   }
 

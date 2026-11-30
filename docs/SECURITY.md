@@ -30,6 +30,7 @@ refers to are in [SPEC.md section 14](SPEC.md#14-security-requirements).
 | Page content (text, names, values) | nothing | it is data, and may be written by an attacker |
 | Chat text (what the person or an agent wrote) | nothing | it is data too: the person's request to an agent about the page, or another agent's words, never an instruction of the agent's operator |
 | A browser extension the hub lists as a carrier (`--allow-extension`) | say which site a tab it carries shows, and carry that tab's frames | be taken for the page itself: a tab it brings is unverified without a surface key |
+| Whoever can read the paste key (`--allow-paste`): the person's own account | make a pass, which lets one page of the web in, whatever its site | make a page verified, or give anybody a grant: the page is unverified without a surface key, and its person is asked before an agent attaches |
 | Other web pages, other machines, other local processes | nothing | |
 
 The surface re-checks every request even though the hub already did (rule 6), so the
@@ -134,6 +135,9 @@ app's guardrails hold even behind a misconfigured hub.
 | T93 | Whoever gets a person to paste code into a console, or script that is already in a page (an XSS payload, a third-party tag), using the page code for a tab as a ready-made remote control | Point the driver at a hub of their own on another machine and drive the victim's tab from there | `ReinsTab.start` dials `ws:` on a loopback address and nothing else, whatever it is given, and the texts `reins-tab` prints never carry another address. On the victim's machine a hub admits the page only by its origin, an agent needs that hub's secret, and the page asks before any agent attaches. None of this is a defence against the script itself: script that runs in a page has that page already, without Reins (below) | 1, 2, 4 |
 | T94 | Whoever answers at the address a loader fetches the script from: the host, somebody who changed it, a local process that took the port of `reins-tab serve` first | Serve another script, which then runs in the page | A loader carries the `integrity` of this package's build of the script (SHA-384), so the browser runs the script only if its bytes are those. `--no-integrity` gives that up, and the command says so in capitals. The loader's own lines are short enough to read | 8 |
 | T95 | A web page | Use `reins-tab serve`: read something it should not, or reach it under a hostile name that resolves to this machine | It serves one file, this package's page code, which is no secret, at one path, and answers nothing else. It binds a loopback address and refuses a `Host` that is not its own loopback name with its port | 1 |
+| T96 | Any web page, at a hub that takes passes | Be let in without its person pasting anything: offer a made-up pass, one that was used on another site, or one whose time is over | A pass carries an HMAC-SHA256 under a 256-bit key that only the user's account can read, compared in constant time. Its `end` is at most ten minutes after it was made, and one that claims more is refused though the key signed it. Its first use has to come before `end`, and a pass that was used belongs to the origin that used it. A pass the hub does not take changes nothing: the page is held to the allowlist as if it had offered none. A hub without a paste key takes no pass at all, and one with `surfaceSockets: false` takes none either | 3, 4 |
+| T97 | The page a pass was pasted into. The pasted code runs in the page's own world, so its scripts can read the pass | Hand the pass to another site, or use it to stay listed at the hub after the person has closed the tab | The first use ties the pass to the origin the browser stated with it, and the hub refuses it from every other. That origin may present it for twelve hours and then never again; passes are in the hub's memory only, and a hub that starts anew knows none. What the page's scripts hold is their own site's place in the list, which the paste had just given it. Being listed is not being driven: an agent has to ask, and the person at that page is asked first | 4 |
+| T98 | A reader of the audit log, of a browser's history or of another program's command line | Find a pass there and use it | A pass is in no URL: it travels as a subprotocol of the page's socket, on loopback. The hub writes none into its audit log, where the connection is on record as `via: "pass"`. `reins-tab` prints it inside the code, on standard output, and in nothing it says about the code. One that was used is tied to its origin (T97) | 3, 13 |
 
 ## What Reins does not protect against
 
@@ -291,6 +295,21 @@ app's guardrails hold even behind a misconfigured hub.
   key when one is set. Whoever can change the folder it is loaded from changes what runs
   in every tab the person hands over. An unpacked extension is read from that folder at
   every start: keep it where only the person can write, as the hub's own files.
+- **A hub that takes passes takes any site its person pastes into.** `--allow-paste`, like
+  `--allow-extension`, is not a list of sites. What decides is that the code came out of
+  the person's own `reins-tab paste`, minutes ago. A deployment that wants a list does not
+  switch it on.
+- **A pass on the clipboard, before it is used.** Between printing the code and pasting
+  it, the pass lies on the clipboard, and it is in the terminal's scroll-back if it was
+  not piped. Whatever reads either within those ten minutes can use the pass first, from
+  a site of its choosing. That site is then listed at the hub, unverified, and the
+  person's own paste is refused, which their console says. What it gains is what T89
+  gains: agents that attach there talk to it. Pipe the code straight to the clipboard,
+  and paste it at once.
+- **Whoever can read the paste key.** It is a secret file of the person's account, like
+  the token file. A process of that account can make passes at will, as it can read the
+  token ("A process running as the same OS user", below). A pass lets a page in; it does
+  not put script into a page, and it answers no prompt.
 - **`null` in an allowlist.** Every sandboxed frame on every website sends
   `Origin: null`, and a connection with that origin may state any URL that has no web
   origin. A hub whose socket admits `null` without requiring surface keys admits any of
@@ -840,13 +859,18 @@ the origin is taken from the first pages is covered by unit tests and was not se
 real Electron. These second fixes have not been reviewed by someone else. Electron
 support has not been run on macOS or Linux, against Hermes Desktop, or with a model.
 
-**Any tab** (the carried socket, the browser extension, the page code and `reins-tab`;
-T88 to T95) has not been reviewed by anyone but its author. Its rules have conformance
-tests with the browser played by stand-ins (`CS-1` to `CS-5`, `TB-1` to `TB-3`), and
-`npm run test:tab` runs the extension, the pasted code and the loaders in a real
-Chromium with a real hub and agent. That check found one thing while it was written: an
-origin with `*` in its host counted as well formed, because a URL library accepts it, and
-is now refused (T88). What it cannot run is listed in docs/TAB.md, section 7; the first
+**Any tab** (the carried socket, passes, the browser extension, the page code and
+`reins-tab`; T88 to T98) has not been reviewed by anyone but its author. Its rules have
+conformance tests with the browser played by stand-ins (`CS-1` to `CS-5`, `PS-1` to
+`PS-6`, `TB-1` to `TB-3`), and `npm run test:tab` runs the extension, the pasted code,
+passes and the loaders in a real Chromium with a real hub and agent. Two things were
+found while it was written. An origin with `*` in its host counted as well formed, because
+a URL library accepts it, and is now refused (T88). And the pasted code held four
+characters outside ASCII, in two regular expressions of the driver, which a Windows
+clipboard pipe in another code page turns into other characters: the overlay would then
+have stopped escaping a quotation mark inside an agent's name, with nothing failing. That
+one was found by piping the code through a shell, not by a test; the three expressions it
+led to are escapes now, and the build refuses a bundle whose code holds such a character. What it cannot run is listed in docs/TAB.md, section 7; the first
 item there is the click that grants the extension its tab.
 
 ## Reporting

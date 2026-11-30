@@ -55,7 +55,13 @@ export function visibleLines(s: string): string {
 }
 
 /** The quotation marks `agentLabel` puts around a name. Inside a name they are written as escapes. */
-const QUOTES = /[“”]/g;
+/**
+ * The two quotation marks the overlay sets around an agent's words. Written as escapes:
+ * a bundler leaves a regular expression as it is, and a raw character there would be read
+ * as something else wherever the built file is taken in another encoding (a page without
+ * a charset, a clipboard on its way through a code page).
+ */
+const QUOTES = /[\u201C\u201D]/g;
 
 export interface AgentLabelOptions {
   /**

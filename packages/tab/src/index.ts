@@ -16,6 +16,8 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PASS_PATTERN, hubPort } from '@reins/core';
+import { mintPass, pidAlive, readHubFile, reinsHome } from '@reins/hub';
 import { DEFAULT_HUB, PAGE_HOSTS, loopbackHub } from './hub-url.js';
 
 export { DEFAULT_HUB, EXTENSION_HOSTS, PAGE_HOSTS, loopbackHub } from './hub-url.js';
@@ -70,19 +72,62 @@ function hubArgument(hub: string | undefined): string | undefined {
   return url === DEFAULT_HUB ? undefined : url;
 }
 
-/** The call that starts the driver once the bundle has run. */
-export function startCall(o: { hub?: string } = {}): string {
+/** The call that starts the driver once the bundle has run: with the hub when it is not the default one, and with a pass when there is one. */
+export function startCall(o: { hub?: string; pass?: string } = {}): string {
   const hub = hubArgument(o.hub);
-  return hub === undefined ? 'ReinsTab.start()' : `ReinsTab.start(${JSON.stringify({ hub })})`;
+  if (o.pass !== undefined && !PASS_PATTERN.test(o.pass)) throw new TypeError('not a pass');
+  const options = { ...(hub !== undefined && { hub }), ...(o.pass !== undefined && { pass: o.pass }) };
+  return Object.keys(options).length === 0 ? 'ReinsTab.start()' : `ReinsTab.start(${JSON.stringify(options)})`;
+}
+
+/**
+ * Make a pass for the hub the pasted code is to dial (SPEC 3, "A page with a pass"), or
+ * say why there is none. The key that signs it is in a file only this user can read: the
+ * one named, or else the one the hub on that port announced when it started with
+ * `--allow-paste`. Nothing is asked of the hub, and nothing is sent anywhere.
+ */
+export function pastePass(o: { hub?: string; keyFile?: string; home?: string; now?: number } = {}): { pass: string; keyFile: string } | { why: string } {
+  const hub = loopbackHub(o.hub ?? DEFAULT_HUB, PAGE_HOSTS);
+  let keyFile = o.keyFile !== undefined ? resolve(o.keyFile) : undefined;
+  if (keyFile === undefined) {
+    const port = hubPort(hub);
+    const home = o.home ?? reinsHome();
+    const announced = port !== undefined ? readHubFile(port, home) : undefined;
+    if (announced === undefined || !pidAlive(announced.pid)) return { why: `no hub has announced itself for ${hub} in ${home}` };
+    if (announced.pasteKeyFile === undefined) return { why: `the hub at ${hub} was not started with --allow-paste` };
+    keyFile = announced.pasteKeyFile;
+  }
+  let key: string;
+  try {
+    key = readFileSync(keyFile, 'utf8').trim();
+  } catch {
+    return { why: `the paste key file ${keyFile} cannot be read` };
+  }
+  if (key.length < 32) return { why: `the paste key file ${keyFile} holds no key` };
+  return { pass: mintPass(key, o.now !== undefined ? { now: o.now } : {}), keyFile };
+}
+
+/**
+ * `text` with every character outside ASCII written as a `\uXXXX` escape, one for each
+ * UTF-16 code unit. In script that means the same wherever such a character can stand: in
+ * a string, a template, a regular expression, an identifier or a comment.
+ */
+export function asciiOnly(text: string): string {
+  return text.replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
 }
 
 /**
  * The code to paste into a page's console: the bundle, then the call that starts it. What
  * the console runs is not held to the page's Content Security Policy; the socket the driver
  * then opens is.
+ *
+ * It is plain ASCII. Pasted code travels through a clipboard, and on its way there through
+ * whatever code page a shell's pipe has (`reins-tab paste | clip`): a character outside
+ * ASCII can arrive as another one, and in a regular expression that changes what the code
+ * does without breaking it.
  */
-export function pasteCode(source: string, o: { hub?: string } = {}): string {
-  return `${source.replace(/\s+$/, '')}\n;${startCall(o)};\n`;
+export function pasteCode(source: string, o: { hub?: string; pass?: string } = {}): string {
+  return `${asciiOnly(source).replace(/\s+$/, '')}\n;${startCall(o)};\n`;
 }
 
 export interface LoaderOptions {
@@ -91,6 +136,8 @@ export interface LoaderOptions {
   /** Its `integrity` value. Without one the page runs whatever that URL serves. */
   integrity?: string;
   hub?: string;
+  /** A pass for the hub, in the lines that are pasted. Not for a tag or a bookmark: those outlive a pass. */
+  pass?: string;
 }
 
 function checkedSrc(src: string): string {
@@ -122,8 +169,8 @@ export function loaderCode(o: LoaderOptions): string {
   return `(function(){${parts.join(';')}})();`;
 }
 
-/** The same as one tag, for a page whose HTML you can write: the script starts by itself (`data-reins`). */
-export function loaderTag(o: LoaderOptions): string {
+/** The same as one tag, for a page whose HTML you can write: the script starts by itself (`data-reins`). It carries no pass. */
+export function loaderTag(o: Omit<LoaderOptions, 'pass'>): string {
   const esc = (v: string): string => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   const hub = hubArgument(o.hub);
   const attrs = [`src="${esc(checkedSrc(o.src))}"`, ...(o.integrity !== undefined ? [`integrity="${esc(o.integrity)}"`, 'crossorigin="anonymous"'] : []), 'data-reins', ...(hub !== undefined ? [`data-hub="${esc(hub)}"`] : [])];

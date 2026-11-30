@@ -3,6 +3,8 @@
 // the extension's service worker does with a tab, against stand-ins for the browser, and
 // what the page code refuses. The real extension in a real browser is scripts/tab-check.mjs.
 import { describe, expect, it } from 'vitest';
+import { createDriver } from '@reins/driver';
+import { mintPass } from '@reins/hub';
 import { PAGE_HOSTS, Relay, loaderCode, loaderTag, loopbackHub, pasteCode, startCall } from '@reins/tab';
 import { start as startInPage } from '../packages/tab/src/inpage.js';
 import { fakeBrowser, settle } from './lib/tab.js';
@@ -65,6 +67,67 @@ describe('SPEC 3: the carrier', () => {
     port.say({ op: 'open', ch: 2, kind: 'link' });
     expect(port.posted.at(-1)).toMatchObject({ op: 'close', ch: 2, final: true });
     expect(b.sockets.length).toBe(1);
+  });
+});
+
+describe('SPEC 3: a page with a pass, the page', () => {
+  it('PS-1 the driver offers its pass as a second subprotocol of its socket, and never in the address it dials', async () => {
+    // A socket that never opens, and writes down how it was asked for.
+    const dials: { url: string; protocols: unknown }[] = [];
+    class Recorder {
+      readyState = 0;
+      binaryType = '';
+      onopen = null;
+      onmessage = null;
+      onclose = null;
+      onerror = null;
+      constructor(url: string, protocols: unknown) {
+        dials.push({ url, protocols });
+      }
+      send(): void {}
+      close(): void {
+        this.readyState = 3;
+      }
+    }
+    const w = window as unknown as { WebSocket: unknown };
+    const saved = w.WebSocket;
+    w.WebSocket = Recorder;
+    const app = { id: 'browser-tab', name: 'shop.example', version: '0' };
+    const pass = mintPass('k'.repeat(43));
+    try {
+      const d = createDriver({ app, hub: 'ws://127.0.0.1:7346/', pass, reconnect: false });
+      d.connect().catch(() => {});
+      await settle();
+      expect(dials).toEqual([{ url: 'ws://127.0.0.1:7346/', protocols: ['reins.v1', `reins.pass.${pass}`] }]);
+      d.disconnect();
+      // Without a pass the socket is asked for as it always was.
+      const plain = createDriver({ app, hub: 'ws://127.0.0.1:7346/', reconnect: false });
+      plain.connect().catch(() => {});
+      await settle();
+      expect(dials[1]).toEqual({ url: 'ws://127.0.0.1:7346/', protocols: 'reins.v1' });
+      plain.disconnect();
+      // The page code hands it to the driver the same way, whatever hub it is given.
+      const tab = startInPage({ hub: 'ws://localhost:9000', pass, quiet: true });
+      await settle();
+      expect(dials[2]).toEqual({ url: 'ws://localhost:9000/', protocols: ['reins.v1', `reins.pass.${pass}`] });
+      tab.stop();
+      for (const d2 of dials) expect(d2.url.includes(pass.split('.')[3]!), d2.url).toBe(false);
+    } finally {
+      w.WebSocket = saved;
+    }
+    // What is no pass is refused when the driver is made, not at every dial.
+    for (const bad of ['', 'a pass', 'p1,x', 'x'.repeat(200), 'https://shop.example/?pass=1', 7 as unknown as string]) {
+      expect(() => createDriver({ app, pass: bad }), String(bad)).toThrow(/not a pass/);
+    }
+    // And the texts that are printed carry it as an argument of the call, in no address.
+    expect(startCall({ pass })).toBe(`ReinsTab.start({"pass":"${pass}"})`);
+    expect(startCall({ hub: 'ws://localhost:9000', pass })).toBe(`ReinsTab.start({"hub":"ws://localhost:9000/","pass":"${pass}"})`);
+    const loader = loaderCode({ src: 'https://cdn.example/reins-tab.js', pass });
+    expect(loader).toContain(`ReinsTab.start({"pass":"${pass}"})`);
+    expect(loader).toContain('s.src="https://cdn.example/reins-tab.js"');
+    expect(() => startCall({ pass: 'not a pass' })).toThrow(/not a pass/);
+    // A tag is kept in a page for longer than a pass lasts: it takes none.
+    expect(loaderTag({ src: 'https://cdn.example/reins-tab.js', ...({ pass } as object) })).toBe('<script src="https://cdn.example/reins-tab.js" data-reins></script>');
   });
 });
 

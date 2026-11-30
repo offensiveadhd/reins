@@ -8,6 +8,7 @@
 // Run after `tsc -b` and scripts/bundle.mjs. Fails if any `@reins/` specifier survives.
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { transform } from 'esbuild';
 import { buildExtension, bundle, bundleHermesPlugin, bundlePreload, bundleTabMin, root } from './browser-build.mjs';
 
 const PUBLIC = '@offensiveadhd/reins';
@@ -138,6 +139,28 @@ async function buildBundles() {
   }
 }
 
+/**
+ * The code of every script a browser loads is plain ASCII. A browser reads a script in the
+ * encoding of the page that names it unless the server says otherwise, and pasted code
+ * passes a clipboard: a character outside ASCII can arrive as another one. In a string that
+ * shows as a wrong letter; in a regular expression it changes what the code matches, and
+ * nothing fails. esbuild escapes such characters in strings and identifiers but leaves a
+ * regular expression as written, so the sources write those as escapes. Comments are not
+ * code: each file is minified in memory first, and what is left is looked at.
+ */
+async function asciiCode() {
+  const bad = [];
+  for (const dir of [path.join(dist, 'bundle'), EXTENSION, path.dirname(HERMES_PLUGIN)]) {
+    for await (const file of walk(dir)) {
+      if (!file.endsWith('.js')) continue;
+      const { code } = await transform(await readFile(file, 'utf8'), { minify: true, legalComments: 'none', loader: 'js' });
+      const m = /[^\x00-\x7f]/.exec(code);
+      if (m) bad.push(`${posix(path.relative(dist, file))}: U+${m[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')} near ${JSON.stringify(code.slice(Math.max(0, m.index - 40), m.index).replace(/[^\x20-\x7e]/g, '?'))}`);
+    }
+  }
+  if (bad.length > 0) throw new Error(`a character outside ASCII in the code of a browser script (write it as a \\u escape in the source):\n  ${bad.join('\n  ')}`);
+}
+
 /** Nothing under dist/ may still name a workspace package. */
 async function verify() {
   const bad = [];
@@ -154,6 +177,7 @@ await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 for (const name of PACKAGES) await copyPackage(name);
 await buildBundles();
+await asciiCode();
 const files = await verify();
 for (const name of ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js', 'reins-tab.iife.js', 'reins-tab.min.js']) {
   await stat(path.join(dist, 'bundle', name));

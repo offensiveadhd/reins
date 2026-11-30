@@ -66,7 +66,11 @@ export interface AuditRecord {
   role?: Role;
   /** Connection records: the connection's origin, when it had one. */
   origin?: string;
-  /** Connection records of a carried socket (SPEC 3): the origin of the browser extension that opened it; `origin` is then what it stated for the tab. */
+  /**
+   * Connection records of a page that was admitted by more than the allowlist (SPEC 3): the
+   * origin of the browser extension that carried it, `origin` then being what that extension
+   * stated for the tab; or `pass` for a page that presented a pass. Never the pass.
+   */
   via?: string;
   /** Connection records of agents: the credential id the agent named. */
   kid?: string;
