@@ -50,6 +50,14 @@ and no frame changed; a hub of this version takes a new kind of socket (below).
 ### Fixed
 
 - The bundle sizes in the README were those of an earlier build.
+- The code of every browser bundle is plain ASCII now. Three regular expressions held raw
+  characters: the two quotation marks the overlay sets around an agent's words (driver),
+  and the direction marks stripped from a name (broker). A bundler escapes such characters
+  in strings and leaves a regular expression as written, so a bundle read in another
+  encoding (a page without a charset, pasted code piped to a clipboard through a Windows
+  code page) matched other characters than these, and nothing failed. They are written as
+  escapes, the build refuses a bundle whose code holds a character outside ASCII, and
+  `reins-tab paste` escapes whatever is left in comments.
 
 ## 0.2.0
 

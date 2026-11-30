@@ -275,8 +275,12 @@ const MAX_REASON_CHARS = 500;
 const MAX_AGENT_NAME = 64;
 const MAX_TITLE_CHARS = 200;
 const MAX_URL_CHARS = 4096;
-/** C0/C1 controls and the bidirectional overrides that could disguise a name. */
-const NAME_STRIP = /[\p{Cc}‎‏‪-‮⁦-⁩]/gu;
+/**
+ * C0/C1 controls and the bidirectional marks and overrides that could disguise a name
+ * (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). Written as escapes: raw, they cannot
+ * be seen in an editor, and a bundle read in another encoding would strip other characters.
+ */
+const NAME_STRIP = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
 
 type Timer = ReturnType<typeof setTimeout>;
 

@@ -77,12 +77,26 @@ export function startCall(o: { hub?: string } = {}): string {
 }
 
 /**
+ * `text` with every character outside ASCII written as a `\uXXXX` escape, one for each
+ * UTF-16 code unit. In script that means the same wherever such a character can stand: in
+ * a string, a template, a regular expression, an identifier or a comment.
+ */
+export function asciiOnly(text: string): string {
+  return text.replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
+}
+
+/**
  * The code to paste into a page's console: the bundle, then the call that starts it. What
  * the console runs is not held to the page's Content Security Policy; the socket the driver
  * then opens is.
+ *
+ * It is plain ASCII. Pasted code travels through a clipboard, and on its way there through
+ * whatever code page a shell's pipe has (`reins-tab paste | clip`): a character outside
+ * ASCII can arrive as another one, and in a regular expression that changes what the code
+ * does without breaking it.
  */
 export function pasteCode(source: string, o: { hub?: string } = {}): string {
-  return `${source.replace(/\s+$/, '')}\n;${startCall(o)};\n`;
+  return `${asciiOnly(source).replace(/\s+$/, '')}\n;${startCall(o)};\n`;
 }
 
 export interface LoaderOptions {

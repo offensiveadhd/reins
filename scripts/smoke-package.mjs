@@ -393,6 +393,10 @@ try {
       if (typeof g?.start !== 'function' || typeof g?.stop !== 'function') throw new Error(`${file}: ReinsTab.start or ReinsTab.stop is missing`);
     }
     if (!(sizes[1] < sizes[0])) throw new Error('the minified build is not smaller');
+    // The file to paste is plain ASCII: a clipboard in another code page cannot change it.
+    const min = await readFile(path.join(bundleDir, 'reins-tab.min.js'), 'utf8');
+    const odd = /[^\x00-\x7f]/.exec(min);
+    if (odd) throw new Error(`reins-tab.min.js holds U+${odd[0].charCodeAt(0).toString(16).toUpperCase()}: pasted through another code page it would become another character`);
     return `${Math.round(sizes[0] / 1024)} and ${Math.round(sizes[1] / 1024)} KiB`;
   });
   await check('the extension is a Manifest V3 folder with the three scripts it names, none of them importing anything, and the least permissions', async () => {

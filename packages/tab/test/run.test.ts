@@ -5,7 +5,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { bookmarklet, integrity, loaderCode, loaderTag, pasteCode, serveTab } from '../src/index.js';
+import { asciiOnly, bookmarklet, integrity, loaderCode, loaderTag, pasteCode, serveTab } from '../src/index.js';
 import type { TabServer } from '../src/index.js';
 import { USAGE, parseArgs, runTab } from '../src/run.js';
 
@@ -54,6 +54,25 @@ describe('the texts', () => {
     expect(pasteCode(BUNDLE)).toBe(`${BUNDLE.trimEnd()}\n;ReinsTab.start();\n`);
     expect(pasteCode(BUNDLE, { hub: 'ws://127.0.0.1:7346' })).toBe(`${BUNDLE.trimEnd()}\n;ReinsTab.start();\n`);
     expect(pasteCode(BUNDLE, { hub: 'ws://localhost:9000' }).endsWith(';ReinsTab.start({"hub":"ws://localhost:9000/"});\n')).toBe(true);
+  });
+
+  it('the pasted code is plain ASCII whatever the bundle holds, and means the same', () => {
+    // What a bundle can hold outside ASCII: in a regular expression (a bundler leaves those
+    // as written), in a string, in a template, in a comment, and beyond the first plane.
+    const source = [
+      '// \u2500\u2500 a comment with a rule \u2500\u2500',
+      'var quotes = /[\u201C\u201D]/g, marks = /[\\p{Cc}\u200E\u202A-\u202E]/gu, face = /\u{1F600}/u;',
+      'var text = "caf\u00E9 \u201Cquoted\u201D \u200E mark \u{1F600}";',
+      'var ReinsTab = { start() { return [text.replace(quotes, "?").replace(marks, "!"), face.test(text), `\u2026${text.length}`]; } };',
+    ].join('\n');
+    const pasted = pasteCode(source);
+    expect(/^[\x00-\x7f]*$/.test(pasted)).toBe(true);
+    const run = (code: string): unknown => new Function(`${code}\nreturn ReinsTab.start();`)();
+    expect(run(pasted)).toEqual(run(source));
+    expect(run(pasted)).toEqual(['caf\u00E9 ?quoted? ! mark \u{1F600}', true, '\u202623']);
+    // ASCII stays as it is, byte for byte.
+    expect(asciiOnly('var a = "\\u201C";\n')).toBe('var a = "\\u201C";\n');
+    expect(asciiOnly('\u201C\u{1F600}')).toBe('\\u201C\\uD83D\\uDE00');
   });
 
   it('the integrity value is sha384 of the exact bytes', () => {

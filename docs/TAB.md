@@ -206,7 +206,9 @@ npx --no -- reins-tab paste | clip          # Windows; pbcopy on macOS, xclip -s
 
 That puts the driver and the call that starts it on the clipboard: one line of minified
 script, about 220 KiB. The command writes the code to standard output and everything it
-has to say about it to standard error, so a pipe gets the code alone. Open the tab's
+has to say about it to standard error, so a pipe gets the code alone. The code is plain
+ASCII, so a pipe or a clipboard that works in another code page, as a Windows shell's
+does, cannot turn one of its characters into another. Open the tab's
 console (F12), paste, press Enter. Chrome asks you to type `allow pasting` the first time
 you paste into its console; that is the browser's own guard against pasted code, and worth
 a thought every time.
