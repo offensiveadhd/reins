@@ -53,6 +53,14 @@
       "types": "./dist/electron/adopt.d.ts",
       "default": "./dist/electron/adopt.js"
     },
+    "./electron/page": {
+      "types": "./dist/electron/page.d.ts",
+      "default": "./dist/electron/page.js"
+    },
+    "./tab": {
+      "types": "./dist/tab/index.d.ts",
+      "default": "./dist/tab/index.js"
+    },
     "./electron/preload": "./dist/electron/preload.cjs",
     "./bundle/*": "./dist/bundle/*",
     "./package.json": "./package.json"
@@ -62,7 +70,8 @@
     "reins": "./dist/agent/cli.js",
     "reins-mcp": "./dist/mcp/cli.js",
     "reins-tools": "./dist/mcp/shell-cli.js",
-    "reins-electron": "./dist/electron/cli.js"
+    "reins-electron": "./dist/electron/cli.js",
+    "reins-tab": "./dist/tab/cli.js"
   },
   "browser": {
     "./dist/agent/keys.js": "./dist/agent/keys.browser.js"
@@ -73,6 +82,7 @@
     "docs/SECURITY.md",
     "docs/CHAT.md",
     "docs/ELECTRON.md",
+    "docs/TAB.md",
     "integrations/claude-code",
     "integrations/chat-serve",
     "integrations/hermes-desktop/README.md",
@@ -95,6 +105,7 @@
     "test:package": "node scripts/smoke-package.mjs",
     "test:electron": "node scripts/smoke-electron.mjs",
     "test:browser": "node scripts/browser-check.mjs",
+    "test:tab": "node scripts/tab-check.mjs",
     "hub": "node packages/hub/dist/cli.js",
     "reins": "node packages/agent/dist/cli.js",
     "demo": "node examples/kiosk/serve.mjs",

@@ -3,14 +3,15 @@
 //   dist/{core,hub,driver,agent,mcp,kit,electron}/  the .js and .d.ts tsc emitted, workspace imports made relative
 //   dist/bundle/                           self-contained browser bundles, with source maps
 //   dist/hermes-desktop/reins/plugin.js    the Hermes Desktop plugin, ready to copy into Hermes
+//   dist/extension/                        the browser extension, ready to load unpacked
 //
 // Run after `tsc -b` and scripts/bundle.mjs. Fails if any `@reins/` specifier survives.
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { bundle, bundleHermesPlugin, bundlePreload, root } from './browser-build.mjs';
+import { buildExtension, bundle, bundleHermesPlugin, bundlePreload, bundleTabMin, root } from './browser-build.mjs';
 
 const PUBLIC = '@offensiveadhd/reins';
-const PACKAGES = ['core', 'hub', 'driver', 'agent', 'mcp', 'kit', 'electron'];
+const PACKAGES = ['core', 'hub', 'driver', 'agent', 'mcp', 'kit', 'electron', 'tab'];
 /** Workspace specifier -> file (inside dist/) that it resolves to. */
 const TARGETS = {
   '@reins/core': 'core/index.js',
@@ -24,6 +25,8 @@ const TARGETS = {
   '@reins/electron/renderer': 'electron/renderer.js',
   '@reins/electron/bridge': 'electron/bridge.js',
   '@reins/electron/adopt': 'electron/adopt.js',
+  '@reins/electron/page': 'electron/page.js',
+  '@reins/tab': 'tab/index.js',
 };
 /** Public subpath that names each workspace package, for prose and messages that mention one. */
 const PUBLIC_SUBPATH = {
@@ -38,11 +41,13 @@ const PUBLIC_SUBPATH = {
   '@reins/electron/renderer': 'electron/renderer',
   '@reins/electron/bridge': 'electron/bridge',
   '@reins/electron/adopt': 'electron/adopt',
+  '@reins/electron/page': 'electron/page',
+  '@reins/tab': 'tab',
 };
 
 const dist = path.join(root, 'dist');
 const posix = (p) => p.split(path.sep).join('/');
-const WS_PATTERN = '@reins/(?:hub/broker|electron/renderer|electron/bridge|electron/adopt|core|hub|driver|agent|mcp|kit|electron)(?![\\w/-])';
+const WS_PATTERN = '@reins/(?:hub/broker|electron/renderer|electron/bridge|electron/adopt|electron/page|core|hub|driver|agent|mcp|kit|electron|tab)(?![\\w/-])';
 
 /** A quoted `@reins/...` specifier (import, export ... from, import type, import()) becomes a relative path. */
 function relink(text, fileRel) {
@@ -80,6 +85,7 @@ async function copyPackage(name) {
     const rel = posix(path.relative(from, file));
     if (!/\.(?:js|d\.ts)$/.test(rel)) continue; // no maps, no .tsbuildinfo
     if (/(^|\/)reins-[^/]*\.js$/.test(rel)) continue; // single-file bundles belong to dist/bundle
+    if (name === 'tab' && rel.startsWith('extension/')) continue; // the built extension belongs to dist/extension
     const out = `${name}/${rel}`;
     let text = await readFile(file, 'utf8');
     text = rename(relink(stripMapComment(text), out));
@@ -99,6 +105,7 @@ async function renameMap(file) {
 }
 
 const HERMES_PLUGIN = path.join(dist, 'hermes-desktop', 'reins', 'plugin.js');
+const EXTENSION = path.join(dist, 'extension');
 
 async function buildBundles() {
   const out = (n) => path.join(dist, 'bundle', n);
@@ -110,6 +117,9 @@ async function buildBundles() {
     bundle('broker', out('reins-broker.js')),
     bundle('electronRenderer', out('reins-electron.js')),
     bundle('electronPage', out('reins-adopt.iife.js'), 'iife', 'ReinsAdopt'),
+    bundle('tabPage', out('reins-tab.iife.js'), 'iife', 'ReinsTab'),
+    bundleTabMin(out('reins-tab.min.js')),
+    buildExtension(EXTENSION),
     bundlePreload(path.join(dist, 'electron', 'preload.cjs')),
     bundleHermesPlugin(HERMES_PLUGIN),
   ]);
@@ -121,6 +131,10 @@ async function buildBundles() {
   for await (const file of walk(path.join(dist, 'bundle'))) {
     if (file.endsWith('.js')) await writeFile(file, rename(await readFile(file, 'utf8')));
     else if (file.endsWith('.map')) await renameMap(file);
+  }
+  // The extension's scripts are bundles too.
+  for await (const file of walk(EXTENSION)) {
+    if (file.endsWith('.js')) await writeFile(file, rename(await readFile(file, 'utf8')));
   }
 }
 
@@ -141,8 +155,11 @@ await mkdir(dist, { recursive: true });
 for (const name of PACKAGES) await copyPackage(name);
 await buildBundles();
 const files = await verify();
-for (const name of ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js']) {
+for (const name of ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js', 'reins-tab.iife.js', 'reins-tab.min.js']) {
   await stat(path.join(dist, 'bundle', name));
+}
+for (const name of ['manifest.json', 'background.js', 'content.js', 'popup.js', 'popup.html', 'popup.css', 'icons/128.png']) {
+  await stat(path.join(EXTENSION, name));
 }
 await stat(path.join(dist, 'electron', 'preload.cjs'));
 await stat(HERMES_PLUGIN);

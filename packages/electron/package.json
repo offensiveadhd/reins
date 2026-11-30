@@ -24,6 +24,10 @@
       "types": "./dist/adopt.d.ts",
       "default": "./dist/adopt.js"
     },
+    "./page": {
+      "types": "./dist/page.d.ts",
+      "default": "./dist/page.js"
+    },
     "./preload": "./dist/preload.cjs"
   },
   "bin": {

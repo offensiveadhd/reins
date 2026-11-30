@@ -1,5 +1,6 @@
 // Shared esbuild settings for the single-file browser bundles (used by bundle.mjs and package.mjs).
 import { build } from 'esbuild';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const slashes = (p) => p.replace(/\\/g, '/');
@@ -28,6 +29,7 @@ export const common = {
   plugins: [stubKeys],
   alias: {
     '@reins/hub/broker': src('hub', 'broker.ts'),
+    '@reins/electron/page': src('electron', 'page.ts'),
     '@reins/core': src('core'),
     '@reins/agent': src('agent'),
     '@reins/driver': src('driver'),
@@ -43,6 +45,8 @@ export const entries = {
   // Electron: the page's half of a window's link, and the driver for an adopted app's pages.
   electronRenderer: src('electron', 'renderer.ts'),
   electronPage: src('electron', 'page.ts'),
+  // Any tab: the driver for a page that was not built for Reins, started from the page's own script.
+  tabPage: src('tab', 'inpage.ts'),
 };
 
 /**
@@ -90,7 +94,35 @@ export async function bundleHermesPlugin(outfile) {
   return imports;
 }
 
-/** Bundle one entry into a single file (with a source map next to it). */
-export function bundle(entry, outfile, format = 'esm', globalName = undefined) {
-  return build({ ...common, entryPoints: [entries[entry]], format, globalName, outfile: slashes(outfile) });
+/** Bundle one entry into a single file (with a source map next to it). `extra` overrides the shared settings. */
+export function bundle(entry, outfile, format = 'esm', globalName = undefined, extra = {}) {
+  return build({ ...common, entryPoints: [entries[entry]], format, globalName, outfile: slashes(outfile), ...extra });
+}
+
+/** The page code for any tab, minified and without a map: the file to paste, or to serve to a loader. */
+export function bundleTabMin(outfile) {
+  return bundle('tabPage', outfile, 'iife', 'ReinsTab', { minify: true, sourcemap: false, legalComments: 'none' });
+}
+
+/**
+ * The browser extension, as a folder a Chromium browser loads unpacked: the static files of
+ * packages/tab/extension, and its three scripts bundled. `manifest` may change the manifest
+ * before it is written, which the browser check uses to let a test extension into its page.
+ */
+export async function buildExtension(outdir, { manifest = (m) => m } = {}) {
+  const out = slashes(outdir).replace(/\/$/, '');
+  const from = `${root}packages/tab/extension`;
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  await cp(from, out, { recursive: true });
+  const pkg = JSON.parse(await readFile(`${root}package.json`, 'utf8'));
+  const m = JSON.parse(await readFile(`${from}/manifest.json`, 'utf8'));
+  // One version for the package and the extension it ships.
+  m.version = pkg.version;
+  await writeFile(`${out}/manifest.json`, `${JSON.stringify(manifest(m), null, 2)}\n`);
+  const one = (file, format) =>
+    build({ ...common, entryPoints: [src('tab', `ext/${file}.ts`)], format, sourcemap: false, logLevel: 'warning', outfile: `${out}/${file}.js` });
+  // The worker and the window's script are modules; a content script is a classic script.
+  await Promise.all([one('background', 'esm'), one('popup', 'esm'), one('content', 'iife')]);
+  return out;
 }

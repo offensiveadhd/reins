@@ -72,6 +72,14 @@ export default {
       description: 'Reins in Electron in full: building it in, origins, adopting an app, the two walk-throughs with Claude and Hermes, and what was tested. Rendered from docs/ELECTRON.md.',
     },
     {
+      source: 'docs/TAB.md',
+      section: 'reference',
+      slug: 'tab-guide',
+      order: 96,
+      navTitle: 'The any-tab guide',
+      description: 'Reins in a tab that was not built for it, in full: the browser extension, pasted code and loaders, what an agent can do there, and what was run in a real browser. Rendered from docs/TAB.md.',
+    },
+    {
       source: 'integrations/claude-code/README.md',
       section: 'guides',
       slug: 'chat-in-claude-code',
@@ -112,6 +120,13 @@ export default {
       description: 'What changed in each version of the package and of the protocol it speaks. Rendered from CHANGELOG.md.',
     },
   ],
+
+  /**
+   * The page code for any tab (docs/TAB.md), published as it is in the built package so
+   * that a loader can fetch it from this site. The address is part of what people paste:
+   * it does not move.
+   */
+  tab: { bundle: 'dist/bundle/reins-tab.min.js', path: 'tab/reins-tab.js' },
 
   /** Files of the built package the playground runs. Copied from the repository at build time. */
   playground: {

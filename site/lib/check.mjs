@@ -124,6 +124,7 @@ export function checkSite(dist, { site, repoRoot }) {
   // style sheets and scripts written for the site: nothing from another host, every import present
   for (const f of files) {
     if (f.startsWith('assets/reins/')) continue; // the Reins bundle is published as built
+    if (f.startsWith('tab/')) continue; // so is the page code for any tab: no page of this site loads it, a loader elsewhere does
     if (f.endsWith('.css')) {
       const css = load(f);
       if (/@import/.test(css)) errors.push(`${f}: @import`);

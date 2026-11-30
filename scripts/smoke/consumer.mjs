@@ -29,6 +29,8 @@ const expectations = {
   '/electron/renderer': ['electronLink'],
   '/electron/bridge': ['exposeReins'],
   '/electron/adopt': ['adopt', 'Cdp', 'pipeTransport', 'debugEndpoint'],
+  '/electron/page': ['start', 'pagePolicy'],
+  '/tab': ['Relay', 'pasteCode', 'loaderCode', 'loaderTag', 'bookmarklet', 'integrity', 'serveTab', 'extensionDir', 'bundlePath', 'loopbackHub'],
 };
 for (const [sub, names] of Object.entries(expectations)) {
   await check(`import ${PKG}${sub}`, async () => {

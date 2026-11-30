@@ -3,6 +3,54 @@
 What changed in each version of the package and of the protocol it speaks. The protocol is
 specified in [docs/SPEC.md](docs/SPEC.md); section 16 has the versioning rules.
 
+## Unreleased
+
+Any tab: a page that was not built for Reins becomes a surface. The protocol is still 0.2
+and no frame changed; a hub of this version takes a new kind of socket (below).
+[docs/TAB.md](docs/TAB.md) is the guide.
+
+### For the person at the page
+
+- A browser extension for Chromium (`dist/extension`, loaded unpacked). Open it on a tab
+  and press "Let an agent drive this tab": that tab is then a surface at your hub, until
+  you take it back or it leaves the site. It asks for `activeTab`, `scripting` and
+  `storage`, and has no access to a site you did not open it on. The page's own scripts
+  cannot reach the driver it runs, and it works on pages whose Content Security Policy
+  forbids every connection.
+- Without the extension: `reins-tab paste` prints the driver to paste into a tab's
+  console, and `reins-tab serve` and `reins-tab loader` print a few lines that fetch it
+  from a URL instead, pinned to the hash of the build, also as a bookmark or as one
+  `<script>` tag. These run in the page's own world and open the page's own socket.
+
+### For hubs
+
+- `reins-hub --allow-extension <id>`, `surfaces.carriers` in a configuration, and
+  `reins-tools up --allow-extension <id>`: the browser extensions that may carry a tab to
+  the hub. A tab of the web that a listed extension brings is admitted whatever its
+  origin; `file://`, `null` and app origins still have to be named. Such a tab is listed
+  as unverified unless it proves a surface key (app id `browser-tab`), and its `connect`
+  record names the extension (`via`). With an extension listed, a hub under `guarded` or
+  `kiosk` needs no `--allow-origin`.
+- The carried socket is section 3 of the specification: a listed extension opens
+  `/tab?origin=<origin>`, and the hub takes the `Origin` header for who it is and the
+  query for which page it carries.
+
+### For implementers
+
+- `@offensiveadhd/reins/tab` (Node): `pasteCode`, `loaderCode`, `loaderTag`, `bookmarklet`,
+  `integrity`, `serveTab`, `extensionDir`, and `Relay`, the extension's service worker
+  apart from the browser's API. `dist/bundle/reins-tab.iife.js` and `reins-tab.min.js`
+  are the page code, with the global `ReinsTab`.
+- `@offensiveadhd/reins/electron/page`: the page half of an adoption, which now also takes
+  a port in place of the two functions a debugging connection puts in its world. A
+  document that was told to stop can be started again by a later hand-over.
+- Conformance: `CS-1` to `CS-5` (the carried socket) and `TB-1` to `TB-3` (the extension
+  and the page code). `npm run test:tab` runs all three ways in a real Chromium.
+
+### Fixed
+
+- The bundle sizes in the README were those of an earlier build.
+
 ## 0.2.0
 
 Protocol 0.2. A hub, an agent and a page of this version still speak protocol 0.1 with a

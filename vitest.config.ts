@@ -9,8 +9,8 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: /^@reins\/hub\/broker$/, replacement: `${root}packages/hub/src/broker.ts` },
-      { find: /^@reins\/(core|hub|driver|agent|mcp|electron)$/, replacement: `${root}packages/$1/src/index.ts` },
-      { find: /^@reins\/electron\/(renderer|bridge|adopt)$/, replacement: `${root}packages/electron/src/$1.ts` },
+      { find: /^@reins\/(core|hub|driver|agent|mcp|electron|tab)$/, replacement: `${root}packages/$1/src/index.ts` },
+      { find: /^@reins\/electron\/(renderer|bridge|adopt|page)$/, replacement: `${root}packages/electron/src/$1.ts` },
       // The Hermes Desktop plugin imports its host's SDK: a stand-in, so that its source runs in a test.
       { find: '@hermes/plugin-sdk', replacement: `${root}packages/electron/test/stubs/hermes-sdk.ts` },
     ],

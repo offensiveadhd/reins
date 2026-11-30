@@ -1,0 +1,233 @@
+// The reins-tab command and the texts it prints. No build is needed: the page bundle is a
+// stand-in text here, and what the real one does in a real page is scripts/tab-check.mjs.
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { bookmarklet, integrity, loaderCode, loaderTag, pasteCode, serveTab } from '../src/index.js';
+import type { TabServer } from '../src/index.js';
+import { USAGE, parseArgs, runTab } from '../src/run.js';
+
+const BUNDLE = '"use strict";var ReinsTab=(()=>{return{start(){},stop(){}}})();\n';
+/** sha384 of BUNDLE, computed apart from this package: `openssl dgst -sha384 -binary | base64`. */
+const BUNDLE_SRI = integrity(BUNDLE);
+
+let server: TabServer | undefined;
+const dirs: string[] = [];
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+async function run(...argv: string[]): Promise<{ code: number; out: string; err: string }> {
+  let out = '';
+  let err = '';
+  const code = await runTab(argv, {
+    out: (t) => void (out += t),
+    err: (t) => void (err += t),
+    bundle: (name) => `/* ${name} */${BUNDLE}`,
+    extension: () => extension,
+    stopSignal: Promise.resolve(),
+  });
+  return { code, out, err };
+}
+
+let extension: string | undefined;
+
+function get(url: string, opts: { method?: string; headers?: Record<string, string> } = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method: opts.method ?? 'GET', headers: opts.headers ?? {} }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (body += c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+describe('the texts', () => {
+  it('the pasted code is the bundle and the call that starts it, with the hub only when it is not the default one', () => {
+    expect(pasteCode(BUNDLE)).toBe(`${BUNDLE.trimEnd()}\n;ReinsTab.start();\n`);
+    expect(pasteCode(BUNDLE, { hub: 'ws://127.0.0.1:7346' })).toBe(`${BUNDLE.trimEnd()}\n;ReinsTab.start();\n`);
+    expect(pasteCode(BUNDLE, { hub: 'ws://localhost:9000' }).endsWith(';ReinsTab.start({"hub":"ws://localhost:9000/"});\n')).toBe(true);
+  });
+
+  it('the integrity value is sha384 of the exact bytes', () => {
+    expect(integrity('')).toBe('sha384-OLBgp1GsljhM2TJ+sbHjaiH9txEUvgdDTAzHv2P24donTt6/529l+9Ua0vFImLlb');
+    expect(integrity(Buffer.from('abc'))).toBe('sha384-ywB1P0WjXou1oD1pmsZQBycsMqsO3tFjGotgWkP/W+2AhgcroefMI1i67KE0yCWn');
+    expect(integrity(`${BUNDLE} `)).not.toBe(BUNDLE_SRI);
+  });
+
+  it('a loader names the script, pins it, starts it, and says so when it did not load', () => {
+    const code = loaderCode({ src: 'https://cdn.example/reins-tab.js', integrity: BUNDLE_SRI });
+    expect(code).toContain('s.src="https://cdn.example/reins-tab.js"');
+    expect(code).toContain(`s.integrity=${JSON.stringify(BUNDLE_SRI)}`);
+    expect(code).toContain('s.crossOrigin="anonymous"');
+    expect(code).toContain('s.onload=function(){ReinsTab.start()}');
+    expect(code).toContain('[Reins] the script did not load');
+    // It is script, and one statement: what a console and a bookmark take.
+    expect(() => new Function(code)).not.toThrow();
+    expect(code.includes('\n')).toBe(false);
+    // Without a hash there is no cross-origin request to make.
+    const loose = loaderCode({ src: 'http://127.0.0.1:7347/reins-tab.js', hub: 'ws://127.0.0.1:9000' });
+    expect(loose).not.toContain('integrity');
+    expect(loose).not.toContain('crossOrigin');
+    expect(loose).toContain('ReinsTab.start({"hub":"ws://127.0.0.1:9000/"})');
+  });
+
+  it('a loader takes an http or https address and nothing a page could be tricked with', () => {
+    for (const src of ['javascript:alert(1)', 'data:text/javascript,alert(1)', 'file:///C:/x.js', '/reins-tab.js', 'reins-tab.js', '']) {
+      expect(() => loaderCode({ src }), src).toThrow();
+      expect(() => loaderTag({ src }), src).toThrow();
+    }
+    // Quotes in an address stay inside the string they are written in.
+    const odd = loaderCode({ src: 'https://cdn.example/a"b.js?x=</script>' });
+    expect(() => new Function(odd)).not.toThrow();
+    expect(loaderTag({ src: 'https://cdn.example/a"b.js?x=<y>&z' })).toBe('<script src="https://cdn.example/a%22b.js?x=%3Cy%3E&amp;z" data-reins></script>');
+  });
+
+  it('as a tag it starts by itself, and as a bookmark it is one address', () => {
+    expect(loaderTag({ src: 'http://127.0.0.1:7347/reins-tab.js', integrity: BUNDLE_SRI, hub: 'ws://localhost:9000' })).toBe(
+      `<script src="http://127.0.0.1:7347/reins-tab.js" integrity="${BUNDLE_SRI}" crossorigin="anonymous" data-reins data-hub="ws://localhost:9000/"></script>`,
+    );
+    const mark = bookmarklet(loaderCode({ src: 'https://cdn.example/reins-tab.js' }));
+    expect(mark.startsWith('javascript:')).toBe(true);
+    expect(/[\s"<>]/.test(mark)).toBe(false);
+    expect(decodeURIComponent(mark.slice('javascript:'.length))).toBe(loaderCode({ src: 'https://cdn.example/reins-tab.js' }));
+  });
+});
+
+describe('serveTab', () => {
+  it('serves the one script to any page, on loopback, and nothing else', async () => {
+    server = await serveTab({ source: BUNDLE, port: 0 });
+    expect(server.url).toBe(`http://127.0.0.1:${server.port}/reins-tab.js`);
+    const r = await get(server.url);
+    expect(r.status).toBe(200);
+    expect(r.body).toBe(BUNDLE);
+    expect(r.headers['content-type']).toBe('text/javascript; charset=utf-8');
+    expect(r.headers['access-control-allow-origin']).toBe('*');
+    expect(r.headers['x-content-type-options']).toBe('nosniff');
+    expect(r.headers['cache-control']).toBe('no-store');
+    // What a loader pins is what is served.
+    expect(integrity(r.body)).toBe(BUNDLE_SRI);
+    expect((await get(`${server.url}?v=1`)).status).toBe(200);
+    for (const path of ['/', '/reins-tab.js/', '/other.js', '/reins-tab.js.map', '/../package.json']) expect((await get(`http://127.0.0.1:${server.port}${path}`)).status, path).toBe(404);
+    expect((await get(server.url, { method: 'POST' })).status).toBe(405);
+    const pre = await get(server.url, { method: 'OPTIONS', headers: { Origin: 'https://shop.example', 'Access-Control-Request-Method': 'GET' } });
+    expect([pre.status, pre.headers['access-control-allow-origin']]).toEqual([204, '*']);
+    expect((await get(server.url, { method: 'HEAD' })).body).toBe('');
+  });
+
+  it('answers only under its own loopback names (DNS rebinding)', async () => {
+    server = await serveTab({ source: BUNDLE, port: 0 });
+    for (const host of ['evil.test', `evil.test:${server.port}`, `127.0.0.1:${server.port + 1}`, '127.0.0.1']) {
+      expect((await get(server.url, { headers: { Host: host } })).status, host).toBe(403);
+    }
+    expect((await get(server.url, { headers: { Host: `localhost:${server.port}` } })).status).toBe(200);
+  });
+});
+
+describe('reins-tab', () => {
+  it('prints the usage for --help, and says what is wrong with a command line', async () => {
+    const help = await run('--help');
+    expect([help.code, help.out]).toEqual([0, `${USAGE}\n`]);
+    for (const [argv, why] of [
+      [[], 'name what to print'],
+      [['dance'], 'unknown command dance'],
+      [['paste', 'loader'], 'one command at a time'],
+      [['paste', '--wat'], 'unknown option --wat'],
+      [['paste', '--hub'], '--hub needs a value'],
+      [['paste', '--hub', 'ws://example.com:7346'], '--hub: the hub must be on this machine'],
+      [['paste', '--src', 'https://x.example/a.js'], '--src goes with loader'],
+      [['loader', '--full'], '--full goes with paste'],
+      [['extension', '--hub', 'ws://127.0.0.1:1'], '--hub goes with paste or loader or serve'],
+      [['serve', '--port', '70000'], '--port: invalid port'],
+      [['paste', '--tag'], '--tag and --bookmarklet goes with loader'],
+    ] as const) {
+      const r = await run(...argv);
+      expect(r.code, argv.join(' ')).toBe(2);
+      expect(r.err, argv.join(' ')).toContain(why);
+      expect(r.out, argv.join(' ')).toBe('');
+    }
+    expect(() => parseArgs(['loader', '--no-integrity', '--bookmarklet'])).not.toThrow();
+  });
+
+  it('paste: the code and nothing else on standard output, what it means on standard error', async () => {
+    const r = await run('paste');
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(pasteCode(`/* reins-tab.min.js */${BUNDLE}`));
+    expect(r.err).toContain('paste it into the console of the tab');
+    expect(r.err).toContain('--allow-origin');
+    expect(r.err).toContain("It runs in the page's own world");
+    const full = await run('paste', '--full', '--hub', 'ws://localhost:9000');
+    expect(full.out.startsWith('/* reins-tab.iife.js */')).toBe(true);
+    expect(full.out.endsWith(';ReinsTab.start({"hub":"ws://localhost:9000/"});\n')).toBe(true);
+    expect(full.err).toContain('The driver dials ws://localhost:9000/.');
+  });
+
+  it('loader: pinned to the build by default, for the address serve gives it unless another is named', async () => {
+    const sri = integrity(`/* reins-tab.min.js */${BUNDLE}`);
+    const r = await run('loader');
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(`${loaderCode({ src: 'http://127.0.0.1:7347/reins-tab.js', integrity: sri })}\n`);
+    expect(r.err).toContain('run "reins-tab serve" for it to be there');
+    expect(r.err).toContain('pinned to this build');
+    const hosted = await run('loader', '--src', 'https://cdn.example/reins-tab.js', '--tag');
+    expect(hosted.out).toBe(`${loaderTag({ src: 'https://cdn.example/reins-tab.js', integrity: sri })}\n`);
+    expect(hosted.err).not.toContain('reins-tab serve');
+    const loose = await run('loader', '--no-integrity', '--bookmarklet');
+    expect(loose.out).toBe(`${bookmarklet(loaderCode({ src: 'http://127.0.0.1:7347/reins-tab.js' }))}\n`);
+    expect(loose.err).toContain('NOT pinned');
+    const bad = await run('loader', '--src', 'javascript:alert(1)');
+    expect([bad.code, bad.out]).toEqual([1, '']);
+  });
+
+  it('serve: prints a loader for the address it listens on, and stops when told', async () => {
+    // Port 0 is not one a person names, but it is one that is free.
+    const r = await run('serve', '--port', '0');
+    expect(r.code).toBe(0);
+    const m = /s\.src="(http:\/\/127\.0\.0\.1:\d+\/reins-tab\.js)"/.exec(r.out);
+    expect(m, r.out).not.toBeNull();
+    expect(r.out).toContain(integrity(`/* reins-tab.min.js */${BUNDLE}`));
+    expect(r.err).toContain(`serving the page code at ${m![1]}`);
+    // It has stopped: nothing answers there any more.
+    await expect(get(m![1]!)).rejects.toThrow();
+  });
+
+  it('extension: prints the folder, copies it where asked, and does not write into a folder that holds something else', async () => {
+    extension = undefined;
+    const none = await run('extension');
+    expect([none.code, none.out]).toEqual([1, '']);
+    expect(none.err).toContain('build the package');
+
+    const tmp = mkdtempSync(join(tmpdir(), 'reins-tab-test-'));
+    dirs.push(tmp);
+    extension = join(tmp, 'built');
+    mkdirSync(join(extension, 'icons'), { recursive: true });
+    writeFileSync(join(extension, 'manifest.json'), '{"manifest_version":3}');
+    writeFileSync(join(extension, 'icons', '16.png'), 'png');
+    const r = await run('extension');
+    expect([r.code, r.out]).toEqual([0, `${extension}\n`]);
+    expect(r.err).toContain('Load unpacked');
+    expect(r.err).toContain('up --allow-extension');
+
+    const to = join(tmp, 'copy');
+    const copied = await run('extension', '--copy-to', to);
+    expect([copied.code, copied.out]).toEqual([0, `${to}\n`]);
+    expect(readFileSync(join(to, 'manifest.json'), 'utf8')).toBe('{"manifest_version":3}');
+    expect(readFileSync(join(to, 'icons', '16.png'), 'utf8')).toBe('png');
+    // Again into its own copy is fine; into a folder of something else is not.
+    expect((await run('extension', '--copy-to', to)).code).toBe(0);
+    const busy = join(tmp, 'documents');
+    mkdirSync(busy);
+    writeFileSync(join(busy, 'thesis.txt'), 'mine');
+    const refused = await run('extension', '--copy-to', busy);
+    expect([refused.code, refused.out]).toEqual([1, '']);
+    expect(refused.err).toContain('is not empty and holds no extension');
+    expect(readFileSync(join(busy, 'thesis.txt'), 'utf8')).toBe('mine');
+  });
+});

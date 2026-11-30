@@ -131,6 +131,7 @@ const CLI = {
   'reins-mcp': 'dist/mcp/cli.js',
   'reins-tools': 'dist/mcp/shell-cli.js',
   'reins-electron': 'dist/electron/cli.js',
+  'reins-tab': 'dist/tab/cli.js',
 };
 
 /** The handlers behind `<!-- @name ... -->` lines in wiki pages. */

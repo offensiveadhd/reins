@@ -1,7 +1,7 @@
 // Bundles the browser-facing packages into single files a page can load directly.
 // These land in packages/*/dist (the demo server serves them). scripts/package.mjs builds the
 // distributable set into the root dist/bundle.
-import { bundle, bundlePreload, root } from './browser-build.mjs';
+import { buildExtension, bundle, bundlePreload, bundleTabMin, root } from './browser-build.mjs';
 
 await Promise.all([
   bundle('driver', `${root}packages/driver/dist/reins-driver.js`),
@@ -11,4 +11,7 @@ await Promise.all([
   bundle('electronRenderer', `${root}packages/electron/dist/reins-electron.js`),
   bundle('electronPage', `${root}packages/electron/dist/reins-adopt.iife.js`, 'iife', 'ReinsAdopt'),
   bundlePreload(`${root}packages/electron/dist/preload.cjs`),
+  bundle('tabPage', `${root}packages/tab/dist/reins-tab.iife.js`, 'iife', 'ReinsTab'),
+  bundleTabMin(`${root}packages/tab/dist/reins-tab.min.js`),
+  buildExtension(`${root}packages/tab/dist/extension`),
 ]);
