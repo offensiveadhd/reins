@@ -387,10 +387,65 @@ it in a real Electron are in [examples/electron](examples/electron).
 
 ## Any tab
 
-A page does not have to be built for Reins. The driver can be put into a tab from outside,
-and that tab is then a surface like any other: an agent asks to attach, you are asked in
-the page, and the indicator, Pause, Stop, the panel and the chat are there. The guide,
-with every command and what was run, is [docs/TAB.md](docs/TAB.md).
+A page does not have to be built for Reins. You can hand an agent any tab that is open in
+your browser: the agent asks, you allow it in the page, and it reads, clicks and types
+there while you watch.
+
+### Quick start
+
+You need Chrome, or another Chromium browser, and this package, installed or built.
+
+1. **Load the extension, once.** This prints a folder:
+
+   ```bash
+   npx --no -- reins-tab extension
+   ```
+
+   In Chrome open `chrome://extensions`, switch on "Developer mode" (top right), press
+   "Load unpacked" and choose that folder. Then pin "Reins" to the toolbar, from the
+   puzzle-piece menu, so that its icon is in reach.
+
+2. **Tell a hub about it, once.** Press the Reins icon. The last line of its window is
+   the extension's id, 32 letters. Start a hub with that id:
+
+   ```bash
+   node "$HOME/.reins/reins.mjs" up --allow-extension <the id>
+   ```
+
+   On a machine where no hub has run yet there is no launcher: run
+   `npx --no -- reins-hub --profile guarded --allow-extension <the id>` in the project
+   that has the package, and leave it running.
+
+3. **Hand over a tab.** Go to the tab you want an agent to work in, press the Reins icon
+   and press "Let an agent drive this tab". The badge on the icon turns to `on`. If it
+   shows `…` instead, no hub accepted the tab: the window then shows the command of step
+   2 with the id filled in, and a button to copy it.
+
+4. **Let an agent attach.** Tell an agent that has a shell to use Reins on your tab, or
+   run what it would run:
+
+   ```bash
+   node "$HOME/.reins/reins.mjs" reins_attach
+   node "$HOME/.reins/reins.mjs" reins_observe
+   ```
+
+   The first call makes a card come up in the page: "... wants to control this page".
+   Press Allow. From then on the agent sees the page (`reins_observe`, `reins_read`) and
+   clicks and types in it (`reins_ui`). Nothing has to be registered for this. With
+   Claude Code you can register the same tools once instead: see
+   [Use it from an MCP harness](#use-it-from-an-mcp-harness).
+
+5. **Stop.** Press Stop on the "AI connected" indicator in the page, or "Take this tab
+   back" in the extension's window. A tab that leaves the site ends it too.
+
+The indicator, Pause, Stop, the panel and the chat are the same as on a page that was
+built for Reins. The rest of this section says what else there is and what holds; the
+guide, with every command and what was run, is [docs/TAB.md](docs/TAB.md).
+
+### Three ways in
+
+The extension is one of three ways to put the driver into a tab. Use it unless you cannot
+install an extension.
 
 | | [The extension](#the-extension) | [Pasted code](#pasted-code-or-a-loader) | [A loader](#pasted-code-or-a-loader) |
 |---|---|---|---|
@@ -408,27 +463,17 @@ single scopes off.
 
 ### The extension
 
-```bash
-npx --no -- reins-tab extension        # prints the folder to load
-```
+The [quick start](#quick-start) has the steps. What the extension is:
 
-In a Chromium browser open `chrome://extensions`, switch on Developer mode, press "Load
-unpacked" and choose that folder. The extension asks for `activeTab`, `scripting` and
-`storage`: it has no access to any site until you open its window on a tab, and then to
-that tab only. Its window shows its id. Start a hub that takes tabs from it:
+It asks for `activeTab`, `scripting` and `storage`: it has no access to any site until you
+open its window on a tab, and then to that tab only. A hub accepts its tabs once it is
+started with the extension's id (`--allow-extension`). No origin has to be named: a tab
+you hand over is admitted whatever site it shows, and what a web page may do at the hub by
+itself is unchanged. An id belongs to the folder the extension was loaded from: load it
+from another folder and it has another id.
 
-```bash
-node "$HOME/.reins/reins.mjs" up --allow-extension <the id>
-```
-
-Without the launcher, in a project that has the package:
-`npx --no -- reins-hub --profile guarded --allow-extension <the id>`. No origin has to be
-named: a tab you hand over is admitted whatever site it shows, and what a web page may do
-at the hub by itself is unchanged.
-
-Then open the extension on a tab and press "Let an agent drive this tab". The window says
-where the tab stands (handed over, no hub with the command to start one, refused and why,
-a request waiting), and "Take this tab back" ends it at once.
+The window says where the tab stands (handed over, no hub with the command to start one,
+refused and why, a request waiting), and "Take this tab back" ends it at once.
 
 | | | |
 |---|---|---|
@@ -437,11 +482,6 @@ a request waiting), and "Take this tab back" ends it at once.
 
 The pictures are from `npm run test:tab -- --shots <folder>`, against a test page on a
 loopback port.
-
-```bash
-node "$HOME/.reins/reins.mjs" reins_attach '{"reason":"fill in this form with me"}'   # the page asks you
-node "$HOME/.reins/reins.mjs" reins_observe
-```
 
 - **Apart from the page.** The driver runs in the world of the extension's content
   scripts. The page's scripts share the document with it and nothing else: they cannot

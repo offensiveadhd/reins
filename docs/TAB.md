@@ -23,6 +23,9 @@ Use the extension unless you cannot install one. The other two are for a browser
 cannot change, a quick look, or a page of your own that you want to try before you build
 the driver in.
 
+In a hurry? The [README's quick start](../README.md#quick-start) is the extension in five
+steps, and nothing else. This guide is the long form.
+
 1. [The extension](#1-the-extension)
 2. [Pasted code](#2-pasted-code)
 3. [A loader: a short payload and a URL](#3-a-loader-a-short-payload-and-a-url)
