@@ -1,7 +1,7 @@
 ---
-title: "CLI: reins-hub, reins, reins-mcp, reins-tools, reins-electron"
+title: "CLI: reins-hub, reins, reins-mcp, reins-tools, reins-electron, reins-tab"
 nav: CLI
-description: The commands the package installs, with the help text each prints. The hub, the agent command, the MCP adapter, the shell tools and the command that adopts an Electron app.
+description: The commands the package installs, with the help text each prints. The hub, the agent command, the MCP adapter, the shell tools, the command that adopts an Electron app and the one for any browser tab.
 order: 60
 ---
 
@@ -71,6 +71,14 @@ Loads the driver into the pages of an Electron app that was not built for Reins,
 <!-- @cli name="reins-electron" -->
 
 Whoever holds a debugging connection controls the app completely, and an agent that is allowed to attach to an adopted app can press anything in its window. See [Adopt an Electron app](../guides/adopting-an-electron-app.md).
+
+## reins-tab
+
+Prints what puts the driver into a browser tab that was not built for Reins: where the browser extension is, the code to paste into a tab's console, and a short loader that fetches that code from a URL.
+
+<!-- @cli name="reins-tab" -->
+
+What the command prints for a pipe (the code, the loader, a folder) goes to standard output alone; everything it says about it goes to standard error. An agent that is allowed to attach to such a tab can press anything in it. See [Any tab](../guides/any-tab.md).
 
 ## Environment
 

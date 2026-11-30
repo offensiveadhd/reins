@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Reins</title>
+    <meta name="color-scheme" content="light dark" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <img src="icons/32.png" width="20" height="20" alt="" />
+      <h1>Reins</h1>
+      <span id="chip" class="chip" hidden></span>
+    </header>
+
+    <main>
+      <p id="where" class="where"></p>
+      <p id="line" class="line" role="status">Looking at this tab…</p>
+
+      <section id="help" class="box" hidden>
+        <p id="help-text"></p>
+        <div class="cmd">
+          <code id="cmd-up"></code>
+          <button type="button" class="copy" data-copy="cmd-up">Copy</button>
+        </div>
+        <p class="small">Or, in a project that has the Reins package:</p>
+        <div class="cmd">
+          <code id="cmd-hub"></code>
+          <button type="button" class="copy" data-copy="cmd-hub">Copy</button>
+        </div>
+      </section>
+
+      <p id="error" class="error" role="alert" hidden></p>
+
+      <button type="button" id="adopt" class="primary" hidden>Let an agent drive this tab</button>
+      <button type="button" id="release" hidden>Take this tab back</button>
+
+      <p id="note" class="small" hidden>
+        An agent still has to ask. The question comes up in the page, where you can also pause or stop it. Once you allow it, it can do in this tab what you
+        can do with the mouse and the keyboard.
+      </p>
+    </main>
+
+    <details id="settings">
+      <summary>Settings</summary>
+      <form id="form">
+        <label for="hub">Hub address</label>
+        <input id="hub" name="hub" type="text" spellcheck="false" autocomplete="off" placeholder="ws://127.0.0.1:7346/" />
+        <label for="key">Surface key <span class="small">(optional)</span></label>
+        <input id="key" name="key" type="password" spellcheck="false" autocomplete="off" />
+        <p id="key-note" class="small"></p>
+        <div class="row">
+          <button type="submit">Save</button>
+          <button type="button" id="forget" hidden>Remove the key</button>
+          <span id="saved" class="small" role="status"></span>
+        </div>
+      </form>
+    </details>
+
+    <footer>
+      <span class="small">Extension id</span>
+      <code id="id"></code>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

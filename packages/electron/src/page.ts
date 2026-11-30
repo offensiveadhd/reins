@@ -29,11 +29,19 @@ import type { AppInfo, Level, Link, Scope, WebSocketLike } from '@reins/core';
 import { createDriver } from '@reins/driver';
 import { pagePolicy } from './page-policy.js';
 
+export { pagePolicy } from './page-policy.js';
+export type { PagePolicyOptions } from './page-policy.js';
+
 export interface PageConfig {
-  /** The function the debugging connection put in this world: page to injector, one JSON text per call. */
-  binding: string;
-  /** The name this file gives the function the injector calls: injector to page. */
-  deliver: string;
+  /** The function the debugging connection put in this world: page to injector, one JSON text per call. Not needed with a `PageWire`. */
+  binding?: string;
+  /** The name this file gives the function the injector calls: injector to page. Not needed with a `PageWire`. */
+  deliver?: string;
+  /**
+   * What put the driver here, for the lines this file writes about it. Default: the command
+   * that adopted this app. A browser extension that carries a tab names itself.
+   */
+  by?: string;
   app: AppInfo;
   /**
    * `link`: the injector hosts the broker, and this page's frames travel over the debugging
@@ -82,6 +90,18 @@ export type InjectorMessage =
   | { op: 'alive' }
   | { op: 'stop'; why?: string };
 
+/**
+ * How a document reaches what put its driver there, when that is not a pair of functions
+ * on the global object: a browser extension's content script has a port to its service
+ * worker (`@reins/tab`).
+ */
+export interface PageWire {
+  /** Page to injector: one JSON text per call. */
+  post(text: string): void;
+  /** Called once, with the function that takes what the injector sends. */
+  deliver(take: (m: InjectorMessage) => void): void;
+}
+
 interface Handlers {
   opened?(): void;
   data(d: string | Uint8Array): void;
@@ -113,10 +133,13 @@ function fromBase64(text: string): Uint8Array {
  * Start the driver in this document. Does nothing in a frame inside the page, in a
  * document that is not a page of the app (`about:blank`, DevTools), or a second time.
  */
-export function start(cfg: PageConfig): void {
+export function start(cfg: PageConfig, wire?: PageWire): void {
   const g = globalThis as unknown as Record<string | symbol, any>;
   if (g[STARTED]) return;
   g[STARTED] = true;
+  const by = typeof cfg.by === 'string' && cfg.by !== '' ? cfg.by : 'the command that adopted this app';
+  /** What carries the frames when the page does not open the socket itself. */
+  const carrier = wire !== undefined ? by : 'the debugging connection';
   const win = g as unknown as Window;
   let framed = true;
   try {
@@ -127,7 +150,7 @@ export function start(cfg: PageConfig): void {
   if (framed) return;
   const href = String(win.location.href);
   if (href === 'about:blank' || href.startsWith('devtools:') || href.startsWith('chrome')) return;
-  const post = g[cfg.binding] as ((text: string) => void) | undefined;
+  const post = wire !== undefined ? (text: string): void => wire.post(text) : cfg.binding !== undefined ? (g[cfg.binding] as ((text: string) => void) | undefined) : undefined;
   if (typeof post !== 'function') return;
 
   const send = (m: PageMessage): void => {
@@ -161,6 +184,9 @@ export function start(cfg: PageConfig): void {
       h.close(true, why);
     }
     say(`stopped: ${why}`);
+    // Everything this call made is ended for good. What put the driver here may start
+    // another in this document later (a tab handed over again): that is a new start.
+    g[STARTED] = false;
   };
 
   // ───────── the lease ─────────
@@ -187,7 +213,7 @@ export function start(cfg: PageConfig): void {
     if (asked === 0) {
       asked = now;
       send({ op: 'ping' });
-    } else if (now - asked > graceMs) stop('the command that adopted this app is gone');
+    } else if (now - asked > graceMs) stop(`${by} is gone`);
     return false;
   };
 
@@ -200,7 +226,7 @@ export function start(cfg: PageConfig): void {
     const ok = leased();
     if (stopped) return;
     if (ok && held.length === 0) return run();
-    if (held.length >= HELD_MAX) return stop('the command that adopted this app does not answer');
+    if (held.length >= HELD_MAX) return stop(`${by} does not answer`);
     held.push(run);
   };
 
@@ -245,9 +271,9 @@ export function start(cfg: PageConfig): void {
   const shut = (ch: number): void => {
     if (chans.delete(ch)) send({ op: 'close', ch });
   };
-  g[cfg.deliver] = (m: InjectorMessage): void => {
+  const take = (m: InjectorMessage): void => {
     if (stopped) return;
-    if (m.op === 'stop') return stop(typeof m.why === 'string' ? m.why : 'the command that adopted this app has stopped');
+    if (m.op === 'stop') return stop(typeof m.why === 'string' ? m.why : `${by} has stopped`);
     // Whatever else it says, the injector said it: the lease is renewed, and frames that waited go first.
     renewed();
     if (m.op === 'alive') return;
@@ -260,6 +286,8 @@ export function start(cfg: PageConfig): void {
       h.close(m.final === true, m.why);
     }
   };
+  if (wire !== undefined) wire.deliver(take);
+  else if (cfg.deliver !== undefined) g[cfg.deliver] = take;
 
   const app: AppInfo = { ...cfg.app };
 
@@ -420,7 +448,7 @@ export function start(cfg: PageConfig): void {
 
       #fallback(): void {
         if (transport === 'auto' && !stopped) {
-          tell('the page could not open a socket to the hub; asking the debugging connection to carry the frames');
+          tell(`the page could not open a socket to the hub; asking ${carrier} to carry the frames`);
           this.#relay();
         } else this.#end();
       }
@@ -440,14 +468,14 @@ export function start(cfg: PageConfig): void {
           opened: () => {
             if (this.readyState !== 0) return;
             this.readyState = 1;
-            tell(kind === 'link' ? 'connected through the debugging connection, which other programs can use too: the hub counts as unverified' : 'connected through the debugging connection');
+            tell(kind === 'link' ? 'connected through the debugging connection, which other programs can use too: the hub counts as unverified' : `connected through ${carrier}`);
             this.onopen?.({});
           },
           data: (d) => {
             // A broker in the injector answers at once: the socket is open when its first frame is here.
             if (this.readyState === 0) {
               this.readyState = 1;
-              tell(kind === 'link' ? 'connected through the debugging connection, which other programs can use too: the hub counts as unverified' : 'connected through the debugging connection');
+              tell(kind === 'link' ? 'connected through the debugging connection, which other programs can use too: the hub counts as unverified' : `connected through ${carrier}`);
               this.onopen?.({});
             }
             this.onmessage?.({ data: typeof d === 'string' ? d : d.buffer });

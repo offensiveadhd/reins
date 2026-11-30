@@ -3,10 +3,11 @@
  * reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
  *           [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
  *           [--surface-key <appId>=<path>]... [--require-key] [--no-announce]
- *           [--agent <kid>=<path>]... [--no-surface-sockets]
+ *           [--agent <kid>=<path>]... [--no-surface-sockets] [--allow-extension <id>]...
  */
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { carrierOrigin } from '@reins/core';
 import type { PolicyProfile } from '@reins/core';
 import { MIN_KEY_CHARS } from './broker.js';
 import { headedFileAudit, loadConfig } from './cli-support.js';
@@ -18,8 +19,12 @@ import type { HubOptions } from './server.js';
 const USAGE = `usage: reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
                  [--config hub.json] [--token-file <path>] [--audit <path>] [--audit-key-file <path>]
                  [--surface-key <appId>=<path>]... [--require-key] [--no-announce]
-                 [--agent <kid>=<path>]... [--no-surface-sockets]
+                 [--agent <kid>=<path>]... [--no-surface-sockets] [--allow-extension <id>]...
 
+--allow-extension lets the Reins browser extension with that id bring in tabs: the
+person hands a tab over in the browser, and the extension carries it to this hub. Such
+a tab is admitted when it shows a page of the web, also one that no --allow-origin
+names. The extension's window shows its id.
 --agent adds a credential of its own for one agent, with its key in that file (created
 when missing): the agent then starts with --kid <kid> --token-file <path>. The first
 --agent replaces the default token file; --token-file, when given too, stays the
@@ -57,6 +62,8 @@ interface Args {
   port?: number;
   profile?: PolicyProfile;
   origins: string[];
+  /** `--allow-extension`: the origins of the browser extensions that may carry tabs here. */
+  carriers: string[];
   config?: string;
   tokenFile?: string;
   audit?: string;
@@ -71,7 +78,7 @@ interface Args {
 }
 
 function parseArgs(argv: string[]): Args {
-  const out: Args = { origins: [], surfaceKeys: [], agents: [], surfaceSockets: true, requireKey: false, announce: true, managed: false };
+  const out: Args = { origins: [], carriers: [], surfaceKeys: [], agents: [], surfaceSockets: true, requireKey: false, announce: true, managed: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const eq = arg.indexOf('=');
@@ -99,6 +106,13 @@ function parseArgs(argv: string[]): Args {
       case '--allow-origin':
         out.origins.push(value());
         break;
+      case '--allow-extension': {
+        const v = value();
+        const origin = carrierOrigin(v);
+        if (origin === null) die(`--allow-extension takes the id of a browser extension (32 letters, shown in the extension's window) or its origin, as in chrome-extension://<id>; got ${JSON.stringify(v.slice(0, 80))}`);
+        if (!out.carriers.includes(origin)) out.carriers.push(origin);
+        break;
+      }
       case '--config':
         out.config = value();
         break;
@@ -176,9 +190,12 @@ async function main(): Promise<void> {
   }
   const profile: PolicyProfile = typeof opts.policy === 'string' ? opts.policy : (opts.policy?.profile ?? 'guarded');
   if (args.origins.length > 0) opts.surfaces.origins = args.origins;
+  if (args.carriers.length > 0) opts.surfaces.carriers = [...new Set([...(Array.isArray(opts.surfaces.carriers) ? opts.surfaces.carriers : []), ...args.carriers])];
+  const carriers = Array.isArray(opts.surfaces.carriers) ? opts.surfaces.carriers : [];
   if (opts.surfaces.origins.length === 0) {
     if (profile === 'open') opts.surfaces.origins = [...OPEN_DEFAULT_ORIGINS];
-    else die(`profile ${profile} needs at least one --allow-origin <origin> (or surfaces.origins in --config)`);
+    // A hub that takes tabs from an extension and nothing else needs no origin named.
+    else if (carriers.length === 0) die(`profile ${profile} needs at least one --allow-origin <origin> or --allow-extension <id> (or surfaces.origins in --config)`);
   }
 
   const lines: string[] = [];
@@ -265,7 +282,16 @@ async function main(): Promise<void> {
   out.write(`profile: ${profile}\n`);
   // The versions offered to every peer, newest first. Which one a connection speaks is in its `connect` record of the audit log (`v`).
   out.write(`protocol: ${hub.broker.info().v.join(', ')}\n`);
-  out.write(`allowed surface origins: ${opts.surfaces.origins.join(', ')}\n`);
+  out.write(`allowed surface origins: ${opts.surfaces.origins.length > 0 ? opts.surfaces.origins.join(', ') : 'none'}\n`);
+  if (carriers.length > 0) {
+    out.write(`tabs carried by: ${carriers.join(', ')}\n`);
+    if (opts.surfaceSockets === false) process.stderr.write('reins-hub: warning: --no-surface-sockets closes the socket to surfaces, carried tabs included: --allow-extension has no effect\n');
+    else {
+      out.write(
+        `a tab the person hands over with that extension is admitted when it shows a page of the web, whatever its origin; it is listed as ${opts.surfaces.requireKey === true ? 'verified, since surface keys are required' : 'unverified unless the extension holds a surface key'}\n`,
+      );
+    }
+  }
   for (const w of originWarnings(opts.surfaces.origins, { requireKey: opts.surfaces.requireKey === true, surfaceSockets: opts.surfaceSockets !== false })) {
     process.stderr.write(`reins-hub: warning: ${w}\n`);
   }
@@ -283,6 +309,7 @@ async function main(): Promise<void> {
         started: new Date().toISOString(),
         profile,
         origins: [...opts.surfaces.origins],
+        ...(carriers.length > 0 && { carriers: [...carriers] }),
         ...(tokenFile !== undefined && { tokenFile }),
         ...(args.managed && { managed: true }),
       });

@@ -42,7 +42,10 @@ taken as their UTF-8 bytes. base64url is RFC 4648 section 5 without padding.
 ```
 
 - **Surface**: a web page that embeds the driver. It dials out to the hub, because a tab
-  cannot listen.
+  cannot listen. A page that was not built for Reins is a surface too once the driver is
+  put into it from outside: by a command that holds an app's debugging connection, by a
+  browser extension its person handed the tab to, or by script the person runs in the
+  page (section 15).
 - **Agent**: an AI harness, or an assistant running in another tab or in the same page.
 - **Hub**: the broker both connect to. It authenticates peers, issues grants, enforces
   the hub policy and rate limits, routes requests and keeps the audit log. The broker
@@ -113,6 +116,35 @@ NOT give it a surface key, which could be read back through the port.
 A hub whose surfaces are all linked in-process MAY close its socket to surfaces
 (`surfaceSockets: false`). On a socket of such a hub a `hello` with role `surface` MUST
 be answered `bye {code:"E_ORIGIN"}`, whatever `Origin` header came with it.
+
+**Carried socket.** A browser extension can run the driver in the document of a tab
+without being that page, and open the socket for it. Unlike a program outside the
+browser it cannot choose the `Origin` header that socket sends: the browser writes the
+extension's own origin there (`chrome-extension://<id>`), and no page and no other
+extension can send it. So a hub MAY list extensions as *carriers* (`surfaces.carriers`),
+each by that origin, written out and never as a pattern. A carrier opens
+`ws://127.0.0.1:7346/tab?origin=<origin>`: the path `/tab`, and one query parameter that
+states the origin of the page it carries, percent-encoded, as section 5 writes an origin.
+A hub MUST refuse the upgrade of such a request unless its `Origin` header is, character
+for character, one of the hub's carriers and the request states exactly one well-formed
+origin. It MUST take the stated origin as the origin of that connection wherever this
+document speaks of a connection's origin (`hello.surface.url` has to have it, the
+admission rate counts by it, agents see it), and it MUST give the connection the surface
+role only: a `hello` with role `agent` is answered `bye {code:"E_ORIGIN"}`.
+
+A carried page of the web, of an `http:` or `https:` origin, is admitted whether or not
+the surface allowlist names that origin. The listing of the carrier is what admits it:
+the person chose that tab in their own browser, which is more than an allowlist entry
+says. A carried page of any other origin (`file://`, `null`, an app's) MUST be refused
+with `E_ORIGIN` unless the allowlist names that origin, as on an ordinary socket. A
+carried socket is still a socket, and a program on the machine can send a carrier's
+`Origin` (rule 4 of section 14): the hub MUST NOT list a surface that came over one as
+`verified` unless it proved a surface key. The carrier's origin is recorded with the
+connection (`via`, section 13). A hub with `surfaceSockets: false` has no carriers.
+
+A carrier MUST state the origin its browser reports for the document that asked for the
+socket, and never one that the page sent. It MUST NOT dial a hub that is not on a
+loopback address.
 
 Every transport is wrapped as a `Link` (see `protocol.ts`). A link queues inbound
 messages until a handler is assigned, at most 4096 messages and 16 MiB; past either bound
@@ -1751,7 +1783,8 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
   each other), and the agent that spoke. The
   text of a chat message MUST NOT be written to the audit log: a message is on record by
   its length and its digest. A `connect` record has `v`, the protocol version the
-  connection speaks (section 16). A request that waited (`E_WAITING`), one repeated with
+  connection speaks (section 16), and for a carried socket (section 3) `via`, the origin
+  of the carrier: `origin` is then what that carrier stated. A request that waited (`E_WAITING`), one repeated with
   its ticket, and the `person` record of its answer carry `ticket`. A record has `seq`
   (counting from 1), `ts`, `kind`, agent, surface, method, action name, `value`, `chars`, outcome,
   `args`, the duration, `prev` and `hash`. `args` covers the request params without `s`:
@@ -1834,7 +1867,7 @@ model behind them.
 
 ## 15. Reference implementation
 
-Six packages. The public API of each is normative for this repository.
+Seven packages. The public API of each is normative for this repository.
 
 ### `@reins/core` (isomorphic, no dependencies)
 
@@ -1989,7 +2022,7 @@ interface AgentCredential { kid: string; key: string; name?: string; scopes?: Sc
 interface BrokerConfig {
   name?: string
   agents: AgentCredential[]
-  surfaces: { origins: string[]; requireKey?: boolean; keys?: Record<string, string>; pins?: Record<string, string> }
+  surfaces: { origins: string[]; requireKey?: boolean; keys?: Record<string, string>; pins?: Record<string, string>; carriers?: string[] }   // carriers: browser extensions that may carry a tab here (section 3)
   policy?: PolicyInput
   limits?: Partial<Limits>
   audit?: AuditSink
@@ -2037,12 +2070,14 @@ Windows. It then reads the log in chunks and refuses it when a line is longer th
 CLI: `reins-hub [--port 7346] [--profile open|guarded|kiosk] [--allow-origin <origin>]...
 [--config hub.json] [--token-file <path>] [--surface-key <appId>=<path>]... [--require-key]
 [--audit <path>] [--audit-key-file <path>] [--agent <kid>=<path>]... [--no-surface-sockets]
-[--no-announce]`. With no agent configured it creates one
+[--allow-extension <id>]... [--no-announce]`. With no agent configured it creates one
 credential (`kid` `default`) and writes the secret to the token file (default
 `.reins/token`). `--agent <kid>=<path>` adds a credential with that `kid` whose key is in
 that file, created like any secret file when it is missing; with it and without
 `--token-file` there is no credential `default`. `--no-surface-sockets` is
-`surfaceSockets: false` (section 3). A malformed configuration stops it with "invalid configuration ...".
+`surfaceSockets: false` (section 3). `--allow-extension <id>` adds a carrier (section 3):
+the id of a Chromium extension, 32 letters from `a` to `p`, or an extension's origin
+written out; with one, a hub under `guarded` or `kiosk` needs no `--allow-origin`. A malformed configuration stops it with "invalid configuration ...".
 Secret files that do not exist are created with a random key: written inside a new
 temporary directory next to the file that is restricted to the current user first, then
 hard-linked into place (moved, on a volume without hard links); a file that appears
@@ -2404,6 +2439,8 @@ or the arguments name comes first.
 admits those origins is running, with its token in the Reins folder, and returns once the
 hub has announced itself. A hub that `up` started is restarted to admit a further origin;
 a hub started any other way is left alone, and `up` then reports what it does not admit.
+`--allow-extension <id>` is treated the same way, for the carriers of section 3, and may
+stand alone: a hub's announcement lists its carriers next to its origins.
 What such a hub warns about on its own console goes to a log file, so `up` prints it
 itself, when it starts the hub and when it finds it running: one line for an allowlist
 entry that names no page (`null`, `file://`; section 5, "Origins").
@@ -2600,6 +2637,80 @@ between the two, and neither of them ends a process it knows only by its id. Bef
 starts an app with `--debug-port`, the command makes sure that no browser answers on
 that port yet. An app it attached to is left running. `--surface-key-file` is refused
 together with a debugging port.
+
+### `@reins/tab`
+
+```ts
+// @reins/tab: Node
+extensionDir(): string | undefined                             // the browser extension, as a folder to load unpacked
+bundlePath(name?: string): string | undefined                  // reins-tab.min.js (default) or reins-tab.iife.js
+pasteCode(source: string, options?: { hub?: string }): string  // the page bundle, then the call that starts it
+loaderCode(options: { src: string; integrity?: string; hub?: string }): string   // a few lines that fetch the bundle from src and start it
+loaderTag(options: { src: string; integrity?: string; hub?: string }): string    // the same as one <script> tag
+bookmarklet(code: string): string                              // script as the address of a bookmark
+integrity(bytes: Uint8Array | string): string                  // "sha384-" and the digest: what a loader pins
+serveTab(options: { source: string | Uint8Array; port?: number }): Promise<{ url: string; port: number; close(): Promise<void> }>   // GET /reins-tab.js on 127.0.0.1, default port 7347
+loopbackHub(url: string, hosts?: readonly string[]): string    // throws for anything but ws:// on a loopback address
+class Relay {                                                  // the extension's service worker, apart from the browser's API
+  constructor(host: RelayHost)
+  adopt(tabId: number): Promise<{ ok: true } | { ok: false; why: string }>   // the person hands a tab over
+  release(tabId: number): Promise<void>                        // and takes it back
+  connected(port: PortLike): void                              // a content script opened its port
+  navigated(tabId: number): Promise<void>                      // a handed-over tab loaded a document
+  removed(tabId: number): Promise<void>
+  state(tabId: number): Promise<TabState>
+}
+
+// dist/bundle/reins-tab.iife.js and reins-tab.min.js: the page, as the global ReinsTab
+ReinsTab.start(options?: { hub?: string; key?: string; app?: Partial<AppInfo>; levels?: Level[]; scopes?: Scope[]; quiet?: boolean }): { readonly status: string; stop(): void }
+ReinsTab.stop(): void
+
+// @reins/electron/page: the page half of an adoption, which the extension's content script uses too
+start(config: PageConfig, wire?: { post(text: string): void; deliver(take: (m: InjectorMessage) => void): void }): void
+```
+
+**A tab nobody built for Reins.** The driver is the one an adopted Electron app gets
+(`reins-electron`, above): the `guarded` profile, no declared actions, so an agent has the
+UI tree, synthetic input, the cursor, toasts, highlights and the chat, and the person has
+the consent prompt, the indicator and the panel, which offers no level that loosens
+anything. The surface names itself `browser-tab`, after the page's host. There are
+three ways to put it into a tab, and they differ in where the driver runs and in who
+opens the socket.
+
+**The extension** (`dist/extension`, Manifest V3, Chromium). Its permissions are
+`activeTab`, `scripting` and `storage`: it has no access to any site by itself. Opening
+its window on a tab is what lets it into that tab, and pressing "Let an agent drive this
+tab" there hands the tab over. The extension MUST run the driver only in the top-level
+document of a tab that the person handed over in the extension's own window, and MUST
+end that driver for good when the person takes the tab back. It remembers the origin the
+tab had when it was handed over, and follows the tab through reloads and navigations on
+that origin. A document of any other origin MUST NOT be given a driver: the tab is then
+no longer handed over, there or anywhere, until the person hands it over again. The
+driver runs in the world of the extension's content scripts, which shares the document
+with the page and none of its JavaScript objects, so the page's scripts can reach neither
+the driver nor the port its frames travel on. The driver opens no socket. It asks the
+extension's service worker for one, and the worker dials the hub as a carrier (section
+3), on `127.0.0.1` or `localhost` only, which the extension's own Content Security Policy
+enforces as well. The page's Content Security Policy and its permission to reach this
+device therefore play no part. The lease of an adopted document holds here too, with the
+worker in the place of the command: a document that has not heard the worker for 10 s
+hands its driver no frame. Without a surface key such a page treats its hub as
+unverified, and the hub lists it as unverified; the extension's settings take the key the
+hub holds for `browser-tab`, which stays in the content scripts' world.
+
+**Pasted code** (`reins-tab paste`): the page bundle and `ReinsTab.start()`, for the
+console of the tab. **A loader** (`reins-tab loader`, `reins-tab serve`): a few lines
+that add a `<script>` for the bundle at a URL and start it, with the `integrity` of this
+package's build unless `--no-integrity` is given, so that the page runs that script or
+none; `serve` puts the bundle on `127.0.0.1` for it, and `--tag` and `--bookmarklet` give
+the loader as an HTML tag and as the address of a bookmark. Either way the driver runs
+in the page's own world, where the page's scripts are not kept from it
+(`docs/SECURITY.md`, "What Reins does not protect against"), and
+the page opens the socket itself: the hub has to admit the page's origin by name, and
+the page's Content Security Policy and the browser's permission for loopback apply
+(section 3). `ReinsTab.start` MUST NOT dial a hub that is not on a loopback address,
+whatever it is given: script that a page was talked into loading is not something that
+can be pointed at another machine.
 
 ## 16. Versioning
 

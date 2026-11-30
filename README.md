@@ -15,6 +15,7 @@
   <a href="#make-an-app-drivable">Make an app drivable</a> ·
   <a href="#drive-it-from-an-agent">Drive it from an agent</a> ·
   <a href="#electron">Electron</a> ·
+  <a href="#any-tab">Any tab</a> ·
   <a href="#try-the-demo">Try the demo</a> ·
   <a href="docs/SPEC.md">Spec</a> ·
   <a href="docs/SECURITY.md">Security</a> ·
@@ -25,7 +26,8 @@ Reins is a protocol, and a reference implementation, for letting an AI agent dri
 web app that is running in a browser tab. The agent reads the screen as a compact
 tree, calls the app's own actions, moves a visible cursor and puts data in front of
 the person. The app decides what an agent may do, the person watches and can stop it,
-and a kiosk can lock it down to a fixed allowlist.
+and a kiosk can lock it down to a fixed allowlist. A page that was not built for it can be
+driven too: [any tab](#any-tab) you hand over, with a browser extension or a pasted line.
 
 ## See it run
 
@@ -131,15 +133,19 @@ For a static page with no build step, copy one file out of the package and impor
 
 | File in `dist/bundle/` | What it is | Size |
 |---|---|---|
-| `reins.js` | The kit: driver, agent SDK, in-tab broker | 446 KiB |
-| `reins-driver.js` | The driver only (ES module) | 341 KiB |
-| `reins-driver.iife.js` | The driver as a global, `Reins.createDriver(...)` | 359 KiB |
-| `reins-agent.js` | The agent SDK only | 69 KiB |
-| `reins-broker.js` | The in-tab broker only | 122 KiB |
-| `reins-electron.js` | `electronLink()`, for a page in an Electron window | 11 KiB |
-| `reins-adopt.iife.js` | The driver for an app adopted by `reins-electron` | 370 KiB |
+| `reins.js` | The kit: driver, agent SDK, in-tab broker | 520 KiB |
+| `reins-driver.js` | The driver only (ES module) | 396 KiB |
+| `reins-driver.iife.js` | The driver as a global, `Reins.createDriver(...)` | 416 KiB |
+| `reins-agent.js` | The agent SDK only | 80 KiB |
+| `reins-broker.js` | The in-tab broker only | 138 KiB |
+| `reins-electron.js` | `electronLink()`, for a page in an Electron window | 12 KiB |
+| `reins-adopt.iife.js` | The driver for an app adopted by `reins-electron` | 427 KiB |
+| `reins-tab.iife.js` | The driver for any tab, as a global: `ReinsTab.start()` | 421 KiB |
+| `reins-tab.min.js` | The same, minified: the file to paste, or to serve to a loader | 220 KiB |
 
-Sizes are unminified and uncompressed. The bundles have no dependencies and no
+The browser extension is not a bundle but a folder, `dist/extension`.
+
+Sizes are uncompressed, and unminified but for the last. The bundles have no dependencies and no
 `node:` imports, and they run under a strict Content Security Policy
 (`script-src 'self'`, no inline script, no `eval`).
 
@@ -155,9 +161,10 @@ Sizes are unminified and uncompressed. The bundles have no dependencies and no
 | `@offensiveadhd/reins/electron` | An Electron window as a surface: `reinsMain`, `preloadPath` | Electron main process |
 | `@offensiveadhd/reins/electron/renderer` | The page half, `electronLink` | Electron page |
 | `@offensiveadhd/reins/electron/adopt` | Adopting an app through its debugging connection | Node |
+| `@offensiveadhd/reins/tab` | Any tab: the texts to paste, the loader, where the extension is | Node |
 
-The package also installs the commands `reins-hub`, `reins`, `reins-mcp`, `reins-tools`
-and `reins-electron`. Run
+The package also installs the commands `reins-hub`, `reins`, `reins-mcp`, `reins-tools`,
+`reins-electron` and `reins-tab`. Run
 them as `npx --no -- <command>` in the project that installed the package. The package
 is not on the npm registry, and `reins-mcp` there is the name of an unrelated package:
 in a folder that does not have this one, a plain `npx reins-mcp` offers to install
@@ -316,7 +323,9 @@ machine, and the agent does the rest itself.
   says so when it sees JSON without its quotes.
 - **No hub running?** `node "$HOME/.reins/reins.mjs" up --allow-origin <origin of the page>`
   starts one in the background and returns when it is listening. Run again with
-  another origin, it restarts the hub it started so that both are admitted. It never
+  another origin, it restarts the hub it started so that both are admitted.
+  `--allow-extension <id>` does the same for the tabs the [browser extension](#any-tab)
+  brings. It never
   touches a hub you started by hand. `status` says what is running, `down` stops a
   hub that `up` started.
 - **No launcher yet?** A hub writes it when it starts, and so does `reins-tools setup`
@@ -375,6 +384,105 @@ guide has two walk-throughs, each step marked as run or not run: Claude Code dri
 Hermes Desktop, and Claude and Hermes working on one page while you watch and can pause,
 stop or change either one. A complete app, scripted agents and a check that runs all of
 it in a real Electron are in [examples/electron](examples/electron).
+
+## Any tab
+
+A page does not have to be built for Reins. The driver can be put into a tab from outside,
+and that tab is then a surface like any other: an agent asks to attach, you are asked in
+the page, and the indicator, Pause, Stop, the panel and the chat are there. The guide,
+with every command and what was run, is [docs/TAB.md](docs/TAB.md).
+
+| | [The extension](#the-extension) | [Pasted code](#pasted-code-or-a-loader) | [A loader](#pasted-code-or-a-loader) |
+|---|---|---|---|
+| What you do | load it once; press a button on the tab | paste about 220 KiB into the tab's console | paste or bookmark about 500 characters that fetch the code from a URL |
+| The driver runs in | a world of its own, out of the page's reach | the page's own world | the page's own world |
+| The socket is opened by | the extension | the page | the page |
+| Under a strict Content Security Policy | works | works unless `connect-src` forbids the hub | works only if `script-src` allows the URL as well |
+| The hub admits the tab by | `--allow-extension <id>`, once | `--allow-origin <the page's origin>` | the same |
+
+**What an attached agent can do in such a tab is everything you can do there with the
+mouse and the keyboard.** The page declared no actions, so there is no second question for
+"Send" or "Buy": one Allow at attach covers the tab. Hand a tab over only when that is what
+you mean. Password, card and one-time-code fields are never read, and the panel switches
+single scopes off.
+
+### The extension
+
+```bash
+npx --no -- reins-tab extension        # prints the folder to load
+```
+
+In a Chromium browser open `chrome://extensions`, switch on Developer mode, press "Load
+unpacked" and choose that folder. The extension asks for `activeTab`, `scripting` and
+`storage`: it has no access to any site until you open its window on a tab, and then to
+that tab only. Its window shows its id. Start a hub that takes tabs from it:
+
+```bash
+node "$HOME/.reins/reins.mjs" up --allow-extension <the id>
+```
+
+Without the launcher, in a project that has the package:
+`npx --no -- reins-hub --profile guarded --allow-extension <the id>`. No origin has to be
+named: a tab you hand over is admitted whatever site it shows, and what a web page may do
+at the hub by itself is unchanged.
+
+Then open the extension on a tab and press "Let an agent drive this tab". The window says
+where the tab stands (handed over, no hub with the command to start one, refused and why,
+a request waiting), and "Take this tab back" ends it at once.
+
+| | | |
+|---|---|---|
+| ![The extension's window on a tab that is not handed over: the tab's origin, "This tab is yours alone. No agent can see it or reach it.", the button "Let an agent drive this tab", and the extension's id](docs/tab/1-window-yours-alone.png) | ![The same window after the tab was handed over with no hub that takes it: "No hub took the connection", the two commands that start one with this extension's id, each with a Copy button, and "Take this tab back"](docs/tab/2-window-no-hub.png) | ![A page with a strict Content Security Policy, and over it the consent prompt: the agent "Tab check" wants to control this page, the warning "Unverified hub", the scopes it asks for, and Deny, Later and Allow](docs/tab/3-prompt-in-the-page.png) |
+| The window, on a tab that is yours alone. | Handed over, and no hub takes it: the window gives the command, with its own id. | An agent asks. The prompt is in the page, whatever the page's policy. |
+
+The pictures are from `npm run test:tab -- --shots <folder>`, against a test page on a
+loopback port.
+
+```bash
+node "$HOME/.reins/reins.mjs" reins_attach '{"reason":"fill in this form with me"}'   # the page asks you
+node "$HOME/.reins/reins.mjs" reins_observe
+```
+
+- **Apart from the page.** The driver runs in the world of the extension's content
+  scripts. The page's scripts share the document with it and nothing else: they cannot
+  reach it, speak for it, or answer its prompt by replacing built-ins.
+- **Any page.** The extension opens the socket and carries the frames, so the page's
+  Content Security Policy plays no part and the browser has no reason to ask whether that
+  site may reach this device.
+- **Only the tab you chose, only on that site.** A reload or another page of the same
+  origin is followed. When the tab leaves the site it is no longer handed over, there or
+  back again, until you press the button again.
+- **Verified with a key.** Without one the prompt says "Unverified hub" and the hub lists
+  the tab as unverified. Start the hub with `--surface-key browser-tab=<file> --require-key`
+  and paste the key into the extension's settings.
+
+### Pasted code, or a loader
+
+For a browser you cannot install an extension in, or a quick look at a page of your own:
+
+```bash
+npx --no -- reins-tab paste | clip     # the driver and the call that starts it; pbcopy on macOS
+npx --no -- reins-tab serve            # or: serve it on 127.0.0.1 and print a short loader for it
+```
+
+Paste either into the console of the tab (F12). The loader is a few lines that add the
+script from `http://127.0.0.1:7347/reins-tab.js` and start it. It is pinned to the hash of
+this package's build, so the page runs that script or none. `reins-tab loader
+--bookmarklet` gives it as a bookmark to press on any tab, `--tag` as one `<script>` tag
+for a page you can edit, and `--src <url>` points it at a copy you host yourself.
+
+The page opens the socket itself here, so the hub has to admit its origin:
+
+```bash
+node "$HOME/.reins/reins.mjs" up --allow-origin https://example.com
+```
+
+The console says what happened, in lines that start with `[Reins]`, and
+`ReinsTab.stop()` or a reload ends it. Two limits come with running in the page's own
+world: a Content Security Policy that forbids the connection (or, for a loader, the
+script) stops it, and the page's scripts are not kept away from the driver, so use it on
+a page whose script you trust as you trust the agent. The code dials a hub on a loopback
+address and no other.
 
 ## Use it from an MCP harness
 
@@ -687,12 +795,17 @@ The security model, the threats considered and the limits are in
   person can pause or stop the agent at any time, and is the only one who can change
   how much an agent asks.
 - Text that comes from a page is marked as data wherever a model reads it.
+- A tab that was not built for Reins is driven only after the person handed it over, and
+  only on the site it showed then. With the extension the driver is out of the page's
+  reach; pasted into the page it is not.
 
 Version 0.1 has had two adversarial reviews by reviewers that did not write the code.
 Every finding was fixed and has a regression test. Permission levels and the panel were
 added after those reviews and then had two of their own, the second on the fixes of the
 first; what they found, what was fixed and what is left as a stated limit is in the
-Review section of the security document. What Reins does not protect
+Review section of the security document. The carried socket, the browser extension and
+the page code for any tab came after all of them and have not been reviewed by anyone but
+their author. What Reins does not protect
 against is listed there too; read that list before deploying.
 
 To report a vulnerability, see the Reporting section of
@@ -719,6 +832,11 @@ see the browser notes in
 [docs/SECURITY.md](docs/SECURITY.md#browser-access-to-loopback). The in-tab shape
 needs no network access and so is not affected by loopback restrictions.
 
+The browser extension is Manifest V3 for Chromium, and was run in Chrome 158 on Windows
+(`npm run test:tab`). Edge and other Chromium browsers were not tried, and there is no
+extension for Firefox or Safari. With the extension the page opens no socket, so what a
+browser asks of a public site that reaches loopback does not apply to it.
+
 ## Develop
 
 ```bash
@@ -728,6 +846,7 @@ npm test               # every test
 npm run test:conformance
 npm run test:package   # pack, install into an empty project, import, type-check
 npm run test:electron  # opt-in: a real Electron, after npm install in examples/electron
+npm run test:tab       # opt-in: the extension, pasted code and loaders in a real Chromium
 ```
 
 CI runs all of these on Ubuntu and Windows.
@@ -741,6 +860,7 @@ CI runs all of these on Ubuntu and Windows.
 | [`packages/mcp`](packages/mcp) | The MCP adapter and the `reins-mcp` command. |
 | [`packages/kit`](packages/kit) | The single entry point for browser projects. |
 | [`packages/electron`](packages/electron) | Electron: a window as a surface over a `MessagePort`, and the `reins-electron` command. |
+| [`packages/tab`](packages/tab) | Any tab: the browser extension, the page code to paste or load, and the `reins-tab` command. |
 | [`conformance`](conformance) | The conformance suite and test vectors. |
 | [`examples/kiosk`](examples/kiosk) | Brew Kiosk, the demo app, a scripted agent, and the in-tab example. |
 | [`examples/electron`](examples/electron) | Notes, an Electron app that is a surface, and the same app adopted. Installs Electron by itself; not a workspace. |
@@ -752,7 +872,8 @@ CI runs all of these on Ubuntu and Windows.
 Protocol 0.2, package 0.2.0. The wire format may change before 1.0, and a version change
 is announced in the handshake: this version still speaks protocol 0.1 with a hub, a page or
 an agent that knows no other (see section 16 of the spec). What changed is in
-[CHANGELOG.md](CHANGELOG.md). The package is marked `private` so it cannot be published to a registry by
+[CHANGELOG.md](CHANGELOG.md), which also lists what has been added since 0.2.0 and is not
+released: [any tab](#any-tab). The package is marked `private` so it cannot be published to a registry by
 accident; remove that line when you decide where it should be published.
 
 ## License
