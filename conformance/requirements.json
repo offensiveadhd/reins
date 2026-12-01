@@ -2450,5 +2450,166 @@
     "tests": [
       "WT-9 a prompt the agent withdraws moves the cool-off like a timeout; an agent's entries end with its grant, a replacing attach included, and the agent is told expired"
     ]
+  },
+  {
+    "id": "CS-1",
+    "section": "3",
+    "text": "A carried request is upgraded only when its Origin header is exactly one of the hub's carriers and it states exactly one well-formed origin.",
+    "quotes": [
+      "A hub MUST refuse the upgrade of such a request unless its `Origin` header is, character for character, one of the hub's carriers"
+    ],
+    "tests": [
+      "CS-1 a carried request is refused unless its Origin is one of the hub's carriers, written out",
+      "CS-1 a carried request that states no origin, two, or one that is not well formed is refused",
+      "CS-1 a list of carriers that holds a pattern or anything but an extension's origin is a configuration error"
+    ]
+  },
+  {
+    "id": "CS-2",
+    "section": "3",
+    "text": "The origin a carrier stated is the origin of the connection, and a carried connection takes the surface role only.",
+    "quotes": [
+      "It MUST take the stated origin as the origin of that connection",
+      "it MUST give the connection the surface role only"
+    ],
+    "tests": [
+      "CS-2 a carried surface is listed under the origin its carrier stated, and its URL has to have that origin",
+      "CS-2 a hello with role agent on a carried socket is answered bye E_ORIGIN"
+    ]
+  },
+  {
+    "id": "CS-3",
+    "section": "3",
+    "text": "A carried page of the web is admitted by the listing of its carrier; one of any other origin only when the surface allowlist names that origin.",
+    "quotes": [
+      "A carried page of any other origin (`file://`, `null`, an app's) MUST be refused with `E_ORIGIN` unless the allowlist names that origin"
+    ],
+    "tests": [
+      "CS-3 a carried page of the web is admitted though no allowlist entry names it; file://, null and an app origin only when one does"
+    ]
+  },
+  {
+    "id": "CS-4",
+    "section": "3",
+    "text": "A surface that came over a carried socket is verified only by a surface key.",
+    "quotes": [
+      "the hub MUST NOT list a surface that came over one as `verified` unless it proved a surface key"
+    ],
+    "tests": [
+      "CS-4 a carried surface is unverified without a surface key and verified with one; the audit record names the carrier"
+    ]
+  },
+  {
+    "id": "CS-5",
+    "section": "3",
+    "text": "A carrier states the origin its browser reports for the document that asked, never one the page sent, and dials a hub on a loopback address only.",
+    "quotes": [
+      "A carrier MUST state the origin its browser reports for the document that asked for the socket"
+    ],
+    "tests": [
+      "CS-5 the extension states the origin the browser reports for the document, whatever the page sends, and dials a loopback hub only"
+    ]
+  },
+  {
+    "id": "TB-1",
+    "section": "15",
+    "text": "The extension runs the driver only in the top-level document of a tab the person handed over in the extension's own window, and ends it for good when the person takes the tab back.",
+    "quotes": [
+      "The extension MUST run the driver only in the top-level document of a tab that the person handed over in the extension's own window",
+      "MUST end that driver for good when the person takes the tab back"
+    ],
+    "tests": [
+      "TB-1 a document gets a driver only in a tab the person handed over, only as the top-level document, and is told to stop when the tab is taken back"
+    ]
+  },
+  {
+    "id": "TB-2",
+    "section": "15",
+    "text": "A document of another origin than the tab had when it was handed over gets no driver, and the tab is then no longer handed over.",
+    "quotes": [
+      "A document of any other origin MUST NOT be given a driver"
+    ],
+    "tests": [
+      "TB-2 a tab that shows a document of another origin gets no driver and is no longer handed over"
+    ]
+  },
+  {
+    "id": "TB-3",
+    "section": "15",
+    "text": "The page code for a tab dials a hub on a loopback address only, whatever it is given.",
+    "quotes": [
+      "`ReinsTab.start` MUST NOT dial a hub that is not on a loopback address"
+    ],
+    "tests": [
+      "TB-3 the page code and the texts that start it refuse a hub that is not on a loopback address"
+    ]
+  },
+  {
+    "id": "PS-1",
+    "section": "3",
+    "text": "A pass travels as a second subprotocol of the page's socket, never in a URL.",
+    "quotes": [
+      "A pass MUST NOT be put into a URL"
+    ],
+    "tests": [
+      "PS-1 the driver offers its pass as a second subprotocol of its socket, and never in the address it dials"
+    ]
+  },
+  {
+    "id": "PS-2",
+    "section": "3",
+    "text": "The hub takes a pass only when its mac verifies under the hub's key and its end is no more than ten minutes ahead.",
+    "quotes": [
+      "The hub MUST take a pass only when its mac verifies under the hub's key"
+    ],
+    "tests": [
+      "PS-2 a pass that was not signed with the hub's key, or that claims to last longer than ten minutes, admits nothing"
+    ]
+  },
+  {
+    "id": "PS-3",
+    "section": "3",
+    "text": "A pass is first used before its end; that use ties it to the origin the browser stated, which alone may present it again, for twelve hours.",
+    "quotes": [
+      "The first use of a pass MUST come before its `end`",
+      "from then on the hub MUST refuse it from every other origin"
+    ],
+    "tests": [
+      "PS-3 a pass is good for a first use within ten minutes, then for the origin that used it and no other, for twelve hours"
+    ]
+  },
+  {
+    "id": "PS-4",
+    "section": "3",
+    "text": "A pass admits a page of the web whatever the allowlist names; a page of any other origin has to be on the allowlist, with a pass or without.",
+    "quotes": [
+      "a page of any other origin MUST be on the allowlist to be admitted, with a pass or without"
+    ],
+    "tests": [
+      "PS-4 a pass admits a page of the web that no allowlist entry names; file://, null and an app origin only when one does"
+    ]
+  },
+  {
+    "id": "PS-5",
+    "section": "3",
+    "text": "A connection admitted by a pass takes the surface role only, and its surface is verified only by a surface key.",
+    "quotes": [
+      "The hub MUST give a connection that was admitted by a pass the surface role only",
+      "MUST NOT list its surface as `verified` unless it proved a surface key"
+    ],
+    "tests": [
+      "PS-5 a connection admitted by a pass takes the surface role only, and its surface is verified only by a surface key"
+    ]
+  },
+  {
+    "id": "PS-6",
+    "section": "3",
+    "text": "The hub writes no pass into its audit log; the connect record says that a pass admitted the page.",
+    "quotes": [
+      "The hub MUST NOT write a pass into its audit log"
+    ],
+    "tests": [
+      "PS-6 the audit log says that a pass admitted the page, and holds nothing of the pass"
+    ]
   }
 ]

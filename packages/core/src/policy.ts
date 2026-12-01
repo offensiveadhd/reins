@@ -557,3 +557,91 @@ export function originAllowed(origin: string, patterns: string[]): boolean {
   }
   return false;
 }
+
+// ───────────────────────────── carried sockets (SPEC 3) ─────────────────────────────
+
+/** The path a carrier dials. The page's origin is the one query parameter, `origin`. */
+export const CARRY_PATH = '/tab';
+const CARRY_PARAM = 'origin';
+
+/**
+ * The origin of a browser extension, as a browser writes it in `Origin`: the only kind of
+ * program that is a carrier. It opens a socket for a page of another origin and cannot
+ * choose the `Origin` header it sends, so the browser's word for who it is can be listed.
+ */
+const CARRIER_ORIGIN = /^(?:chrome-extension|moz-extension|safari-web-extension):\/\/[a-z0-9-]{1,64}$/;
+/** A Chromium extension id: 32 letters from a to p. */
+const CHROMIUM_EXTENSION_ID = /^[a-p]{32}$/;
+
+/** Is `s` an origin that may stand in a hub's list of carriers. Never a pattern, a web origin, `file://` or `null`. */
+export function isCarrierOrigin(s: unknown): s is string {
+  return typeof s === 'string' && CARRIER_ORIGIN.test(s);
+}
+
+/**
+ * The carrier origin a person named: a Chromium extension id (`chrome-extension://` is put
+ * before it) or an extension's origin as written. Null for anything else.
+ */
+export function carrierOrigin(text: string): string | null {
+  if (typeof text !== 'string') return null;
+  const t = text.trim().replace(/\/$/, '');
+  if (CHROMIUM_EXTENSION_ID.test(t)) return `chrome-extension://${t}`;
+  return isCarrierOrigin(t) ? t : null;
+}
+
+/** A web origin as a browser serialises one: a host of letters, digits, `.`, `_` and `-`, or an IPv6 address in brackets. */
+const STATED_WEB_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/(?:\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::[1-9][0-9]{0,4})?$/;
+
+/**
+ * Is `s` an origin as a carrier states one: written exactly as `urlOrigin` writes it, or
+ * `null`. A URL library takes more for a host than a page can have (`*`, for one): what
+ * is stated here names one origin, and is never something an allowlist could read as many.
+ */
+function isStatedOrigin(s: string): boolean {
+  if (s === 'null') return true;
+  if (s.length > 512) return false;
+  if (urlOrigin(s) !== s) return false;
+  return s === FILE_ORIGIN || appOrigin(s) !== null || STATED_WEB_ORIGIN.test(s);
+}
+
+/** The URL a carrier dials at `hub` for a page of `origin` (SPEC 3, "Carried socket"). Throws when either is unusable. */
+export function carryUrl(hub: string, origin: string): string {
+  const u = new URL(hub);
+  if (u.protocol !== 'ws:' && u.protocol !== 'wss:') throw new TypeError('the hub URL must be a ws: URL');
+  if (!isStatedOrigin(origin)) throw new TypeError('not an origin');
+  u.pathname = CARRY_PATH;
+  u.search = `?${CARRY_PARAM}=${encodeURIComponent(origin)}`;
+  u.hash = '';
+  return u.href;
+}
+
+/**
+ * What the request target of an upgrade asks for: `undefined` for an ordinary socket, the
+ * page's origin for a carried one, and `null` for a carried one that does not state exactly
+ * one well-formed origin.
+ */
+export function carriedOrigin(target: string | undefined): string | null | undefined {
+  if (typeof target !== 'string') return undefined;
+  let u: URL;
+  try {
+    u = new URL(target, 'ws://hub.invalid');
+  } catch {
+    return undefined;
+  }
+  if (u.pathname !== CARRY_PATH) return undefined;
+  const stated = u.searchParams.getAll(CARRY_PARAM);
+  if (stated.length !== 1 || [...u.searchParams.keys()].length !== 1) return null;
+  return isStatedOrigin(stated[0]!) ? stated[0]! : null;
+}
+
+/**
+ * Is a carried page of `origin` admitted (SPEC 3)? Being carried admits a page of the web,
+ * `http:` or `https:`, whatever the allowlist says: the person picked that tab in their
+ * browser. Every other origin (`file://`, `null`, an app's) is admitted only when the
+ * allowlist names it, as on an ordinary socket.
+ */
+export function carriedAdmitted(origin: string, allowlist: string[]): boolean {
+  if (typeof origin !== 'string') return false;
+  if (/^https?:\/\//.test(origin) && originAllowed(origin, ['*'])) return true;
+  return originAllowed(origin, allowlist);
+}

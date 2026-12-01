@@ -438,7 +438,7 @@ function escapeMark(c: string): string {
  * the tab's.
  */
 function quoted(kit: PanelKit, s: string, max: number): string {
-  return `“${kit.show(s, max).replace(/[“”]/g, escapeMark)}”`;
+  return `“${kit.show(s, max).replace(/[\u201C\u201D]/g, escapeMark)}”`;
 }
 
 /** The `data-k` of the control that holds focus inside `box`, or null. */

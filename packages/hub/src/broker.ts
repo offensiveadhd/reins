@@ -45,6 +45,8 @@ import {
   methodScope,
   navAllowed,
   originAllowed,
+  carriedAdmitted,
+  isCarrierOrigin,
   peerProof,
   randomToken,
   resolvePolicy,
@@ -117,7 +119,20 @@ export interface BrokerConfig {
    * `keys`: surface key by app id. A surface claiming an app id that has a key must prove
    * it, with or without `requireKey`; `requireKey` refuses every surface without a key.
    */
-  surfaces: { origins: string[]; requireKey?: boolean; keys?: Record<string, string>; pins?: Record<string, string> };
+  surfaces: {
+    origins: string[];
+    requireKey?: boolean;
+    keys?: Record<string, string>;
+    pins?: Record<string, string>;
+    /**
+     * Carriers (SPEC 3, "Carried socket"): the origins of browser extensions that may open a
+     * socket for a tab and state that tab's origin, written as the browser writes them
+     * (`chrome-extension://<id>`). Never a pattern. A page a carrier brings is admitted when
+     * it is a page of the web, whatever `origins` lists. The broker only checks the list; the
+     * socket server is what reads it.
+     */
+    carriers?: string[];
+  };
   policy?: PolicyInput;
   limits?: Partial<Limits>;
   audit?: AuditSink;
@@ -162,6 +177,20 @@ export interface LinkMeta {
    * listed as `verified`, as one that proved a key is. Never set for a socket.
    */
   vouched?: boolean;
+  /**
+   * This link is a carried socket (SPEC 3): `carrier` is the origin of the browser extension
+   * that opened it, which the hub lists, and `origin` is what that extension stated for the
+   * tab. Such a link takes the surface role only, and a page of the web on it is admitted
+   * whatever the surface allowlist says. Never together with `vouched`: a socket is a socket.
+   */
+  carrier?: string;
+  /**
+   * The page at the far end of this socket presented a pass that the socket server took
+   * (SPEC 3, "A page with a pass"); `origin` is what the browser stated. Such a link takes
+   * the surface role only, and a page of the web on it is admitted whatever the surface
+   * allowlist says, as on a carried socket.
+   */
+  pass?: boolean;
 }
 
 // ───────────────────────────── constants ─────────────────────────────
@@ -253,8 +282,12 @@ const MAX_REASON_CHARS = 500;
 const MAX_AGENT_NAME = 64;
 const MAX_TITLE_CHARS = 200;
 const MAX_URL_CHARS = 4096;
-/** C0/C1 controls and the bidirectional overrides that could disguise a name. */
-const NAME_STRIP = /[\p{Cc}‎‏‪-‮⁦-⁩]/gu;
+/**
+ * C0/C1 controls and the bidirectional marks and overrides that could disguise a name
+ * (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). Written as escapes: raw, they cannot
+ * be seen in an editor, and a bundle read in another encoding would strip other characters.
+ */
+const NAME_STRIP = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
 
 type Timer = ReturnType<typeof setTimeout>;
 
@@ -635,12 +668,17 @@ export class Broker {
     if (sc.pins !== undefined && !(isObject(sc.pins) && Object.values(sc.pins).every((x) => typeof x === 'string'))) {
       throw new TypeError('surfaces.pins must be an object of app id to manifest digest');
     }
+    // An entry that is not an extension's origin, a pattern above all, would let whoever matches it state any origin.
+    if (sc.carriers !== undefined && !(Array.isArray(sc.carriers) && sc.carriers.every(isCarrierOrigin))) {
+      throw new TypeError('surfaces.carriers must be a list of browser extension origins, each written out as in chrome-extension://<id>');
+    }
     const keys = { ...(sc.keys ?? {}) };
     for (const [id, k] of Object.entries(keys)) {
       if (typeof k !== 'string' || k.length < MIN_KEY_CHARS) throw new TypeError(`surface key for ${id.slice(0, 64)} must be a string of at least ${MIN_KEY_CHARS} characters`);
     }
     this.#surfaceCfg = {
       origins: [...sc.origins],
+      carriers: [...(sc.carriers ?? [])],
       requireKey: sc.requireKey === true,
       keys,
       pins: { ...(sc.pins ?? {}) },
@@ -753,15 +791,19 @@ export class Broker {
 
   accept(link: Link, meta: LinkMeta = {}): void {
     const origin = typeof meta.origin === 'string' ? meta.origin : undefined;
-    const only = meta.role === 'agent' || meta.role === 'surface' ? meta.role : undefined;
-    const vouched = meta.vouched === true;
+    const carrier = typeof meta.carrier === 'string' && meta.carrier !== '' ? meta.carrier.slice(0, 128) : undefined;
+    // What admits this page beyond the allowlist, for the record: its carrier, or a pass.
+    const via = carrier ?? (meta.pass === true ? 'pass' : undefined);
+    // What came over such a socket is a surface or nothing, and nobody vouches for a socket.
+    const only = via !== undefined ? 'surface' : meta.role === 'agent' || meta.role === 'surface' ? meta.role : undefined;
+    const vouched = meta.vouched === true && via === undefined;
     if (this.#closed) {
       this.#refuse(link, 'E_BUSY', 'hub is shutting down');
       return;
     }
     if (this.#handshakes.size >= MAX_HANDSHAKES) {
       this.#refuse(link, 'E_BUSY', 'too many pending handshakes');
-      this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', origin });
+      this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', origin, ...(via !== undefined && { via }) });
       return;
     }
     // Until it has authenticated, a connection gets only a small inbound queue.
@@ -791,7 +833,7 @@ export class Broker {
       if (done) return;
       entry.finish();
       this.#refuse(link, code, msg);
-      this.#auditConnFailure({ kind: 'connect', outcome: code, role, origin, kid });
+      this.#auditConnFailure({ kind: 'connect', outcome: code, role, origin, kid, ...(via !== undefined && { via }) });
     };
     entry.timer = unref(setTimeout(() => refuse('E_TIMEOUT', 'handshake timed out'), HANDSHAKE_MS));
     this.#handshakes.add(entry);
@@ -820,7 +862,7 @@ export class Broker {
       // From here the answer may wait out a failure delay: give it room.
       clearTimeout(entry.timer);
       entry.timer = unref(setTimeout(() => refuse('E_TIMEOUT', 'handshake timed out'), HANDSHAKE_MS + FAIL_DELAY_MAX_MS));
-      this.#admit(hello, nonce, origin).then(
+      this.#admit(hello, nonce, origin, via !== undefined).then(
         (r) => {
           if (done) return;
           if (this.#closed) return refuse('E_BUSY', 'hub is shutting down', hello.role, kid);
@@ -842,7 +884,7 @@ export class Broker {
             link.limitInbound?.();
             const id = `s${++this.#surfaceSeq}`;
             this.#welcome(link, hello.v, id, 'surface', undefined);
-            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id, hello.v, vouched);
+            this.#addSurface(link, r as Extract<Admitted, { role: 'surface' }>, id, hello.v, vouched, via);
             return;
           }
           // Keyed: `welcome` in clear, then seal and confirm. Nothing from `hello` is acted on
@@ -868,16 +910,16 @@ export class Broker {
               const late = this.#capacityRefusal(r);
               if (late) {
                 this.#refuse(sealed, 'E_BUSY', late);
-                this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', role: r.role, origin, kid });
+                this.#auditConnFailure({ kind: 'connect', outcome: 'E_BUSY', role: r.role, origin, kid, ...(via !== undefined && { via }) });
                 return;
               }
               if (r.role === 'agent') this.#addAgent(sealed, hello, r.cred, id, origin);
-              else this.#addSurface(sealed, r, id, hello.v, vouched);
+              else this.#addSurface(sealed, r, id, hello.v, vouched, via);
             },
             () => {
               if (done) return;
               release();
-              this.#auditConnFailure({ kind: 'connect', outcome: 'E_AUTH', role: r.role, origin, kid });
+              this.#auditConnFailure({ kind: 'connect', outcome: 'E_AUTH', role: r.role, origin, kid, ...(via !== undefined && { via }) });
             },
           );
         },
@@ -954,7 +996,7 @@ export class Broker {
     }
   }
 
-  async #admit(f: HelloFrame, nonce: string, origin: string | undefined): Promise<Admitted> {
+  async #admit(f: HelloFrame, nonce: string, origin: string | undefined, carried = false): Promise<Admitted> {
     if (f.role === 'agent') {
       if (!f.auth) return { ok: false, code: 'E_AUTH', msg: 'authentication required', badProof: true };
       const cred = this.#creds.get(f.auth.kid);
@@ -970,7 +1012,9 @@ export class Broker {
     }
 
     // Surface.
-    if (origin === undefined || !originAllowed(origin, this.#surfaceCfg.origins)) return { ok: false, code: 'E_ORIGIN', msg: 'origin not allowed' };
+    // A page of the web that was carried, or that presented a pass, is admitted by that (SPEC 3); every other origin by the allowlist.
+    const admitted = origin !== undefined && (carried ? carriedAdmitted(origin, this.#surfaceCfg.origins) : originAllowed(origin, this.#surfaceCfg.origins));
+    if (origin === undefined || !admitted) return { ok: false, code: 'E_ORIGIN', msg: 'origin not allowed' };
     // A full hub says so (E_BUSY) without spending an admission token.
     if (this.#surfaces.size >= this.#maxSurfaces) return { ok: false, code: 'E_BUSY', msg: 'too many surfaces' };
     // Every other attempt from an allowed origin counts, so connection churn is bounded per origin and overall.
@@ -1069,7 +1113,7 @@ export class Broker {
   }
 
   /** Register a surface session (confirmed when keyed); `welcome` (with session `id`) has been sent. */
-  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string, v: string, vouched = false): void {
+  #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string, v: string, vouched = false, via?: string): void {
     const s: SurfaceConn = {
       id,
       v,
@@ -1100,7 +1144,7 @@ export class Broker {
       },
       this.#peerOpts,
     );
-    this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin, v });
+    this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin, v, ...(via !== undefined && { via }) });
     this.#broadcastSurface('added', s);
   }
 

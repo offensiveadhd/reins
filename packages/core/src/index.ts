@@ -2,7 +2,7 @@ export * from './protocol.js';
 export { encodeFrame, decodeFrame, encodePointer, decodePointer, binaryKind, utf8Length } from './codec.js';
 export { validate, checkSchema, schemaSignature, jsonLine } from './schema.js';
 export { validateManifest, canonicalJson, manifestDigest, renderCard } from './manifest.js';
-export { resolvePolicy, decideAction, decideAct, stricter, capScopes, capLevels, allowRulePermitted, actionDecisions, hubDecision, keptSettings, offeredActions, burstStep, methodScope, navAllowed, originAllowed, urlOrigin, urlHasOrigin } from './policy.js';
+export { resolvePolicy, decideAction, decideAct, stricter, capScopes, capLevels, allowRulePermitted, actionDecisions, hubDecision, keptSettings, offeredActions, burstStep, methodScope, navAllowed, originAllowed, urlOrigin, urlHasOrigin, CARRY_PATH, isCarrierOrigin, carrierOrigin, carryUrl, carriedOrigin, carriedAdmitted } from './policy.js';
 export type { ActQuery, ActVerdict, OfferQuery } from './policy.js';
 export { chatText, chatWellFormed, chatNote, chatMessage, chatAudience, chatRelayMode, chatIdShown, chatPlain, chatDataLines, stricterRelay, isChatState } from './chat.js';
 export type { ChatAudience, ChatAudienceQuery } from './chat.js';

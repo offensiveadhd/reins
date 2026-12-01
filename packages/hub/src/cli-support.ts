@@ -42,6 +42,7 @@ export function loadConfig(path: string): Partial<HubOptions> {
     const s = c.surfaces as Record<string, unknown> | null;
     if (typeof s !== 'object' || s === null || Array.isArray(s)) bad('surfaces must be an object');
     if (s!.origins !== undefined && !(Array.isArray(s!.origins) && s!.origins.every((x) => typeof x === 'string'))) bad('surfaces.origins must be a list of origin patterns');
+    if (s!.carriers !== undefined && !(Array.isArray(s!.carriers) && s!.carriers.every((x) => typeof x === 'string'))) bad('surfaces.carriers must be a list of browser extension origins');
   }
   return c as Partial<HubOptions>;
 }

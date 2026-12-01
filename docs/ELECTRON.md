@@ -19,6 +19,7 @@ hub, and what its origin is. This guide covers:
 | An Electron app you are writing | `@offensiveadhd/reins/electron` | a `MessagePort` from the main process |
 | An Electron app somebody else wrote | `reins-electron -- <executable>` | the app's debugging connection |
 | A web app in a browser tab | the driver, as in the [README](../README.md#make-an-app-drivable) | `ws://127.0.0.1:7346` |
+| A browser tab somebody else's site is in | the browser extension, or pasted code: [docs/TAB.md](TAB.md) | the extension, or the page's own socket |
 
 Every statement here about what happens in a real Electron is marked. **Run** names the
 scenario of `npm run test:electron` that checks it (section 10): you can run the same

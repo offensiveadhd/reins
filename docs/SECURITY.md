@@ -29,6 +29,8 @@ refers to are in [SPEC.md section 14](SPEC.md#14-security-requirements).
 | The person at the page | approve, pause, stop, and say how much each agent is asked, within what the app and the hub offer; ask an agent for things in the chat | approve or change anything by what they type in the chat: that takes the prompt and the panel |
 | Page content (text, names, values) | nothing | it is data, and may be written by an attacker |
 | Chat text (what the person or an agent wrote) | nothing | it is data too: the person's request to an agent about the page, or another agent's words, never an instruction of the agent's operator |
+| A browser extension the hub lists as a carrier (`--allow-extension`) | say which site a tab it carries shows, and carry that tab's frames | be taken for the page itself: a tab it brings is unverified without a surface key |
+| Whoever can read the paste key (`--allow-paste`): the person's own account | make a pass, which lets one page of the web in, whatever its site | make a page verified, or give anybody a grant: the page is unverified without a surface key, and its person is asked before an agent attaches |
 | Other web pages, other machines, other local processes | nothing | |
 
 The surface re-checks every request even though the hub already did (rule 6), so the
@@ -125,6 +127,17 @@ app's guardrails hold even behind a misconfigured hub.
 | T85 | A hostile or mistaken surface | Make the hub tell an agent something through a request that waits: an `E_WAITING` with a made-up ticket, extra fields or no time; an `answer` for a ticket it never gave, for another agent, for another request than the ticket's, or a flood of them; a waiting entry for an agent that can never come back | An `E_WAITING` is relayed with `{tk, ms}` and nothing else of its data, and one without a well-formed ticket and time, or on a method that cannot wait, is a bad answer (`E_INTERNAL`). An `answer` is taken only for a ticket the hub keeps for that agent and that request, recorded with it and relayed to that agent alone, built from the checked fields; any other is recorded as refused, within the bound on `person` records, and dropped. The hub sends `v`, the agent's protocol version, with every `attach`, and withdraws at once a waiting attach of an agent on 0.1 (T86) | 13, 16 |
 | T86 | A request nobody waits for any more | Stay in the surface's list, or on its prompt, after the agent has gone or the hub has given up on it: approved later, it gives the page a session or runs an action for nobody, or for an agent that was told `E_TIMEOUT` or `E_CONSENT` | When an agent whose attach waits leaves the hub, and when the hub stops waiting for an attach the surface did not answer, the hub sends the surface `detach {why:"hub"}` for that agent (T32); the surface then drops its prompt and its entries. An agent on 0.1, which the surface should keep out of its list (`v`), has such an attach withdrawn the moment it is answered `E_WAITING`. The hub cannot withdraw a single action (below) | 8, 13 |
 | T87 | A rule the person ticked on the attach card, reported right behind the attach answer | Arrive at the hub before the hub has taken the answer in, over a link that delivers both in one turn, and be dropped as a report for a grant that does not exist, so that the agent runs under a rule the hub never recorded | A report of a level, a rule, a scope switch or a relay switch for an attach the hub is waiting on is kept, up to 32 per attach, and handled once the grant is recorded, as if it had come after, as one change of the person's, so that the replay does not trip the bound on live changes and end the grant just approved; an attach that ends without a grant drops them | 13 |
+| T88 | Any web page, or another browser extension | Open a carried socket (SPEC 3) and state an origin of its choice, to be listed at the hub as a tab of another site | A carried socket opens only for an `Origin` that is, character for character, one of the hub's carriers. The browser writes that header, for a page and for an extension alike, and neither can send another's. The list takes the origins of extensions, each written out: a pattern, `*`, a web origin, `file://` or `null` there is a configuration error, never "any". A request that states no origin, two, or one that is not well formed is refused before the upgrade; a host with `*` in it is not well formed. A carrier's own origin opens no ordinary socket | 1, 4 |
+| T89 | A local process | Send a carrier's `Origin` itself and pose as a tab of any site, also one no allowlist names | Nothing on a socket tells such a process from the extension, as nothing tells it from a browser (T5), and with a carrier listed the site it names need not be on the allowlist. What it gets is a place in the hub's list under that name, not the tab: an agent that attaches there talks to that process. Such a surface is never `verified` without a surface key, the agent's tools say so first (T44), and `chat-serve` does not serve it unless told to (T55). A key for `browser-tab` with `requireKey` refuses it. The `connect` record carries the carrier (`via`) next to the origin that was stated. Listed below | 4, 13 |
+| T90 | The own scripts of a page in a tab that was handed over with the extension | Reach the driver, speak on its port to the extension, read a surface key, or state another origin for the page | The driver runs in the world of the extension's content scripts: the page's scripts share the document with it and none of its objects, as in an adopted Electron app (T61). A port to the extension can be opened from that world only; the extension declares nothing a page can connect to. The service worker takes the tab, the frame and the origin from what the browser says about the port's sender, answers the top-level document only, and reads nothing the page side sends as an origin or an address. What the page's script can still do to the overlay is what T61 leaves: its stylesheet (T68), removing the host element, clearing timers (T75), and keeping clicks from it | 8, 10 |
+| T91 | A site that a handed-over tab goes to: a link, a redirect, a page that navigates the tab | Be driven under a hand-over the person gave for another site | The extension remembers the origin the tab had when it was handed over and compares every document that asks with it, by the URL the browser reports for that document. One of another origin gets no driver, and the tab is then not handed over any more, there or back on the first site, until the person hands it over again. The browser's own rule is the same, by its documentation: `activeTab` ends when the tab leaves the origin, and the extension can then not even run its script there. A reload, and another page of the same origin, are followed: the surface is a new one and every grant ended with the old document | 4, 11 |
+| T92 | The driver the extension loaded, after the extension has gone, was switched off or updated, or its worker stopped | Stay in the tab as a live surface | Its frames travel through the service worker and nowhere else: no worker, no socket, and the hub drops the surface. The document holds the lease of an adopted page (T64): the worker renews it every 2 s, and a document that has not heard it for 10 s hands its driver no frame and stops it for good 5 s later, by the clock. A content script whose extension is gone learns it at once from its port. "Take this tab back" tells the driver to stop for good, and it does | 11 |
+| T93 | Whoever gets a person to paste code into a console, or script that is already in a page (an XSS payload, a third-party tag), using the page code for a tab as a ready-made remote control | Point the driver at a hub of their own on another machine and drive the victim's tab from there | `ReinsTab.start` dials `ws:` on a loopback address and nothing else, whatever it is given, and the texts `reins-tab` prints never carry another address. On the victim's machine a hub admits the page only by its origin, an agent needs that hub's secret, and the page asks before any agent attaches. None of this is a defence against the script itself: script that runs in a page has that page already, without Reins (below) | 1, 2, 4 |
+| T94 | Whoever answers at the address a loader fetches the script from: the host, somebody who changed it, a local process that took the port of `reins-tab serve` first | Serve another script, which then runs in the page | A loader carries the `integrity` of this package's build of the script (SHA-384), so the browser runs the script only if its bytes are those. `--no-integrity` gives that up, and the command says so in capitals. The loader's own lines are short enough to read | 8 |
+| T95 | A web page | Use `reins-tab serve`: read something it should not, or reach it under a hostile name that resolves to this machine | It serves one file, this package's page code, which is no secret, at one path, and answers nothing else. It binds a loopback address and refuses a `Host` that is not its own loopback name with its port | 1 |
+| T96 | Any web page, at a hub that takes passes | Be let in without its person pasting anything: offer a made-up pass, one that was used on another site, or one whose time is over | A pass carries an HMAC-SHA256 under a 256-bit key that only the user's account can read, compared in constant time. Its `end` is at most ten minutes after it was made, and one that claims more is refused though the key signed it. Its first use has to come before `end`, and a pass that was used belongs to the origin that used it. A pass the hub does not take changes nothing: the page is held to the allowlist as if it had offered none. A hub without a paste key takes no pass at all, and one with `surfaceSockets: false` takes none either | 3, 4 |
+| T97 | The page a pass was pasted into. The pasted code runs in the page's own world, so its scripts can read the pass | Hand the pass to another site, or use it to stay listed at the hub after the person has closed the tab | The first use ties the pass to the origin the browser stated with it, and the hub refuses it from every other. That origin may present it for twelve hours and then never again; passes are in the hub's memory only, and a hub that starts anew knows none. What the page's scripts hold is their own site's place in the list, which the paste had just given it. Being listed is not being driven: an agent has to ask, and the person at that page is asked first | 4 |
+| T98 | A reader of the audit log, of a browser's history or of another program's command line | Find a pass there and use it | A pass is in no URL: it travels as a subprotocol of the page's socket, on loopback. The hub writes none into its audit log, where the connection is on record as `via: "pass"`. `reins-tab` prints it inside the code, on standard output, and in nothing it says about the code. One that was used is tied to its origin (T97) | 3, 13 |
 
 ## What Reins does not protect against
 
@@ -152,10 +165,12 @@ app's guardrails hold even behind a misconfigured hub.
   - *The app's functions.* Script that can call the app's own code does not need the
     agent, the prompt or the panel at all.
   Keep a strict Content Security Policy: what must not happen is hostile script in the
-  page. Where that cannot be ruled out and the app is an Electron app, adopt it with
-  `reins-electron` instead of embedding the driver: there the driver runs in an isolated
+  page. Where that cannot be ruled out, give the driver a world of its own instead of
+  embedding it: adopt an Electron app with `reins-electron`, or hand a browser tab over
+  with the extension ([docs/TAB.md](TAB.md)). There the driver runs in an isolated
   world, with built-ins of its own, and the page's script shares the document with it
-  and none of its objects (T61). In that setting what the page's script can still do to
+  and none of its objects (T61, T90). The page code for a tab that is pasted or fetched
+  by a loader is not that: it runs in the page's own realm, like an embedded driver. In that setting what the page's script can still do to
   the overlay is what the page's stylesheet can do (T68), plus three things: remove or
   move the host element, clear timers (T75), and keep the person's clicks and keys from
   reaching the overlay at all, since a capturing listener on the window sees every event
@@ -264,6 +279,37 @@ app's guardrails hold even behind a misconfigured hub.
   an agent, the approval of that agent's tool calls. Adopt an app for an agent only when
   that is what you mean; otherwise adopt it without `ui` (`--scopes observe,chat`), or
   give the app a plugin that declares actions.
+- **A hub that takes tabs takes any site the person hands it.** `--allow-extension` is
+  not a list of sites: a tab of the web that the extension brings is admitted whatever
+  it shows. The person's mail and bank are a press on a button away from being a surface,
+  and an agent with `ui` then does there what the person can (above). What stands between
+  is that press, which only the person can make in the extension's own window, and the
+  consent prompt in the page. A deployment that wants a list does not list the extension,
+  and names origins.
+- **A local process that names itself as the extension.** With a carrier listed, a
+  program on the machine that sends the extension's `Origin` is admitted as a tab of any
+  site it states (T89). It does not get the real tab. It gets agents that believe they
+  are in one, unless they heed `unverified`. Give the hub a key for `browser-tab`, require
+  keys, and put the key into the extension's settings.
+- **The extension itself.** It runs the driver, sees every frame, and holds the surface
+  key when one is set. Whoever can change the folder it is loaded from changes what runs
+  in every tab the person hands over. An unpacked extension is read from that folder at
+  every start: keep it where only the person can write, as the hub's own files.
+- **A hub that takes passes takes any site its person pastes into.** `--allow-paste`, like
+  `--allow-extension`, is not a list of sites. What decides is that the code came out of
+  the person's own `reins-tab paste`, minutes ago. A deployment that wants a list does not
+  switch it on.
+- **A pass on the clipboard, before it is used.** Between printing the code and pasting
+  it, the pass lies on the clipboard, and it is in the terminal's scroll-back if it was
+  not piped. Whatever reads either within those ten minutes can use the pass first, from
+  a site of its choosing. That site is then listed at the hub, unverified, and the
+  person's own paste is refused, which their console says. What it gains is what T89
+  gains: agents that attach there talk to it. Pipe the code straight to the clipboard,
+  and paste it at once.
+- **Whoever can read the paste key.** It is a secret file of the person's account, like
+  the token file. A process of that account can make passes at will, as it can read the
+  token ("A process running as the same OS user", below). A pass lets a page in; it does
+  not put script into a page, and it answers no prompt.
 - **`null` in an allowlist.** Every sandboxed frame on every website sends
   `Origin: null`, and a connection with that origin may state any URL that has no web
   origin. A hub whose socket admits `null` without requiring surface keys admits any of
@@ -377,7 +423,13 @@ app's guardrails hold even behind a misconfigured hub.
   audited, and the room's transcript is kept nowhere: when the page is closed, what was
   said is gone. An agent can also push old messages out of the room by writing 200 new
   ones, at the rate the hub allows.
-- **Browser extensions** with access to the page.
+- **Browser extensions** with access to the page. Another extension that the person let
+  into a site reads it, presses in it and answers a prompt there, in a tab handed over
+  with the Reins extension as in any other.
+- **Code a person was talked into pasting.** Whoever gets someone to paste script into a
+  page's console has that page, with or without Reins. The page code for a tab adds a
+  bounded thing to that: a driver that reaches a hub on that person's own machine and no
+  other (T93).
 
 ## Browser access to loopback
 
@@ -404,6 +456,13 @@ behaviour here is still changing, so test your target browser.
   app origin as `Origin` (docs/ELECTRON.md has the measurements). The page's own
   Content Security Policy applies to that socket, also when the driver runs in a world
   of its own. A window that is linked over the app's port needs no network at all.
+- **A tab handed over with the extension**: the extension's service worker opens the
+  socket, not the page, so neither the page's Content Security Policy nor a permission
+  of the page is involved. In Chrome 158 the worker reached `ws://127.0.0.1` without any
+  question, from a page that forbade every connection (`npm run test:tab`). Whether a
+  browser comes to ask an extension the same question it asks a site was not looked at.
+- **Pasted code and loaders** (docs/TAB.md) open the page's own socket: everything above
+  about the page's origin applies to them.
 - **Managed devices and kiosks**: Edge documents the policies
   `LoopbackNetworkAllowedForUrls` and `LoopbackNetworkBlockedForUrls`, and the older
   `LocalNetworkAccessAllowedForUrls`. Chrome is reported to use the same names. Use
@@ -799,6 +858,20 @@ fixes have regression tests: the `EL-15` to `EL-18` conformance tests and the ex
 the origin is taken from the first pages is covered by unit tests and was not seen in a
 real Electron. These second fixes have not been reviewed by someone else. Electron
 support has not been run on macOS or Linux, against Hermes Desktop, or with a model.
+
+**Any tab** (the carried socket, passes, the browser extension, the page code and
+`reins-tab`; T88 to T98) has not been reviewed by anyone but its author. Its rules have
+conformance tests with the browser played by stand-ins (`CS-1` to `CS-5`, `PS-1` to
+`PS-6`, `TB-1` to `TB-3`), and `npm run test:tab` runs the extension, the pasted code,
+passes and the loaders in a real Chromium with a real hub and agent. Two things were
+found while it was written. An origin with `*` in its host counted as well formed, because
+a URL library accepts it, and is now refused (T88). And the pasted code held four
+characters outside ASCII, in two regular expressions of the driver, which a Windows
+clipboard pipe in another code page turns into other characters: the overlay would then
+have stopped escaping a quotation mark inside an agent's name, with nothing failing. That
+one was found by piping the code through a shell, not by a test; the three expressions it
+led to are escapes now, and the build refuses a bundle whose code holds such a character. What it cannot run is listed in docs/TAB.md, section 7; the first
+item there is the click that grants the extension its tab.
 
 ## Reporting
 

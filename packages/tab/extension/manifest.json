@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Reins: hand a tab to an AI agent",
+  "short_name": "Reins",
+  "version": "0.2.0",
+  "description": "Let an AI agent on this computer see and drive the tab you choose, through a Reins hub. You are asked in the page first.",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "Reins: hand this tab to an AI agent",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ws://127.0.0.1:* ws://localhost:*"
+  }
+}

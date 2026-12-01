@@ -17,6 +17,14 @@ export const PROTOCOL_VERSION = '0.2';
 export const SUPPORTED_VERSIONS: readonly string[] = ['0.2', '0.1'];
 /** WebSocket subprotocol every peer must request and the hub must select. */
 export const WS_SUBPROTOCOL = 'reins.v1';
+/**
+ * A page that holds a pass (SPEC 3, "A page with a pass") offers a second subprotocol next
+ * to `reins.v1`: this prefix and the pass. A browser lets a page set no other header of its
+ * socket, and a pass does not belong in the URL. The hub never selects it.
+ */
+export const PASS_SUBPROTOCOL_PREFIX = 'reins.pass.';
+/** What a pass is made of, so that it can stand in a header as a subprotocol: letters, digits, `.`, `_` and `-`. */
+export const PASS_PATTERN = /^[A-Za-z0-9._-]{16,128}$/;
 /** Default hub port on loopback ("REIN" on a phone keypad). */
 export const DEFAULT_PORT = 7346;
 

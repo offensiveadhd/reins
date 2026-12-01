@@ -8,7 +8,8 @@
 // and the repository's own files: docs/SPEC.md, docs/SECURITY.md, conformance/, README.md,
 // dist/bundle (the built package) and examples/kiosk. Nothing is fetched. The build ends by
 // checking every link and anchor in what it wrote, and fails if one is dead.
-import { existsSync, rmSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import site from './site.config.mjs';
@@ -42,6 +43,11 @@ async function build() {
   const corePath = repo('dist/core/index.js');
   if (!existsSync(corePath)) throw new BuildError('dist/core/index.js is missing. Run "npm ci" in the repository root first.');
   const core = await import(pathToFileURL(corePath).href);
+  // The page code for any tab, and the package's own way of writing a loader for it.
+  const tabBundle = repo(site.tab.bundle);
+  const tabPath = repo('dist/tab/index.js');
+  if (!existsSync(tabBundle) || !existsSync(tabPath)) throw new BuildError(`${site.tab.bundle} or dist/tab/index.js is missing. Run "npm ci" in the repository root first.`);
+  const tab = await import(pathToFileURL(tabPath).href);
   // The protocol and package versions come from the built package, so no page types them by hand.
   const pkg = JSON.parse(read(repo('package.json')));
   site.protocol = core.PROTOCOL_VERSION;
@@ -98,6 +104,18 @@ async function build() {
     presets: () => presetTable(core.POLICY_PRESETS),
     /** `<!-- @rates -->`: requests per second by scope, per profile, from the same place. */
     rates: () => rateTable(core.POLICY_PRESETS, core.SCOPES),
+    /**
+     * `<!-- @tabloader -->`: the loader for the page code this site publishes (site.tab),
+     * pinned to the hash of the very file the build copies. `form="bookmarklet"` and
+     * `form="tag"` give the other two forms. Written by the package's own `loaderCode`.
+     */
+    tabloader: (a) => {
+      const o = { src: `${site.url}${site.base}${site.tab.path}`, integrity: `sha384-${createHash('sha384').update(readFileSync(tabBundle)).digest('base64')}` };
+      if (a.form === 'tag') return `\`\`\`html\n${tab.loaderTag(o)}\n\`\`\``;
+      if (a.form === 'bookmarklet') return `\`\`\`text\n${tab.bookmarklet(tab.loaderCode(o))}\n\`\`\``;
+      if (a.form !== undefined) throw new BuildError(`@tabloader: unknown form "${a.form}" (tag or bookmarklet)`);
+      return `\`\`\`js\n${tab.loaderCode(o)}\n\`\`\``;
+    },
     /** `<!-- @csp -->`: the Content Security Policy every page of this site carries. */
     csp: () => `\`\`\`text\n${CSP.replace(/; /g, ';\n')}\n\`\`\``,
   };
@@ -355,6 +373,8 @@ async function build() {
   // The bundle without its source map or the comment that names it: the map's sourcesContent
   // is the TypeScript of every package. The check in step 9 refuses a map in dist/.
   out('assets/reins/reins.js', bundle.replace(/\n\/\/# sourceMappingURL=\S*\s*$/, '\n'));
+  // The page code for any tab, byte for byte: loaders that name this address pin its hash.
+  copy(tabBundle, join(dist, site.tab.path));
   for (const f of site.playground.kiosk) copy(repo(f), join(dist, 'assets/kiosk', posix.basename(f)));
   for (const [to, a] of assets) {
     if (a.text !== undefined) out(to, a.text);

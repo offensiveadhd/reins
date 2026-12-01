@@ -78,7 +78,7 @@ dist/                the built site (ignored by git)
    - every `wiki/<section>/<page>.md`;
    - the canonical documents, rendered from their real files and listed in
      `site.config.mjs`: `docs/SPEC.md`, `docs/SECURITY.md`, `docs/CHAT.md`,
-     `docs/ELECTRON.md`, `conformance/README.md`, `CHANGELOG.md`, and the READMEs of
+     `docs/ELECTRON.md`, `docs/TAB.md`, `conformance/README.md`, `CHANGELOG.md`, and the READMEs of
      `integrations/claude-code`, `integrations/chat-serve` and `integrations/hermes-desktop`.
      A link to one of these files from any page becomes a link to its page on the site;
    - one page per file in `conformance/vectors/`, generated from the JSON.
@@ -93,8 +93,9 @@ dist/                the built site (ignored by git)
 6. **Writes** every page as HTML and as Markdown (`page.html` and `page.md`), the wiki's
    front page, the home page, the playground and `404.html`.
 7. **Copies assets**: `src/assets`, the Reins bundle (without its source map, whose
-   `sourcesContent` is the TypeScript of every package), the demo app's logic, and the media
-   the pages use from `docs/`. For an animated SVG it also writes a still, which pages
+   `sourcesContent` is the TypeScript of every package), the demo app's logic, the page code
+   for any tab (`dist/bundle/reins-tab.min.js`, published as `tab/reins-tab.js` for a loader
+   to fetch), and the media the pages use from `docs/`. For an animated SVG it also writes a still, which pages
    offer under `prefers-reduced-motion`.
 8. **Writes the rest**: `search-index.json`, `sitemap.xml`, `robots.txt`, `llms.txt`,
    `llms-full.txt` (every page as plain text in one file), `CNAME`, `.nojekyll`.
@@ -110,7 +111,8 @@ include is a line of its own and reads as a comment on GitHub.
 | `<!-- @table file="docs/SPEC.md" under="9. Methods" n="1" has="chat.say" -->` | The n-th table under that heading of that file. |
 | `<!-- @code file="README.md" under="Install" n="1" has="npm install" -->` | The n-th code block under that heading. |
 | `<!-- @section file="CHANGELOG.md" under="0.2.0" level="3" has="E_WAITING" -->` | Everything under that heading, without the heading. `level` moves its own headings so that the highest becomes that level. |
-| `<!-- @cli name="reins-hub" -->` | What the built command prints for `--help`. Also `reins`, `reins-mcp`, `reins-tools`, `reins-electron`. |
+| `<!-- @cli name="reins-hub" -->` | What the built command prints for `--help`. Also `reins`, `reins-mcp`, `reins-tools`, `reins-electron`, `reins-tab`. |
+| `<!-- @tabloader -->` | The loader for the page code this site publishes at `tab/reins-tab.js`, pinned to the hash of the file the build copied. `form="tag"` and `form="bookmarklet"` give its other two forms. |
 | `<!-- @presets -->`, `<!-- @rates -->` | The three policy profiles, from `POLICY_PRESETS` of the built package. |
 | `<!-- @bundles -->` | The files in `dist/bundle` with their sizes in this build. |
 | `<!-- @errors -->`, `<!-- @limits -->` | Tables from `conformance/vectors/errors.json` and `limits.json`. |

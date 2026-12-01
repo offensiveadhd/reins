@@ -1,0 +1,29 @@
+{
+  "name": "@reins/tab",
+  "version": "0.2.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Reins for any browser tab: a browser extension that hands a tab to an agent, the code to paste into a page instead, and the reins-tab command that prints both.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "reins-tab": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "extension"
+  ],
+  "dependencies": {
+    "@reins/core": "*",
+    "@reins/driver": "*",
+    "@reins/electron": "*",
+    "@reins/hub": "*"
+  }
+}

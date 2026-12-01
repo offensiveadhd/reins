@@ -4,11 +4,12 @@ import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
-import { DEFAULT_LIMITS, DEFAULT_PORT, SEAL_MAC_BYTES, SEAL_MAC_TEXT_LENGTH, WS_SUBPROTOCOL, originAllowed, wsLink } from '@reins/core';
+import { DEFAULT_LIMITS, DEFAULT_PORT, PASS_SUBPROTOCOL_PREFIX, SEAL_MAC_BYTES, SEAL_MAC_TEXT_LENGTH, WS_SUBPROTOCOL, carriedOrigin, originAllowed, wsLink } from '@reins/core';
 import type { WebSocketLike } from '@reins/core';
 import { Broker } from './broker.js';
 import type { BrokerConfig } from './broker.js';
 import { fileAudit } from './file-audit.js';
+import { PassBook } from './pass.js';
 
 export interface HubOptions extends BrokerConfig {
   /** `127.0.0.1` (default), `::1` or `localhost`. Anything else is refused. */
@@ -23,6 +24,12 @@ export interface HubOptions extends BrokerConfig {
    * its windows), and a `hello` with role `surface` on the socket is refused with `E_ORIGIN`.
    */
   surfaceSockets?: boolean;
+  /**
+   * The key that signs passes (SPEC 3, "A page with a pass"), at least 32 characters. With
+   * it, a page of the web that presents a pass made under this key (`reins-tab paste`) is
+   * admitted whatever `surfaces.origins` lists. Without it no pass is taken.
+   */
+  pasteKey?: string;
 }
 
 export interface Hub {
@@ -60,8 +67,10 @@ export async function startHub(opts: HubOptions): Promise<Hub> {
   const port = opts.port ?? DEFAULT_PORT;
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error('port must be an integer from 0 to 65535');
 
-  const { host: _host, port: _port, auditFile, surfaceSockets, ...config } = opts;
+  const { host: _host, port: _port, auditFile, surfaceSockets, pasteKey, ...config } = opts;
   const agentsOnly = surfaceSockets === false;
+  // A hub whose socket takes no surface takes no pass either. A malformed key is an error, never "none".
+  const passes = pasteKey !== undefined ? new PassBook(pasteKey, config.now) : undefined;
   const audit = config.audit ?? (auditFile !== undefined ? fileAudit(auditFile, config.auditKey !== undefined ? { key: config.auditKey } : {}) : undefined);
   const broker = new Broker(audit ? { ...config, audit } : config);
   const limits = { ...DEFAULT_LIMITS, ...(opts.limits ?? {}) };
@@ -69,6 +78,8 @@ export async function startHub(opts: HubOptions): Promise<Hub> {
   // With no surface on the socket, a surface origin is no reason to let an upgrade through.
   const surfaceOrigins = agentsOnly ? [] : [...opts.surfaces.origins];
   const agentOrigins = opts.agents.flatMap((a) => (Array.isArray(a.origins) ? a.origins : []));
+  // Browser extensions that may carry a tab here (SPEC 3, "Carried socket"). The broker has checked the list.
+  const carriers = agentsOnly ? [] : [...(opts.surfaces.carriers ?? [])];
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -94,6 +105,33 @@ export async function startHub(opts: HubOptions): Promise<Hub> {
     const protocols = (header(req, 'sec-websocket-protocol') ?? '').split(',').map((p) => p.trim());
     if (!protocols.includes(WS_SUBPROTOCOL)) return reject(socket, 400, 'Bad Request');
     const origin = header(req, 'origin');
+    // A carried socket: a listed extension opened it for a tab and states the tab's origin in
+    // the request target. Who the extension is, the browser says in `Origin`; no page and no
+    // other extension can send that header. What it states is taken only from a listed one.
+    const carried = carriedOrigin(req.url);
+    if (carried !== undefined) {
+      if (carried === null || origin === undefined || !carriers.includes(origin)) return reject(socket, 403, 'Forbidden');
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wsLink(ws as unknown as WebSocketLike).then(
+          (link) => broker.accept(link, { origin: carried, remote, role: 'surface', carrier: origin }),
+          () => {},
+        );
+      });
+      return;
+    }
+    // A page with a pass: it offers the pass as a second subprotocol. A pass that is good,
+    // from the origin the browser states, admits the page whatever the allowlist names; one
+    // that is not good changes nothing, and the page is held to the allowlist like any other.
+    const offered = protocols.find((p) => p.startsWith(PASS_SUBPROTOCOL_PREFIX));
+    if (offered !== undefined && passes !== undefined && !agentsOnly && origin !== undefined && passes.take(offered.slice(PASS_SUBPROTOCOL_PREFIX.length), origin).ok) {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wsLink(ws as unknown as WebSocketLike).then(
+          (link) => broker.accept(link, { origin, remote, role: 'surface', pass: true }),
+          () => {},
+        );
+      });
+      return;
+    }
     // An origin no role could ever accept is refused before the upgrade.
     if (origin !== undefined && !originAllowed(origin, surfaceOrigins) && !originAllowed(origin, agentOrigins)) return reject(socket, 403, 'Forbidden');
     wss.handleUpgrade(req, socket, head, (ws) => {
