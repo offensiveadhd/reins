@@ -98,6 +98,12 @@
   "cursorLabelMaxChars": 40,
   "uiEventMinIntervalMs": 100,
   "heartbeatDropFactor": 2.5,
+  "preview": {
+    "maxChanges": 8,
+    "maxSummary": 200,
+    "maxLabel": 60,
+    "maxValue": 120
+  },
   "consent": {
     "maxEntries": 40,
     "maxDepth": 4,

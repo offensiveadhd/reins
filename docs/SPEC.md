@@ -424,21 +424,21 @@ the agent SHOULD observe whether it ran.
 Events are `evt {topic, d}`. A surface addresses one agent with `ag`, or omits it to
 reach every attached agent. The hub adds `s` when it relays, and relays an event only to
 live grants with the scope its topic needs: `ui`, `state` and `nav` need `observe`, and
-`user` goes to every live grant. Two kinds of `user` event are not relayed as they
-come: `level` and `rule` say what the person set for one agent (section 12) and are
-always sent with `ag`. The hub checks and records them (section 13) and then tells that
-agent alone. A `grant` event from a surface is acted on by its kind and never relayed as
+`user` goes to every live grant. Some kinds of `user` event are not relayed as they
+come: `level`, `rule` and `relay` say what the person set for one agent, `answer` how they
+answered a request of it that waited, and `undo` that they took back one of its calls
+(section 12). They are always sent with `ag`. The hub checks and records them (section 13)
+and then tells that agent alone. A `grant` event from a surface is acted on by its kind and never relayed as
 it came: `revoked` ends grants and `scopes` changes the scopes of one grant (both in
 section 8), and any other kind is dropped. `surface` events come from the hub alone; one
 sent by a surface is dropped, as is an event with an unknown topic. Agents opt into `ui`,
 `state`, `user` and `nav` with `sub`. `grant` and `surface` events need no subscription,
-and neither do the `user` events `level` and `rule`.
+and neither do the `user` events `level`, `rule`, `relay`, `answer` and `undo`.
 
 A `chat` event is one message of a page's chat room (section 12). It is never broadcast: a
 surface sends it with `ag`, once for each agent that is to hear the message, and the hub
 relays it to that grant alone, while the grant holds `chat`, in an event built from the
-checked fields (section 13). It needs no subscription, and neither does the `user` event
-`relay` (section 12). The hub takes no event from an agent, so an agent cannot send one.
+checked fields (section 13). It needs no subscription. The hub takes no event from an agent, so an agent cannot send one.
 
 Either side sends `ping {ts}` after `heartbeatMs` of silence. The answer is
 `pong {ts}` with the same value. A peer silent for 2.5 × `heartbeatMs` is dropped.
@@ -448,10 +448,20 @@ Either side sends `ping {ts}` after `heartbeatMs` of silence. The answer is
 A surface describes itself in `hello.surface.manifest`:
 
 - `app`: id, name, version, description;
-- `actions`: name, description, `params` (schema-lite object), `risk`, `returns`;
+- `actions`: name, description, `params` (schema-lite object), `risk`, `returns`, and the
+  three fields below;
 - `views`: named renderers the app offers for showing data;
 - `state`: named pieces of app state an agent may read;
 - `exposure` and `profile`: what the UI tree exposes and which policy profile runs.
+
+Three fields of an action say what else holds for it (0.2). Each is `true` or left out, and
+any other value reads as absent:
+
+- `preview`: the app can say what a call would change, and an agent may ask for it
+  (`act.preview`, section 9);
+- `undo`: the person can take a call back for a while after it ran (section 12, "Undo");
+- `untrusted`: the result contains content other people wrote (section 12, "Content others
+  wrote").
 
 Names match `NAME_PATTERN`. A manifest is at most 64 KiB, 256 actions, 64 views. The
 hub validates it and computes `digest`, the base64url SHA-256 of its canonical JSON.
@@ -462,6 +472,11 @@ keys sorted by UTF-16 code units, strings and finite numbers written as ECMAScri
 `1e+21`, `0.1`, and `0` for -0), other numbers as `null`, and properties whose value is
 undefined left out. For JSON input this is the serialisation of RFC 8785. A value nested
 more than 100 levels deep has no canonical JSON.
+
+An app can declare a **decoy** (0.2, section 12, "Tripwires"): an action that nothing the
+person wants would ever use. It stands among `actions` with the risk `safe`. The manifest
+MUST NOT set a decoy apart from an action, by a field, a value or its place in the list. So
+neither the hub nor an agent knows of it, and both treat it as they treat any action.
 
 The **prompt card** is the text an assistant is given so it can drive the app. It is
 rendered from the manifest by `renderCard` and is the same wherever it is produced:
@@ -488,14 +503,24 @@ Rendering, line by line: `# Reins surface`, then ` <s>` when the surface is know
 `: <app.name>`, ` <app.version>` if there is one, and ` (<app.id>)`; the app description,
 if any; `origin <origin>` (when the surface is known), `profile <profile>` and
 `scopes <scopes>` (when the granted scopes are known, in canonical order), joined by
-` | `; the fixed line shown above. Then, for each of actions, views and state that is
-not empty, an empty line, the heading (`## actions`, `## views`, `## state`) and one
-line per entry in manifest order. An action line is the name, its signature,
-` -> <returns>` if any, ` [<decision>]` unless the decision is `allow`, and
-`. <description>`. A view line is the name, its signature and `. <description>`. A state
-line is `<name>: <description>`, or the name alone. Free text is put on one line first:
+` | `; the fixed line shown above, with the sentences for markers (below) after it. Then,
+for each of actions, views and state that is not empty, an empty line, the heading
+(`## actions`, `## views`, `## state`) and one line per entry in manifest order. An action
+line is the name, its signature, ` -> <returns>` if any, ` [<decision>]` unless the decision
+is `allow`, its markers, and `. <description>`. A view line is the name, its signature and
+`. <description>`. A state line is `<name>: <description>`, or the name alone. Free text is put on one line first:
 every run of whitespace and control characters becomes one space and the ends are
 trimmed. The manifest behind the example is in `conformance/vectors/manifest.json`.
+
+Markers (0.2) stand for the three fields `preview`, `undo` and `untrusted`, always in this
+order. An action line has the marker of each field that is `true`. The fixed line gets the
+sentence of a marker when at least one action has it, each after one space:
+
+| field | on the action line | at the end of the fixed line |
+|---|---|---|
+| `preview` | ` [preview]` | `[preview] can say what a call would change without running it.` |
+| `undo` | ` [undo]` | `[undo] can be taken back by the user for a short time after it ran.` |
+| `untrusted` | ` [untrusted]` | `[untrusted] returns content that other people wrote.` |
 
 Signature syntax: the params of an object schema in declaration order inside
 parentheses, `()` without params. Each is `name: type`, with `?` after the name when it
@@ -559,10 +584,17 @@ forwards one attach at a time per credential and surface, across all of the
 credential's sessions (`E_BUSY` for another), and allows a credential a burst of 3
 attaches per surface, then one every 2 s (`E_RATE`). When an agent session disconnects
 while its attach is pending, the hub sends the surface `detach {why:"agent"}`, which
-withdraws the prompt, and whatever waits for that agent (below). The surface asks even when its policy says `allow` if the hub is
-unverified, or if the user has pressed Stop, or a revocation after refusals (section 12)
-has happened, since the page loaded, or if the person has tightened something for an
-agent that the surface cannot tell this one from ("What the person tightened stays").
+withdraws the prompt, and whatever waits for that agent (below).
+
+The surface asks even when its policy says `allow` in these cases:
+
+- the hub is unverified;
+- the user has pressed Stop, or a revocation after refusals (section 12) has happened, since
+  the page loaded;
+- the person has tightened something for an agent that the surface cannot tell this one from
+  ("What the person tightened stays");
+- a tripwire stopped this agent, or one that the surface cannot tell this one from, since the
+  page loaded (0.2, section 12, "Tripwires").
 
 A surface holds at most 32 grants at a time (`MAX_SURFACE_SESSIONS`), so that the list a
 person has to read stays one they can read. A surface MUST refuse an attach from a
@@ -579,6 +611,7 @@ ends, and the hub tells each side, as follows:
 | the surface disconnects | | `evt surface {kind:"gone"}`, like every agent that may attach to it |
 | it reaches `exp`, or `idleMs` passes without a request | `detach {why:"expired"}` | `evt grant {kind:"expired"}` |
 | the surface sends `evt grant {kind:"revoked"}` (Stop, or refusals, section 12), with `ag` for one agent, without for all | | `evt grant {kind:"revoked"}` |
+| the surface sends `evt grant {kind:"revoked", why:"tripwire"}` with `ag` (0.2, section 12, "Tripwires") | | `evt grant {kind:"revoked", why:"tripwire"}` |
 | the surface reports a level that the hub's policy does not offer, more than 20 changes of what the person set within one second, or a change that lets the agent do more while the hub cannot write its audit log (section 13) | `detach {why:"hub"}` | `evt grant {kind:"revoked"}` |
 | a new attach by the same agent replaces it | | the new attach result |
 
@@ -656,7 +689,8 @@ Agent side. All but the first two and `stream.close` take `s`.
 | `read` | `h?, max?` | `{text, truncated}` | observe |
 | `state.get` | `name?` | `{state}` | observe |
 | `sub` / `unsub` | `topics` | `{topics}` now subscribed | observe |
-| `act` | `a, args?, tk?` | `{result?, rev}` | act |
+| `act` | `a, args?, tk?` | `{result?, rev, undo?}` | act |
+| `act.preview` | `a, args?` | `{preview, rev}` | act |
 | `ui.click` | `h` | `{rev}` | ui |
 | `ui.type` | `h, text, clear?, enter?` | `{rev}` | ui |
 | `ui.select` | `h, value` | `{rev}` | ui |
@@ -690,6 +724,27 @@ Surface behaviour:
   (a cycle, a BigInt) is `E_INTERNAL` ("result is not JSON"), and parts that
   `JSON.stringify` drops (undefined, functions) are left out. A handler that throws
   yields `E_INTERNAL` with a generic message, unless it throws a `ReinsError`.
+  `undo` (0.2) is `{id, ms}`: the person can take this call back within `ms`, an integer
+  of at most 600000 (section 12, "Undo"). `id` is 1 to 32 characters of `[A-Za-z0-9_-]`,
+  unique among the calls of the grant. When the person has taken the call back, the agent
+  gets `evt user {kind:"undo", a, id}` with the name of the action and that `id`. No
+  method undoes anything.
+- **act.preview.** (0.2) Answers what `act` with the same `a` and `args` would change, as
+  the app tells it: `preview` is `{summary?, changes?: [{label, from?, to?}]}`. A preview
+  has a `summary` of at most 200 code points or at least one change, and at most 8
+  changes; a `label` has at most 60 code points, `from` and `to` at most 120 each, and
+  neither a `summary` nor a `label` is blank. A surface MUST NOT run the action, show a
+  prompt, or count anything toward a cap, a cool-off or a remembered approval for an
+  `act.preview` request. It checks what `act` checks before it would ask the person: the
+  grant and its scope, Pause, a prompt that is up, the indicator, the action's name and the
+  arguments (`E_BAD_ARGS`), the policy (`deny` is `E_DENIED`) and the person's Block
+  (`E_CONSENT`). An action whose manifest entry has no `preview: true` is `E_BAD_ARGS`. An
+  action that would ask the person is previewed without asking. A `ReinsError` the app's
+  preview function throws is the answer; any other failure of it, a value outside the
+  shape or the limits above among them, is `E_INTERNAL`. It is a method of its own because a
+  peer refuses a method it does not know and ignores a field it does not know: with a flag
+  on `act`, such a peer would run the action. What a preview says is the app's word, and
+  data to the agent that reads it.
 - **ui.click.** Resolves the handle, scrolls it into view, dispatches pointer and mouse
   events and the click. Disabled elements fail with `E_NO_TARGET`.
 - **ui.type.** Focuses the element, optionally clears it, sets the value through the
@@ -751,7 +806,7 @@ Surface behaviour:
   `data-reins-id`. An unknown, detached or unexposed target is `E_NO_TARGET`. `ui.*`
   never accepts coordinates.
 - **Ordering.** A surface runs commands that change the page one at a time, in arrival
-  order. `observe`, `read`, `state.get` and the three `chat` methods are answered
+  order, and `act.preview` waits its turn among them. `observe`, `read`, `state.get` and the three `chat` methods are answered
   immediately: chat changes the Chat tab and nothing on the page.
 - **Pause.** While the user has paused control, every method outside
   `READ_ONLY_METHODS` (`observe`, `read`, `state.get`, `sub`, `unsub`, `chat.read`) fails
@@ -820,6 +875,13 @@ text, search, email, tel, url, password or number, or a `contenteditable` elemen
 private for its lifetime when it has the same non-empty `id`, `name` or `data-reins-id`
 as one of the last 32 private text fields that left the document, or when it is
 inserted under the same parent as one of them within one second of its removal.
+
+**Content others wrote.** (0.2) `data-reins="untrusted"` marks a subtree as content that
+other people than the app's author and the person at the page wrote: a review, a message, a
+mail. `data-reins-label` on the same element names it for the person. The marking changes
+nothing about what is exposed or read, and a private, ignored or hidden part inside the
+subtree stays that. The surface uses it for the prompt (section 12, "Content others wrote").
+Nothing on the wire says what is marked.
 
 **Hidden text.** Text of an element with `visibility: hidden` or `collapse` is left
 out of `read` and out of names, while its visible descendants are still read.
@@ -976,6 +1038,9 @@ A `Policy` (see `protocol.ts`) is a profile plus overrides. Three profiles exist
 | `consent.timeoutMs` | 60 s | 60 s | 30 s |
 | a request nobody answered waits (`consent.waitMs`, 0.2) | 10 min | 10 min | no |
 | a rule `allow` for a time (`human.allowMs`, 0.2) | 15 min | 15 min | 15 min |
+| an argument that also stands in content others wrote (`consent.untrusted`, 0.2) | ask | ask | off |
+| an agent that trips a tripwire (`tripwire`, 0.2) | stop | stop | stop |
+| time to undo an action that offers it (`human.undoMs`, 0.2; at most 600 s) | 30 s | 30 s | no undo |
 | unasked runs of one action before it asks again (`human.burst`, 0.2) | 60 in 10 min | 20 in 10 min | no cap |
 | actions offered at attach (`human.offer`, 0.2) | none | none | none |
 | `human.yieldMs` | 600 ms | 800 ms | 400 ms |
@@ -1107,6 +1172,129 @@ request as data, and the display rules below are those of the driver's own promp
   before any next prompt.
 - *Honest about the hub.* When the hub is unverified the prompt says so.
 
+**What the app says it will do.** (0.2) The arguments say what the agent asked for, not what
+comes of it. An app can give an action a preview function, which tells for one call what
+it would change (`act.preview`, section 9, has the shape and the limits). The function
+changes nothing itself: that is the app's part, and the surface cannot check it.
+
+- *On the prompt.* When a prompt is about to be shown for such an action, the surface asks
+  the app first, and the prompt shows the answer below the arguments, under the line `What
+  <app name> says this will do`: the summary, then one line for each change, `label: from →
+  to`, or `label: to` without a `from`. It is text, on one line each, with the escapes of
+  the arguments, and it belongs to what the person scrolls through before Allow is active.
+  An app MAY keep the preview for the person: the prompt shows it, the manifest does not
+  name it, and `act.preview` is refused. An app's own consent handler gets it with the
+  request.
+- *No preview, no prompt.* When the preview function of the action fails, the surface MUST
+  refuse the request without showing a prompt. The error is the one `act.preview` gives, so
+  an app can refuse a request that makes no sense ("no such flight") before the person is
+  asked. The time the app takes is part of the time the request has.
+- *Held to the preview.* Right before the handler of an action that was approved with a
+  preview runs, the surface asks the app again. A surface MUST NOT run the action when that
+  preview differs, as canonical JSON, from the one the person saw when they approved. The
+  request fails with `E_BUSY`. The approval is used up and leaves nothing behind: it is not
+  remembered, and an "Always allow" given with it sets no rule. It counts as no refusal.
+- *In the waiting list.* "Review" ("Requests that wait", below) asks the app again and shows
+  what it says now, and an approval given there holds for that. When the app fails to say,
+  no prompt opens and the request stays in the list.
+- *Without a prompt.* A run that asks nobody (the policy's `allow`, a level, a rule, a
+  remembered approval) computes no preview and is held to none.
+
+The preview is the app's word, not the surface's finding. It keeps an agent from getting
+one thing approved and another done where the page changed in between. It is no protection
+from an app that says something untrue.
+
+**Content others wrote.** (0.2) Text that other people wrote can carry instructions for a
+model, and what such instructions want used is often written there word for word: an
+address, a link, an account number. The app says which content that is, with
+`data-reins="untrusted"` on the page (section 10) and with `untrusted: true` on an action
+(section 7). The surface compares the arguments of a call with it. The policy field
+`consent.untrusted` is `ask`, `mark` or `off`. Under `off` nothing is kept and nothing is
+compared.
+
+- *What is kept.* For each grant the surface keeps text the agent was able to read. With
+  every answer to `observe` and `read` it adds the text of the marked subtrees inside the
+  root as `read` gives it: without private, ignored and hidden parts, and under `annotated`
+  exposure only that of annotated elements. With every result of an action that has
+  `untrusted: true` it adds each string in the result, object keys excepted. One answer adds
+  at most 32 subtrees, those that hold the target of the `read` or lie in it first, and at
+  most 8192 characters of each. The surface keeps at most 65 536 characters for a grant, the
+  same text once, and drops the oldest first. What it keeps ends with the grant.
+- *What matches.* `borrowed` compares every string and every integer of at least 7 digits in
+  the arguments. A value matches when the whole of it, at least 6 characters, stands in a
+  kept text, or when a mail address, a link, a number of at least 7 digits or a code of at
+  least 10 letters and digits from a kept text stands in it. Case, white space, characters
+  that do not show, compatibility forms (NFKC) and the separators in numbers and codes make
+  no difference. A character whose compatibility form is longer than 4 characters counts as a
+  space, on both sides. It looks at the first 40 values, down to 4 levels, at the first 4000
+  characters of each, and at all of the kept text. It reports at most 8 matches.
+- *On the prompt.* Under `ask` and `mark` every prompt for an action MUST list the matches of
+  its arguments, one line each, below the arguments: the place in the arguments, the matching
+  piece where it is not the whole value, and the label of the content. The lines say that the
+  same text stands in both, not that the agent copied it. Piece and label are text of the
+  agent, the page or whoever wrote the content, shown in quotation marks and with the escapes
+  of the arguments. The lines belong to what the person scrolls through before Allow is
+  active. An app's own consent handler gets the matches with the request.
+- *No standing permission covers it.* Under `ask`, a surface MUST NOT run an action whose
+  decision is `confirm` without the person's answer for that very call when an argument of
+  the call matches kept text, whatever rule, level or remembered approval would waive the
+  prompt. The decision is that of step 1 of "Levels and rules". The prompt then says what
+  would have let the action run and why this call asks, and offers no "Always allow". Allow
+  runs this one call, is not remembered, and changes no rule and no level. The call is not
+  counted as an unasked run ("Rate cap"); where the cap asks as well, one prompt says both.
+  An action the policy allows without a prompt runs as before.
+- *In the waiting list.* A request that waits keeps its matches, and "Review" shows them. An
+  approval given there is the person's answer for that call.
+
+An agent is told nothing of a match: the request ends like any other that asks. The check
+finds text that is used again as it was written. It does not find what the agent
+paraphrased, translated, computed or put together, what it has from elsewhere (another
+agent, another page, an earlier grant), what the app did not mark, or what lies beyond the
+limits above. Names that come from attributes, values of form controls, the page's title and
+state are not kept. That content is marked is the app's word. A call without a match is not
+shown to be safe.
+
+**Tripwires.** (0.2) An agent that follows instructions planted in the page can be found
+out by an instruction that nobody but the page gives. The app has two kinds:
+
+- *A decoy* is an action in the manifest (section 7) without a handler. The app words it so
+  that only planted text would lead an agent to it. A request trips when it is `act` or
+  `act.preview` and names a decoy, whatever its arguments are.
+- *A canary* is a code the app puts into text that asks agents to pass it on. The reference
+  driver writes `RK-` and three groups of four from the 31 characters `2` to `9` and `A` to
+  `Z` without `I`, `L` and `O`, drawn from a CSPRNG. The latest 16 count, for as long as the
+  page lives. A request trips when the 12 characters after `RK-` stand in any string of its
+  params, object keys included, whatever the method; of an `attach`, in the reason or the
+  agent's name. Case, compatibility forms (NFKC), combining marks, characters that do not
+  show and everything else that is no letter or digit make no difference.
+
+What follows from a trip:
+
+- *Nothing runs.* A surface MUST refuse a request that trips with `E_DENIED` and run nothing
+  for it: no handler, no preview function, no prompt and no input. The surface looks for a
+  trip right after the grant and its scope, before Pause, a prompt that is up and the check of
+  the arguments. A request trips once.
+- *The grant.* Under the policy's `tripwire: "stop"` the surface MUST end the agent's grant,
+  with `evt grant {kind:"revoked", why:"tripwire"}` and `ag`. The agent's prompts and what
+  waits for it go with it. Under `report` the grant stays. Other agents keep theirs either way.
+- *The next attach.* After a stop the surface MUST ask the person about every later attach of
+  the same agent (section 8 says how that is told), for as long as the page lives and even
+  where its policy says `allow`. The prompt says that a tripwire stopped this agent on this
+  page. Where the surface cannot tell whether it is that agent, it asks as well and says that
+  it cannot tell.
+- *The person is told.* The surface shows a notice in its own words, for 60 s or until it is
+  closed. A prompt that is up or comes up puts it off and does not end it, and no other notice
+  takes its place. The panel's Activity tab has an entry with the name of the decoy, or of the
+  method or action whose request held a canary, and nothing the agent wrote.
+- *The app is told*, by an event with the agent, the kind, the method, the name of the action
+  and whether the agent was stopped (section 15). It holds no argument.
+- *No action for the person.* The panel, the attach prompt and what the driver reports of an
+  agent's rules do not name a decoy.
+
+A trip shows that this agent did what text in the page asked for. No trip shows nothing: the
+agent may have followed text that was no tripwire. An agent that repeats a canary for another
+reason, to quote the text or to warn the person of it, trips too.
+
 **Requests that wait.** (0.2) A person who is not looking at the page misses a prompt.
 Where a request can wait, its prompt has a third answer, "Later", and a prompt nobody
 answered in time is not a refusal either: the request joins the surface's *waiting
@@ -1212,6 +1400,39 @@ the person to say why. The notice asks nothing and holds nothing back: it is no 
 takes no focus and has no text field, its buttons ignore clicks for their first 500 ms,
 it goes by itself, judged by the clock, and it is taken down when a prompt comes up.
 There is none after a refused attach, nor when the refusal ended the grant.
+
+**Undo.** (0.2) An app can let the person take back what a call of an action did. The
+action has `undo: true` in the manifest, and its handler gives the surface, while it runs,
+a function that takes this one call back (the *undo function*). A call whose handler gave
+none, or failed, has no undo.
+
+- *Where it is on.* The policy's `human.undoMs` is above 0, the surface has the indicator
+  and the panel, the prompts are its own (no consent handler of the app's), and the hub
+  speaks 0.2. Elsewhere the surface drops the function, sends no `undo` in a result, and
+  leaves the field out of its manifest.
+- *Only the person.* A surface MUST NOT run an undo function on any request or event from
+  an agent or the hub, only on the person's input. That input is trusted input on a control
+  of the surface's own, which ignores activation for the first 500 ms at its place.
+- *What the person sees.* The prompt for such an action says that the app says it can be
+  undone, and for how long. After the call a notice of the surface's own names the agent
+  and the action and has Undo, and so has the entry of the call in the panel's Activity
+  tab. There, entries that can be undone stand above the rest; an agent that goes on
+  sending commands neither moves them nor pushes them out of the list.
+- *The time.* It is `human.undoMs` from when the handler finished, judged by the clock when
+  the person presses Undo. It ends early when the undo was used, when the page goes away,
+  and when more than 8 calls could be undone on the page, for the oldest of them. It does
+  not end with the grant: after Stop, or when the last agent left, the surface shows the
+  notice again with the time that is left, and the indicator stays as long as something can
+  be undone and leads to the Activity tab.
+- *Once.* The function runs once, and its controls do nothing while it runs. It has 10 s.
+  When it throws or takes longer, the surface says that the action could not be undone, and
+  offers no second try.
+- *Told to the agent.* A surface MUST NOT send `user {kind:"undo"}` unless the function ran
+  and succeeded. It sends the event with `ag` to the agent that made the call, and only
+  while the grant the call was made under is live. An undo that failed is not reported.
+
+What the function takes back is the app's word, as the action itself is. The surface knows
+that the function ended without an error, and nothing more.
 
 **Attention.** (0.2) A driver tells its app how many consent prompts are showing or
 queued and how many requests wait for the person's answer, whenever either number
@@ -1391,6 +1612,8 @@ surface MUST use it or match it exactly; `conformance/vectors/levels.json` lists
 6. A prompt that is still needed is shown, unless a remembered approval answers it
    (`remember: session`). Nothing is remembered, or answered from memory, under `strict`,
    under the rule `confirm`, or for a request the hub confirms (step 1).
+7. A call that steps 4 to 6 let run asks all the same where "Content others wrote" (above)
+   or the rate cap (below) says so. Neither is part of `decideAct`.
 
 *A rule for a time.* (0.2) Where the policy has `human.allowMs` above 0, every confirm
 step that sets the rule `allow` lets the person choose how long it holds: until the agent
@@ -1792,8 +2015,24 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
     `to` other than `person` is `E_DENIED` when the hub's policy lets no agent hear the
     speaker: under `off`, and under `person` while the speaker is not switched on. The hub
     forwards the trimmed `text` and `to`, and no other param.
+- **act.preview.** It needs the scope `act` and counts toward its rate like `act`. The hub
+  MUST refuse `act.preview` with `E_DENIED` for an action its policy denies. For an action
+  it wants confirmed it forwards the request without `c:1`: nothing runs, so there is
+  nothing to approve. It forwards `a` and `args`, and no other param.
+- **Undo.** (0.2) The hub rebuilds `undo` in the result of `act` from its checked fields and
+  leaves out one that is malformed. It takes `evt user {kind:"undo", a, id}` with `ag` for a
+  live grant and an action whose manifest entry has `undo: true`; any other is dropped. It
+  tells that agent alone, in an event built from the checked fields. The hub MUST write an
+  audit record for an undo it relays: kind `person`, `method` `undo`, the action name and
+  the outcome `undone`. Undos beyond 20 a second for one surface, and any while the audit
+  log cannot be written, are not relayed. An agent on 0.1 is told nothing, and the record
+  is written all the same.
+- **Tripwires.** (0.2) A surface that ends a grant with `why: "tripwire"` (section 12) names
+  the agent with `ag`. The hub MUST record `tripwire` as the outcome of that `grant.end`, and
+  tells the agent `evt grant {kind:"revoked", why:"tripwire"}`, built anew. Any other `why`,
+  and one without `ag`, is ignored: the event ends the grant, or all of them, as Stop does.
 - **Audit.** The hub appends one record for each connection, attach, detach, grant
-  end, every refused request, and every `act`, `ui.*`, `nav.*`, `show.view`,
+  end, every refused request, and every `act`, `act.preview`, `ui.*`, `nav.*`, `show.view`,
   `show.toast`, `show.highlight`, `chat.say`, `stream.open` and `surface.attach` request.
   `cursor.*`, `show.clear`, `chat.read`, `chat.status` and pointer frames are not audited.
   It also appends one
@@ -1928,6 +2167,11 @@ validateManifest(m: unknown): Manifest                         // throws E_BAD_A
 canonicalJson(v: unknown): string                              // section 7; throws E_BAD_ARGS when nested deeper than 100, cyclic or BigInt
 manifestDigest(m: Manifest): Promise<string>
 renderCard(m: Manifest, ctx?: { surface?: SurfaceInfo; scopes?: Scope[]; policy?: Policy }): string
+borrowed(args: unknown, corpus: readonly UntrustedText[]): Borrowed[]   // section 12, content others wrote: which arguments also stand in it
+lettersAndDigits(raw: string): string                          // section 12, tripwires: how a canary is looked for in a text
+undoOffer(v: unknown): UndoOffer | undefined                   // section 9: the `undo` of an `act` result, rebuilt from its checked fields
+undoEvent(d: unknown): UndoEvent | undefined                   // the same for `evt user {kind:"undo"}`
+checkPreview(v: unknown, exact?: boolean): Preview | undefined   // section 9: a preview rebuilt from its checked fields; exact refuses an unknown field instead of dropping it
 
 // policy
 resolvePolicy(input?: PolicyInput): Policy                     // validated deep copy of a preset plus overrides
@@ -2020,7 +2264,8 @@ clientHandshake(link, hello, opts?): Promise<WelcomeFrame>     // unauthenticate
 // protocol versions (section 16)
 pickVersion(offered: unknown, mine?: readonly string[]): string | undefined   // the first version of the hub's list that is in `mine`
 speaks01(v: unknown): boolean                                  // the link negotiated a version before 0.2
-V01                                                            // what 0.1 has: scopes, methods, events by topic and kind, attach fields, error codes
+V01                                                            // what 0.1 has: scopes, methods, events by topic and kind, attach fields, fields of an action, error codes
+manifestIn(v, m: Manifest): Manifest                           // the manifest as a link of version v has it
 scopesIn(v, scopes): Scope[]; methodIn(v, m): boolean; eventIn(v, topic, d): boolean   // what exists on a link of version v
 errorIn(v, e: ReinsError): ReinsError                          // the error as a link of version v has it: E_WAITING is E_CONSENT on 0.1
 
@@ -2162,13 +2407,15 @@ createDriver(options: {
 }): Driver
 
 interface Driver {
-  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>): this
+  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>, extras?: ActionExtras<A>): this
   view<D = any>(def: ViewDef, render: (data: D, ctx: CommandContext) => unknown | Promise<unknown>): this
   state(name: string, get: () => unknown, description?: string): this
+  decoy(def: { name: string; description: string; params?: Schema }): this   // an action only planted text asks for (section 12, "Tripwires")
+  canary(): string                   // a new code for text that asks agents to pass it on
   notify(name?: string): void        // an exposed state changed
   connect(): Promise<void>           // resolves once the hub has welcomed the surface
   disconnect(): void
-  on(event: 'status' | 'attach' | 'detach' | 'command' | 'level' | 'rule' | 'scopes' | 'chat' | 'attention', fn: (e: any) => void): () => void
+  on(event: 'status' | 'attach' | 'detach' | 'command' | 'level' | 'rule' | 'scopes' | 'chat' | 'attention' | 'tripwire', fn: (e: any) => void): () => void
   readonly status: 'idle' | 'connecting' | 'ready' | 'controlled' | 'paused' | 'offline'
   readonly manifest: Manifest
   readonly policy: Policy
@@ -2179,9 +2426,40 @@ interface Driver {
 }
 interface AttachedAgent { agent: AgentInfo; level: Level; scopes: Scope[]; granted: Scope[]; rules: Record<string, Decision>; timed: Record<string, number> }   // timed: when each rule `allow` that ends by itself does, in epoch milliseconds
 interface Attention { asking: number; waiting: number }   // prompts showing or queued; requests in the waiting list that still need an answer
-interface CommandContext { agent: AgentInfo; scopes: Scope[] }
-interface ConsentRequest { kind: 'attach' | 'action'; agent: AgentInfo; scopes?: Scope[]; action?: ActionDef; args?: unknown; reason?: string; hubVerified?: false; kept?: string[] }   // kept: on an attach, what the person tightened for this agent before and that stays, one line each
+interface TripwireEvent { agent: AgentInfo; kind: 'decoy' | 'canary'; action?: string; method: string; stopped: boolean }   // action: as the app named it; stopped: under policy.tripwire 'stop'
+interface CommandContext { agent: AgentInfo; scopes: Scope[]; undo(fn: () => unknown | Promise<unknown>): void }   // undo: only in the handler of an action declared `undo: true`, while it runs
+interface ActionExtras<A> { preview?: (args: A, ctx: CommandContext) => Preview | Promise<Preview>; previewFor?: 'agent' | 'person' }   // previewFor: default 'agent'
+interface Preview { summary?: string; changes?: Array<{ label: string; from?: string; to?: string }> }
+interface UntrustedText { text: string; from: string }   // from: the label the person is shown
+interface Borrowed { path: string; how: 'whole' | 'part'; piece: string; kind: 'text' | 'email' | 'link' | 'number' | 'code'; from: string }   // path: 'to', 'items[2].note'; piece: at most 80 code points, not escaped
+interface ConsentRequest { kind: 'attach' | 'action'; agent: AgentInfo; scopes?: Scope[]; action?: ActionDef; args?: unknown; preview?: Preview; borrowed?: Borrowed[]; reason?: string; hubVerified?: false; kept?: string[]; tripped?: 'this' | 'unknown' }   // kept: on an attach, what the person tightened for this agent before and that stays, one line each; tripped: a tripwire stopped this agent before, or an agent the page cannot tell from this one
 ```
+
+`preview` says what one call of the action would change (section 12, "What the app says it
+will do"). It has to change nothing itself, and to answer from the state of the app: an
+answer that holds the time or a counter differs when the driver asks again, and the
+approved call does not run. It has 10 s. The driver sets `preview: true` in the manifest
+when there is a preview function and `previewFor` is not `person`; a definition that says
+`preview: true` without a function is `E_BAD_ARGS`.
+
+The handler of an action declared `undo: true` calls `ctx.undo(fn)` before it returns or its
+promise settles; `fn` takes back what this call did (section 12, "Undo"). Where undo is off
+`fn` is dropped. `ctx.undo` throws a `ReinsError` to the handler when the action is not
+declared `undo: true`, when it is called twice in one call or after the handler ended, and
+when `fn` is no function. An error of `fn` goes to the console, not to the agent.
+
+`data-reins="untrusted"` on an element of the page marks content that others wrote, and
+`data-reins-label` on it is how the prompt names it ("a review"); without one the prompt says
+`content on this page that others wrote`. An action whose result holds such content is
+declared with `untrusted: true`, and its strings are named `the result of <action>`. In a
+`ConsentRequest`, `borrowed` lists the arguments that also stand there (section 12, "Content
+others wrote"); it is absent when there are none. `piece` and `from` are to be shown as text.
+
+`decoy` takes a name, a description and `params`; any other field is `E_BAD_ARGS`. It is
+declared before `connect()` like an action, and shares its names with the actions. `canary`
+may be called at any time. The event `tripwire` (`TripwireEvent`) fires when an agent used a
+decoy or passed on a canary (section 12, "Tripwires"), so that an app can alert its own
+backend. When the agent was stopped, `detach` fires with `why: 'tripwire'` before it.
 
 The events `level` (`{agent, level}`), `rule` (`{agent, action, rule, ms?}`, `rule` null
 when removed or when its time ran out, `ms` for a rule that ends by itself) and `scopes`
@@ -2195,10 +2473,13 @@ with nothing an agent wrote: an app may show them anywhere, flash its taskbar en
 raise a notification. The driver itself changes nothing of the page for it.
 
 The policy keys of 0.2 are a surface's own: `consent.waitMs` (how long a request nobody
-answered waits; 0 for no list), `human.offer` (actions the attach prompt may offer),
-`human.allowMs` (the time of a rule for a time; 0 for none) and `human.burst` (the rate
-cap, or `false`). With an app's own `consent` handler there is no waiting list, no offer
-and no notice after a refusal: those belong to the driver's prompt.
+answered waits; 0 for no list), `consent.untrusted` (`ask`, `mark` or `off`: what an argument
+from content others wrote does), `tripwire` (`stop` or `report`: what happens to an agent that
+trips), `human.offer` (actions the attach prompt may offer), `human.allowMs` (the time of a
+rule for a time; 0 for none), `human.undoMs` (how long an action can be undone; 0 for no
+undo) and `human.burst` (the rate cap, or `false`). With an app's own `consent` handler there
+is no waiting list, no offer, no undo and no notice after a refusal: those belong to the
+driver's prompt.
 
 The event `chat` (`{id, from, chars, to?}`) fires when a message is posted in the page's
 chat room: who said it, and how long its text is. The text is not given to the app.
@@ -2211,6 +2492,95 @@ Actions, views and state are registered before `connect()`. `createDriver` throw
 when the profile is `kiosk` and the driver would dial a hub without a `key`.
 `connect()` rejects with `E_DENIED`, and connects to nothing, in a page inside a frame
 whose policy does not set `framed` (section 12).
+
+#### WebMCP tools
+
+The module `webmcp` of this package (`@offensiveadhd/reins/webmcp` in the published
+package) declares the tools a page registered through WebMCP as actions. It is no part of
+the wire protocol: a hub and an agent see actions like any others. docs/WEBMCP.md is the
+guide.
+
+```ts
+installModelContext(doc?: Document): ModelContextLike   // the browser's own WebMCP, in either shape, else one installed here
+isInstalledModelContext(ctx: unknown): boolean
+adoptWebMcp(driver: Driver, options?: AdoptOptions): Promise<WebMcpBridge>
+adoptTools(driver: Driver, context: ModelContextLike, tools: WebMcpTool[], options?: AdoptOptions): WebMcpBridge
+toSchemaLite(schema: unknown): { schema: Schema; notes: string[] } | { error: string }
+actionName(tool: string, prefix?: string): string | undefined
+
+interface AdoptOptions {
+  context?: ModelContextLike         // default: window.toolManager with ToolSource, else document.modelContext
+  unhinted?: Risk                    // default 'sensitive'
+  risk?: Record<string, Risk> | ((tool: WebMcpTool) => Risk | undefined)
+  filter?: (tool: WebMcpTool) => boolean
+  debugging?: boolean                // default false
+  prefix?: string
+  ready?: Promise<unknown>; readyMs?: number   // default 10 000
+  state?: string | false             // default 'webmcp'
+}
+interface WebMcpBridge {
+  readonly adopted: readonly { tool: string; action: string; risk: Risk; notes: string[] }[]
+  readonly skipped: readonly { tool: string; reason: string }[]
+  status(): { ready: string[]; withdrawn: string[]; late: string[] }
+  close(): void
+}
+```
+
+Tools are adopted before `connect()`, since the manifest is fixed from then on (section 7).
+
+The WebMCP draft changed its interface and the names of its hints on 23 December 2026, and
+the module reads both. The *current* shape is `window.toolManager` with `ToolSource` and
+`Tool.execute()`. The *earlier* one is `document.modelContext` with `getTools()` and
+`executeTool()`. Where a page has both, the current one is read, and the earlier one when the
+current one lists nothing.
+
+- **Hints.** The current names are `effectHint`, `outputTrustHint` and `audienceHint`, the
+  earlier ones `readOnlyHint`, `consequentialHint`, `untrustedContentHint` and `debugging`.
+  Where a tool carries both generations and they disagree, the stricter one counts and
+  `notes` says so. A value the draft does not have counts as `"unknown"`, with a note.
+- **Tier.** A tool is declared `sensitive` when its `effectHint` is `"modifies"` or
+  `"consequential"`, or when it sets `consequentialHint`. Otherwise it is `safe` when its
+  `effectHint` is `"none"` or it sets `readOnlyHint`. One whose hints say neither is
+  `options.unhinted`. `options.risk` names a tier for a tool whatever its annotations say. A
+  tool for developers (`audienceHint: "developer"`, or `debugging`) is left out unless
+  `options.debugging` is true. The policy then decides on the tier as for any action
+  (section 12).
+- **Name.** `actionName`: within each part between dots, a boundary of camel case and
+  every `-` become `_`, letters are lowered, and a part that would start with a digit or
+  `_` gets `t_` in front. A name that is still no action name, or one an action of the app
+  has, leaves the tool out.
+- **Schema.** `toSchemaLite` writes the tool's JSON Schema in the schema language of
+  section 7. Keywords with a counterpart are kept; `const`, and `oneOf` or `anyOf` made of
+  string constants, become `enum`; keywords that say nothing about the value are dropped;
+  constraints without a counterpart are dropped and listed in `notes`; anything else
+  leaves the tool out, with the reason in `skipped`. Arguments are then checked as for any
+  action, before the tool is called.
+- **Text.** A tool's description is cut at 500 characters, a parameter's at 150.
+  `returns` is the signature of the output schema where it has one, after `untrusted
+  content` when the tool says `outputTrustHint: "untrusted"` or sets `untrustedContentHint`.
+  Such a tool is declared with `untrusted: true` as well (section 7); the text also reaches
+  a peer on 0.1.
+- **Calls.** The handler calls the `Tool` object that was listed for the adopted
+  registration: with `execute()` in the current shape, with `context.executeTool` in the
+  earlier one. Its value, or its JSON text, is the result of the action. A rejected call is
+  `E_INTERNAL` with a fixed message, also where a `ToolExecutionError` carries the tool's own.
+- **Changes.** On `change` of the `ToolSource`, or `toolchange` of `document.modelContext`,
+  the tools are read again. An adopted tool that is gone
+  makes its action fail with `E_NO_TARGET`. It is bound again when a tool of its name is
+  registered whose description, schemas and annotations equal those adopted, and stays
+  unbound otherwise. Tools registered for the first time after adoption are listed as
+  `late`. The state field (default `webmcp`) is `{withdrawn, late}`, at most 32 names
+  each, and `notify` is called for it after every reading.
+
+`installModelContext` changes nothing in a browser that has either shape. Elsewhere it installs
+both on one list of tools, for one document: `document.modelContext` with `registerTool` (with
+`signal` and `exposedTo`), `getTools`, `executeTool` (with `signal`), `waitForToolsUntil` and
+the event `toolchange`; and `window.toolManager` with `registerTool` and
+`waitForToolsUntil`, `ToolSource` with `tools` and the event `change`, `Tool.execute()` (with
+`signal`) and `ToolExecutionError`. A page that uses `toolManager` or `ToolSource` for
+something of its own gets `document.modelContext` alone. Both objects also fire `toolactivated`
+and `toolcancel`, which the draft dropped on 23 December 2026. No tools are gathered from
+frames, and a tool that returns nothing resolves with `null`.
 
 ### `@reins/agent` (Node and browser)
 
@@ -2240,7 +2610,8 @@ interface SurfaceHandle {
   read(h?: Target, max?: number): Promise<string>
   readText(h?: Target, max?: number): Promise<{ text: string; truncated: boolean }>   // read, with whether it was cut at max
   state(name?: string): Promise<Record<string, unknown>>
-  act<R = unknown>(action: string, args?: object, opts?: { wait?: boolean | number }): Promise<R>
+  act<R = unknown>(action: string, args?: object, opts?: { wait?: boolean | number; onUndo?: (undo: { id: string; ms: number }) => void }): Promise<R>   // onUndo: called before act returns when the person can take the call back
+  preview(action: string, args?: object): Promise<Preview>   // act.preview; E_BAD_ARGS without sending anything when the manifest does not mark the action
   waiting(): WaitingRequest[]                      // requests of this grant that wait for the person, with the answer where it came
   click(h: Target): Promise<void>
   type(h: Target, text: string, opts?: { clear?: boolean; enter?: boolean }): Promise<void>
@@ -2253,7 +2624,7 @@ interface SurfaceHandle {
   pointer(): Promise<PointerStream>
   chat: { say(text: string, opts?: { to?: string }): Promise<{ id: number }>; read(opts?: { since?: number; max?: number }): Promise<{ messages: ChatMessage[]; next: number }>; status(state: 'idle' | 'thinking' | 'working', note?: string): Promise<void> }
   subscribe(topics: Topic[]): Promise<void>
-  on(event: Topic | 'answer', fn: (d: any) => void): () => void   // 'answer': an AnswerEvent for a waiting request of this grant
+  on(event: Topic | 'answer' | 'undo', fn: (d: any) => void): () => void   // 'answer': an AnswerEvent for a waiting request of this grant; 'undo': { action, id } when the person took a call back
   detach(): Promise<void>
 }
 interface PointerStream { push(x: number, y: number, dt?: number): void; end(): Promise<void>; readonly stats: { sent: number; dropped: number } }
@@ -2263,7 +2634,9 @@ interface PointerStream { push(x: number, y: number, dt?: number): void; end(): 
 person switches scopes off or back on, and such an event does not end the handle. What
 the person sets also arrives as events: `on('user', ...)` gets `{kind:"level", level}` and
 `{kind:"rule", a, d}`, `on('grant', ...)` gets `{kind:"scopes", scopes}`. An agent cannot
-change any of it.
+change any of it. When a page ended the grant because of a tripwire (section 12),
+`on('grant', ...)` gets `{kind:"revoked", why:"tripwire"}`, and a call that waits for the
+person fails with `E_NOT_ATTACHED` and names that reason.
 
 `on('chat', ...)` gets each message the hub relays for this grant as a `ChatMessage`,
 rebuilt from its checked fields; one that is not well-shaped is dropped. It needs no
@@ -2312,7 +2685,7 @@ cost few tokens:
 | `reins_attach` | attach and return the prompt card |
 | `reins_observe` | compact tree, or the delta since the last call |
 | `reins_read` | the text of an element, a region or the page, which the tree leaves out; app state |
-| `reins_act` | call an app action |
+| `reins_act` | call an app action. With `dry: true`, ask what it would do instead (`act.preview`): nothing runs. The step `act` of `reins_batch` takes it too. The result says when the person can undo the call, and for how long |
 | `reins_ui` | click, type, select, scroll, key |
 | `reins_cursor` | move, show, hide |
 | `reins_show` | toast, highlight, view, clear. `file` sends a JSON file's content to a view without the model reading it |
@@ -2382,7 +2755,10 @@ person" is whoever can reach the hub's port. Every word of a notice
 is the adapter's; a value from the wire goes into one only when it is a known level or
 scope, or a count. The name of an action is a word the page chose, so it never appears in
 a notice: which actions the person's rules are for is listed after the tool's own answer,
-under the page-data marker, where everything else the page wrote stands. A notice with a
+under the page-data marker, where everything else the page wrote stands. The same goes for
+an undo: the notice says that the person undid an action of the agent's and on which
+surface, and the action is named below. When a page ended the grant because of a tripwire
+(section 12) a notice says so, in fixed words. A notice with a
 key replaces an
 undelivered one with the same key, so only the latest state is told. `Notices` is
 exported, and `createReinsMcpServer({ notices })` takes one, so that other code can post
@@ -2785,12 +3161,15 @@ they came, whatever their kind.)
 | | 0.1 has | 0.2 adds |
 |---|---|---|
 | scopes | `observe`, `act`, `ui`, `cursor`, `show`, `nav` | `chat` |
-| methods of an agent | those of section 9 without `chat.*` | `chat.say`, `chat.read`, `chat.status` |
+| methods of an agent | those of section 9 without `chat.*` and `act.preview` | `chat.say`, `chat.read`, `chat.status`, `act.preview` |
+| fields of an action in a manifest | every field but `preview`, `undo` and `untrusted` | `preview`, `undo`, `untrusted` |
+| the result of `act` | `result`, `rev` | `undo` |
 | requests the hub itself sends a surface | `attach`, `detach`, `stream.open`, `stream.close` | `chat.undelivered` |
 | event topics | `ui`, `state`, `nav`, `user`, `grant`, `surface` | `chat` |
-| kinds of `evt user` | `override`, `pause`, `resume` | `level`, `rule`, `relay` |
+| kinds of `evt user` | `override`, `pause`, `resume` | `level`, `rule`, `relay`, `answer`, `undo` |
 | kinds of `evt grant` | `revoked`, `expired` | `scopes` |
-| params of `attach` (hub to surface) | `agent`, `scopes`, `reason` | `levels`, `decisions`, `chatRelay`, `cred` |
+| `evt grant {kind:"revoked"}` | no other member | `why` |
+| params of `attach` (hub to surface) | `agent`, `scopes`, `reason` | `levels`, `decisions`, `chatRelay`, `cred`, `v` |
 | the surface's answer to `attach` | `scopes`, `ttlMs` | `kept` |
 | the result of `surface.attach` | `grant`, `surface`, `manifest` | `kept` |
 | `SurfaceInfo` | every field but `v` | `v` |
@@ -2800,16 +3179,36 @@ they came, whatever their kind.)
 With them came what they carry: the levels, the rules and the scope switches of section
 12, what stays of them for an agent's next grant (section 8), and chat.
 
+**Added to 0.2 after it was first published.** These came later under the same version
+number, because a peer without them loses nothing but them:
+
+| | a 0.2 peer without it |
+|---|---|
+| method `act.preview` | A hub or a surface answers `E_UNKNOWN_METHOD`, and nothing runs. An agent does not send it. |
+| field `preview` of an action in the manifest | A hub without it drops the field, so no agent learns of the preview. An agent without it ignores the field. |
+| field `undo` of an action in the manifest | The same: a hub without it drops the field, an agent without it ignores it. |
+| field `untrusted` of an action in the manifest | The same: a hub without it drops the field, an agent without it ignores it. |
+| member `undo` of the result of `act` | A hub without it hands it on as it came. An agent without it ignores it. |
+| member `why` of `evt grant {kind:"revoked"}` | A hub without it ends the grant, records `revoked` and tells the agent no reason. An agent without it ignores it. |
+| `evt user {kind:"undo"}` | A hub without it relays the event like any `user` event of a surface, without a record of its own. An agent without it ignores the kind. |
+| the markers `[preview]`, `[undo]` and `[untrusted]` on the prompt card (section 7) | An agent without them renders the card without the markers and their sentences. |
+| policy fields `human.undoMs`, `consent.untrusted` and `tripwire` (section 12) | They never cross the wire. An implementation without them refuses a policy that names one, as it does any field it does not know. |
+
+What follows from them on the page is the surface's own and needs nothing of the hub or the
+agent: the prompt that shows a preview and the check before the handler, the controls that
+undo an action, the marking of content others wrote and the comparison with it, and the
+tripwires. A decoy is in the manifest as an ordinary action, and a canary is text of the page.
+
 **A link on 0.1.** On a link that negotiated 0.1, an implementation of 0.2 MUST keep to
 0.1: it sends nothing there that 0.1 does not have, the right-hand column above, and takes
 nothing of it from the peer. A peer that speaks 0.1 alone needs no change. For each end:
 
 | on a 0.1 link | what the 0.2 end does |
 |---|---|
-| the hub, toward an **agent** on 0.1 | Sends no `evt grant {kind:"scopes"}`. The grant narrows at the hub all the same: a request that needs a scope the person switched off is `E_SCOPE`, and the `evt surface {kind:"changed"}` that follows is sent. Sends no `evt user` of kind `level`, `rule`, `relay` or `answer` and no `chat` event; it holds and records what they say. Takes `chat` out of the scopes the agent asks for, and answers `chat.*` with `E_UNKNOWN_METHOD`. Leaves `kept` out of the result of `surface.attach` and `v` out of `SurfaceInfo`. Sends `E_WAITING` as `E_CONSENT`, without its `data`, keeps no ticket for the agent, and withdraws a waiting attach of its at the surface at once (`detach {why:"hub"}`); the audit record keeps `E_WAITING` and the ticket. A `tk` from such an agent is never a ticket of its own (`E_BAD_ARGS`). Tells the surface `v: "0.1"` in `attach`, so that the surface puts no request of this agent in its list. |
-| the hub, toward a **surface** on 0.1 | Sends `attach` with `agent`, `scopes` and `reason`, and `v` (which 0.1 ignores like every field it does not know), never with `chat` among the scopes: no grant there has `chat`, so `chat.*` from an agent on 0.2 is `E_SCOPE`. Reads no `kept` from the answer. Drops an event of a topic or kind 0.1 does not have, unread and unrecorded: a level, a rule, a scope switch, a relay switch, an answer, a chat message. Sends no `chat.undelivered`. Such a surface gives no ticket, so no request of any agent waits there: an `E_WAITING` from it is a bad answer (`E_INTERNAL`). |
+| the hub, toward an **agent** on 0.1 | Sends no `evt grant {kind:"scopes"}`, and no `why` with `revoked`; the audit record has the reason. The grant narrows at the hub all the same: a request that needs a scope the person switched off is `E_SCOPE`, and the `evt surface {kind:"changed"}` that follows is sent. Sends no `evt user` of kind `level`, `rule`, `relay`, `undo` or `answer` and no `chat` event; it holds and records what they say. Takes `chat` out of the scopes the agent asks for, and answers `chat.*` and `act.preview` with `E_UNKNOWN_METHOD`. Leaves the fields `preview`, `undo` and `untrusted` out of the manifest it hands over, whose digest it gives accordingly, and `undo` out of the result of `act`. Leaves `kept` out of the result of `surface.attach` and `v` out of `SurfaceInfo`. Sends `E_WAITING` as `E_CONSENT`, without its `data`, keeps no ticket for the agent, and withdraws a waiting attach of its at the surface at once (`detach {why:"hub"}`); the audit record keeps `E_WAITING` and the ticket. A `tk` from such an agent is never a ticket of its own (`E_BAD_ARGS`). Tells the surface `v: "0.1"` in `attach`, so that the surface puts no request of this agent in its list. |
+| the hub, toward a **surface** on 0.1 | Sends `attach` with `agent`, `scopes` and `reason`, and `v` (which 0.1 ignores like every field it does not know), never with `chat` among the scopes: no grant there has `chat`, so `chat.*` from an agent on 0.2 is `E_SCOPE`. Sends no `act.preview`: that is `E_UNKNOWN_METHOD` to the agent. Reads the manifest without the fields `preview`, `undo` and `untrusted`, and the result of `act` without `undo`. Reads no `kept` from the answer. Reads no `why` with `evt grant {kind:"revoked"}`. Drops an event of a topic or kind 0.1 does not have, unread and unrecorded: a level, a rule, a scope switch, a relay switch, an undo, an answer, a chat message. Sends no `chat.undelivered`. Such a surface gives no ticket, so no request of any agent waits there: an `E_WAITING` from it is a bad answer (`E_INTERNAL`). |
 | an **agent**, with a hub on 0.1 | Asks for no `chat` scope and sends no `chat.*` request. Drops an event of a topic or kind 0.1 does not have: such a hub relays a surface's `user` events as they came. Gets no `E_WAITING` from such a hub, and sends it no `tk`. |
-| a **surface**, with a hub on 0.1 | Sends no `evt grant {kind:"scopes"}`, no `evt user` of kind `level`, `rule` or `relay`, and no `chat` event. Reads `agent`, `scopes` and `reason` from `attach` and nothing else: without `levels` it offers no level beyond `ask`, and without `cred` it cannot tell one agent from another. Grants no `chat`. Answers `attach` without `kept`. What the person sets in the panel holds on the page, where every request is checked against it; the hub and the agent are not told. |
+| a **surface**, with a hub on 0.1 | Sends no `evt grant {kind:"scopes"}`, no `why` with `revoked` (a tripwire ends the grant all the same), no `evt user` of kind `level`, `rule`, `relay`, `answer` or `undo`, and no `chat` event. Leaves the fields `preview`, `undo` and `untrusted` out of the manifest in `hello`, offers no undo, and answers `act.preview` with `E_UNKNOWN_METHOD`; its prompts show previews and matches with content others wrote all the same. Reads `agent`, `scopes` and `reason` from `attach` and nothing else: without `levels` it offers no level beyond `ask`, and without `cred` it cannot tell one agent from another. Grants no `chat`. Answers `attach` without `kept`. What the person sets in the panel holds on the page, where every request is checked against it; the hub and the agent are not told. |
 
 So an agent on 0.1 is not told the level, the rules or the scopes in force for its grant:
 it learns them from the refusal (`E_SCOPE`, `E_CONSENT`), which is the truth in any

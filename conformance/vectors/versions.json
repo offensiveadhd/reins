@@ -186,6 +186,13 @@
       "surface",
       "manifest"
     ],
+    "actionFields": [
+      "name",
+      "description",
+      "params",
+      "risk",
+      "returns"
+    ],
     "errors": [
       "E_BAD_FRAME",
       "E_VERSION",
@@ -213,9 +220,15 @@
       "chat"
     ],
     "methods": [
+      "act.preview",
       "chat.say",
       "chat.read",
       "chat.status"
+    ],
+    "actionFields": [
+      "preview",
+      "undo",
+      "untrusted"
     ],
     "surfaceMethods": [
       "chat.undelivered"
@@ -226,10 +239,14 @@
     "userKinds": [
       "level",
       "rule",
-      "relay"
+      "relay",
+      "undo"
     ],
     "grantKinds": [
       "scopes"
+    ],
+    "grantFields": [
+      "why"
     ],
     "attachParams": [
       "levels",
@@ -449,6 +466,18 @@
       }
     },
     {
+      "topic": "user",
+      "d": {
+        "kind": "undo",
+        "a": "order.submit",
+        "id": "u1"
+      },
+      "on": {
+        "0.1": false,
+        "0.2": true
+      }
+    },
+    {
       "topic": "chat",
       "d": {
         "id": 1,
@@ -638,6 +667,13 @@
       "m": "nav.go",
       "on": {
         "0.1": true,
+        "0.2": true
+      }
+    },
+    {
+      "m": "act.preview",
+      "on": {
+        "0.1": false,
         "0.2": true
       }
     },

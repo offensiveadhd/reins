@@ -37,6 +37,16 @@ Stop revokes the grant. The surface sends `evt grant {kind:"revoked"}` and the h
 
 After Stop, or a revocation after three refused prompts, every later attach on that page needs the person's approval until the page is reloaded, even where the policy says `allow`.
 
+The page can also stop an agent by itself (0.2). Where the app laid a [tripwire](../guides/safeguards.md#set-a-tripwire) and an agent uses it, its grant ends, a notice tells the person why, and that agent's next attach asks. Other agents keep their grants.
+
+## Undo
+
+(0.2) Where an app declared an action with `undo: true`, the person can take one call of it back for a short time after it ran: `human.undoMs`, 30 s under `open` and `guarded`. A notice names the agent and the action and has an Undo button, and so has the call's entry in the Activity tab.
+
+Only the person can press it, and no message of the protocol undoes anything. Stop does not end the time: once nobody is attached the notice comes back, and the indicator stays for as long as something can be undone. The page says whether it worked, and the agent is told only when it did. What is taken back is the app's word.
+
+There is no undo under `kiosk`, or with an app's own consent handler. See [Safeguards](../guides/safeguards.md#let-the-person-take-a-call-back).
+
 ## Checks hold across waits
 
 A command that waited, for a cursor glide, a consent prompt, or the person to stop typing, checks again, right before it acts, that the grant is live, its scope is still on, control is not paused, no consent prompt is up (except for the action just approved) and the indicator is usable. Stop or Pause pressed during a glide means the click never happens. An action that no prompt was shown for runs only if the person's level and rules still let it run without asking, and an action the person approved does not run once they have blocked it: the later word counts.
@@ -91,7 +101,6 @@ The full text is "The overlay and the page" in [section 12 of the specification]
 
 What the repository's apps do with it: the Electron example flashes the window's taskbar button and puts the count on the app's icon while the window is not in front, and takes no focus ([Electron: build it in](../guides/electron.md)); `reins-electron` prints one line with the terminal's bell for an adopted app, since a debugging connection cannot flash the app's button ([Adopt an Electron app](../guides/adopting-an-electron-app.md)); the Hermes Desktop plugin raises one desktop notification with fixed words ([Claude and Hermes](../guides/claude-and-hermes.md)). The notice after a refusal is not this: it is the page's own, for the person at the page.
 
-## What an agent writes is labelled
 ## What an agent writes is labelled
 
 Toasts are agent-written, so each one carries a caption naming the agent that sent it. Agent text is inserted as text, with invisible and look-alike characters shown as escapes.

@@ -38,7 +38,7 @@ tools, the same ten the MCP adapter has (the reins_ prefix may be left out):
   reins_attach     call first: asks the person on the page, returns the app's prompt card
   reins_observe    the page as a compact tree, then only what changed
   reins_read       text the tree leaves out: of an element, a region or the page; app state
-  reins_act        call an action the app exposes
+  reins_act        call an action the app exposes ("dry": true asks what it would do)
   reins_ui         click, type, select, scroll, key
   reins_cursor     move, show or hide the agent cursor
   reins_show       toast, highlight, app view, clear

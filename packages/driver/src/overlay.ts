@@ -28,7 +28,7 @@
  * The panel the indicator opens is in `panel.ts`.
  */
 import { COLOR_PATTERN, LEVELS, ReinsError } from '@reins/core';
-import type { Level, Risk, Scope, ToastKind } from '@reins/core';
+import type { Borrowed, Level, Preview, Risk, Scope, ToastKind } from '@reins/core';
 import type { CursorView } from './motion.js';
 import { CHAT_CSS, ChatTab } from './chat.js';
 import type { ChatHooks, ChatModel } from './chat.js';
@@ -37,7 +37,7 @@ import type { ActivityEntry, PanelHooks, PanelKit, PanelModel, PanelTab, TabHand
 import { attachShadow, cancelEvery, cancelLater, createElement, createElementNS, createTextNode, every, isTrusted, later, listen, prevent, stop, tick, trustedAt, unlisten } from './primordials.js';
 import type { Timer } from './primordials.js';
 import { sealCss } from './style.js';
-import { agentLabel, hhmm, span, truncate, visible, visibleLines } from './text.js';
+import { agentLabel, hhmm, quoted, span, truncate, visible, visibleLines } from './text.js';
 
 export { SCOPE_MEANING } from './panel.js';
 export { agentLabel, visible } from './text.js';
@@ -168,6 +168,13 @@ button.wait:not(.primary),button.wait:not(.primary):hover{background:var(--r-sof
 .card .always{margin:8px 0 0;padding:8px 12px;border-radius:10px;background:var(--r-soft);font-weight:600;overflow-wrap:anywhere}
 .card pre{margin:0 0 14px;padding:10px 12px;border-radius:10px;background:var(--r-soft);font:12px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden}
 .card pre .ln{display:block;overflow:hidden}
+.card .preview{margin:0 0 14px;padding:10px 12px;border-radius:10px;border:1px solid var(--r-line)}
+.card .preview .lead{margin:0 0 4px;overflow-wrap:anywhere;overflow:hidden}
+.card .preview .ln{margin:2px 0 0;overflow-wrap:anywhere;overflow:hidden}
+.card .borrowed{margin:0 0 14px;padding:10px 12px;border-radius:10px;border:1px solid var(--r-warn)}
+.card .borrowed .lead{margin:0 0 4px;font-weight:600}
+.card .borrowed .ln{margin:2px 0 0;overflow-wrap:anywhere;overflow:hidden}
+.card .undo{margin:0 0 14px;overflow-wrap:anywhere;overflow:hidden}
 .card .reason{margin:0 0 14px;padding:8px 12px;border-left:3px solid var(--r-line);color:var(--r-muted);font-style:italic;overflow-wrap:anywhere;overflow:hidden}
 .card .foot{display:flex;flex-direction:column;gap:8px;margin-top:4px}
 .card .meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px}
@@ -198,6 +205,7 @@ button.quiet:hover{background:var(--r-soft);color:var(--r-fg)}
 .panel .aside .follow{position:static;width:auto;box-shadow:none;background:var(--r-soft)}
 .follow p{margin:0 0 8px;overflow-wrap:anywhere}
 .follow .fb{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.follow.warn{border-left:4px solid var(--r-danger)}
 .follow button{height:26px;padding:0 11px;font-size:12px}
 .pill .wt{flex:none;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;line-height:17px;background:rgba(217,119,6,.16);color:var(--r-warn)}
 .pill.idle .dot{background:var(--r-warn);animation-name:r-pulse-a}
@@ -236,6 +244,12 @@ export interface ConsentView {
   scopes?: Scope[];
   action?: { name: string; description: string; risk: Risk };
   args?: unknown;
+  /** On an action prompt: what the app says this call would change. Its words, and through them perhaps the agent's. */
+  preview?: Preview;
+  /** On an action prompt: arguments that also stand in content others wrote and the agent was able to read (`borrowed`). */
+  borrowed?: Borrowed[];
+  /** On an action prompt: the app says the person can undo the action for this long after it ran. */
+  undoMs?: number;
   reason?: string;
   /** The driver could not verify the hub: say so plainly on the card. */
   unverifiedHub?: boolean;
@@ -250,6 +264,8 @@ export interface ConsentView {
   kept?: string[];
   /** The sentence over `kept`, when it is not the plain one: the surface could not tell whether this is the same agent. */
   keptWhy?: string;
+  /** On an attach prompt: a tripwire stopped this agent, or perhaps this one, on this page before. The driver's own sentence. */
+  tripped?: string;
   /** The request can wait in the panel's list: the card has "Later", and one nobody answers goes there. */
   later?: boolean;
   /**
@@ -271,7 +287,15 @@ export interface ConsentView {
    * times within `perMs` unasked, by the person's rule, by the level (which one) or by an
    * approval the surface remembers.
    */
-  burst?: { n: number; perMs: number; by: 'rule' | 'level' | 'remembered'; level?: Level };
+  burst?: { n: number; perMs: number } & Waiver;
+  /** The action would have run without asking, and asks because of what `borrowed` lists. */
+  despite?: Waiver;
+}
+
+/** What let an action run without asking: the person's rule, the level (which one), or an approval the surface remembers. */
+export interface Waiver {
+  by: 'rule' | 'level' | 'remembered';
+  level?: Level;
 }
 
 export interface IndicatorState {
@@ -312,6 +336,8 @@ export interface IndicatorState {
    * approved and not used yet. The indicator is then there for them alone, and says so.
    */
   connect?: { waiting: number; approved: number };
+  /** Actions the person can still undo. With no agent attached the indicator is there for them too: it leads to the Activity tab. */
+  undos?: number;
 }
 
 export interface OverlayHooks extends PanelHooks, ChatHooks {
@@ -348,16 +374,32 @@ export interface ConsentAnswer {
 export interface FollowUp {
   /** The overlay's own words; a name in it is quoted by the caller (`agentLabel`). */
   text: string;
+  /** Names the notice, for `followSay` and `followKey`. */
+  key?: string;
   actions?: {
     label: string;
     /** A stable key for the button. */
     k: string;
-    /** Returns what the notice says afterwards, or nothing when the notice should go. */
-    run(): string | void;
+    /**
+     * Returns what the notice says afterwards, or nothing when the notice should go. `true`:
+     * the notice was already given its next words (`followSay`), and stays as it is.
+     */
+    run(): string | true | void;
   }[];
   /** How long it stays; default FOLLOW_MS. */
   ms?: number;
+  /**
+   * The person has to see it: while a prompt is up it waits, a prompt or Stop that takes it
+   * down only puts it off, and no other notice takes its place. It needs a `key`: a second
+   * one with the same key while the first is there or waits is the same notice.
+   */
+  keep?: boolean;
+  /** For a notice with `keep`: called when it has gone and no other such notice follows. */
+  then?(): void;
 }
+
+/** Notices with `keep` that wait at once; what they report is in the Activity tab too. */
+const MAX_KEPT_NOTICES = 16;
 
 /** How long a follow-up notice stays when nobody touches it, and how long after one of its buttons was used. */
 export const FOLLOW_MS = 8000;
@@ -488,6 +530,44 @@ export function renderArgs(args: unknown): string | null {
   return s;
 }
 
+/** White space and control characters as one space: a text of the app on one line. */
+function oneLine(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ').trim();
+}
+
+/**
+ * A preview as the lines of a consent card. What it says may hold what the agent sent (a
+ * name out of the arguments, say), so whatever does not show as itself is escaped, as in the
+ * arguments. A value with nothing in it is said to be empty, not left out.
+ */
+export function previewLines(p: Preview): string[] {
+  const show = (s: string): string => visible(oneLine(s));
+  const value = (s: string): string => show(s) || '(empty)';
+  const out: string[] = [];
+  if (p.summary !== undefined) out.push(show(p.summary));
+  for (const c of p.changes ?? []) {
+    const label = show(c.label);
+    if (c.from !== undefined) out.push(`${label}: ${value(c.from)} → ${c.to === undefined ? '(nothing)' : value(c.to)}`);
+    else out.push(c.to !== undefined ? `${label}: ${value(c.to)}` : label);
+  }
+  return out;
+}
+
+/**
+ * What `borrowed` found, as the lines of a consent card. They say that the same text stands in
+ * both places, which is all that is known, and not that the agent copied it. The piece, the
+ * label and the names in the path are chosen by the agent, the page or whoever wrote the
+ * content, so each is clipped and escaped, and what could read as a sentence is in quotes.
+ */
+export function borrowedLines(found: readonly Borrowed[]): string[] {
+  return found.map((b) => {
+    const path = b.path === '' ? 'arguments' : visible(truncate(b.path, 80));
+    const from = quoted(oneLine(b.from), 80);
+    return b.how === 'whole' ? `${path}: this value also appears in ${from}.` : `${path}: contains ${quoted(b.piece, 80)}, which also appears in ${from}.`;
+  });
+}
+
 /** Elements that cannot render an HTML child, so cannot host the overlay. */
 const NO_CHILDREN = new Set([
   'video', 'audio', 'canvas', 'img', 'picture', 'iframe', 'embed', 'object', 'input', 'textarea', 'select', 'button', 'br', 'hr', 'area', 'base', 'col', 'meta', 'link', 'source', 'track', 'wbr', 'template', 'slot',
@@ -543,10 +623,14 @@ export class Overlay implements CursorView {
   #pillLead: Text;
   /** How many requests wait: the indicator's button then opens the panel where the list is. */
   #waitingN = 0;
+  /** Nobody is attached, and there is something to undo: the button then opens the Activity tab. */
+  #undoOnly = false;
   /** What the overlay lends its panel and every part that is built like it. */
   #kit: PanelKit;
   /** The follow-up notice that is showing, with the time it is due to go. */
-  #follow: { el: HTMLElement; until: number; timer: Timer } | null = null;
+  #follow: { el: HTMLElement; until: number; timer: Timer; key: string | undefined; say(text: string, ms: number): void; kept?: FollowUp | undefined } | null = null;
+  /** Notices with `keep` that are not on screen yet, or not any more, oldest first. */
+  #keptNotices: FollowUp[] = [];
   #cursorPath: Element;
   /** The agent's cursor colour and the text colour on it, once one was set. */
   #cursorTint: { bg: string; fg: string } | null = null;
@@ -705,7 +789,7 @@ export class Overlay implements CursorView {
 
     // The panel: opened and closed by the person only, from this button.
     // While requests wait, it opens where their list is.
-    this.#openBtn = this.#button('', 'open', () => (this.#panel.isOpen ? this.#panel.close(true) : this.#waitingN > 0 ? this.#panel.show(this.#permissions.id) : this.#panel.open()));
+    this.#openBtn = this.#button('', 'open', () => (this.#panel.isOpen ? this.#panel.close(true) : this.#waitingN > 0 ? this.#panel.show(this.#permissions.id) : this.#undoOnly ? this.#panel.show(this.#activity.id) : this.#panel.open()));
     this.#openBtn.setAttribute('aria-expanded', 'false');
     this.#openBtn.setAttribute('aria-haspopup', 'dialog');
     this.#openBtn.setAttribute('aria-controls', PANEL_ID);
@@ -753,7 +837,7 @@ export class Overlay implements CursorView {
     });
     this.#permissions = new PermissionsTab(kit, hooks);
     this.#permissionsTab = this.#panel.addTab(this.#permissions);
-    this.#activity = new ActivityTab(kit);
+    this.#activity = new ActivityTab(kit, hooks);
     this.#activityTab = this.#panel.addTab(this.#activity);
     if (options.chat) {
       // The third tab, through the same tab API. Its hooks run only from trusted input in the tab.
@@ -1400,7 +1484,7 @@ export class Overlay implements CursorView {
     for (const q of [...this.#prompts]) if (t >= q.deadline) this.#expire(q);
     const hold = this.#hold;
     if (hold && t >= hold.until) this.#endHold(hold);
-    if (this.#follow && t >= this.#follow.until) this.#dropFollow();
+    if (this.#follow && t >= this.#follow.until) this.#endFollow();
     for (const x of [...this.#toastList]) if (t >= x.until) this.#dropToast(x.el);
     for (const h of [...this.#highlights]) if (t >= h.until) this.#dropHighlight(h);
   }
@@ -1473,11 +1557,14 @@ export class Overlay implements CursorView {
     this.#pillWait.hidden = waiting === 0;
     this.#pillWait.textContent = waiting === 0 ? '' : `${waiting} waiting`;
     this.#pillWait.title = waiting === 0 ? '' : waiting === 1 ? 'One request is waiting for your answer' : `${waiting} requests are waiting for your answer`;
-    // With nobody attached the indicator is there only for requests to connect, and says so:
+    // With nobody attached the indicator is there only for requests to connect, or for actions
+    // that can still be undone, and says so:
     // it does not say "AI connected", and it is not calm.
     const idle = s.names.length === 0;
     const c = s.connect ?? { waiting: 0, approved: 0 };
     this.#pill.classList.toggle('idle', idle);
+    const undos = Math.max(0, Math.floor(s.undos ?? 0));
+    this.#undoOnly = idle && undos > 0;
     this.#pillLead.data = !idle
       ? 'AI connected: '
       : c.waiting > 1
@@ -1486,7 +1573,9 @@ export class Overlay implements CursorView {
           ? 'An AI agent is waiting to connect'
           : c.approved > 0
             ? 'An AI agent may connect: you approved it'
-            : 'No AI agent connected';
+            : undos > 0
+              ? `No AI agent connected. ${undos === 1 ? '1 action' : `${undos} actions`} can still be undone`
+              : 'No AI agent connected';
     // Each name in quotation marks with its session id, as everywhere a name stands in a
     // sentence of the overlay's: it cannot finish "AI connected: ...", and two agents with one
     // name are two entries.
@@ -1629,10 +1718,11 @@ export class Overlay implements CursorView {
       this.#hold = null;
       this.#panel.settle();
     }
-    if (owner === undefined) this.#dropFollow();
+    if (owner === undefined) this.#putOffFollow();
     this.#updateQueueNote();
     this.#arrange();
     this.#showChip();
+    this.#nextNotice();
   }
 
   #queueNote: HTMLElement | null = null;
@@ -1681,7 +1771,7 @@ export class Overlay implements CursorView {
     // label, and (below) no cursor label. What an agent says is on the card, under its name.
     // A notice of the overlay's own about the last answer makes way too.
     this.clear();
-    this.#dropFollow();
+    this.#putOffFollow();
 
     const backdrop = this.#el('div', 'backdrop');
     const card = this.#el('div', 'card');
@@ -1736,6 +1826,7 @@ export class Overlay implements CursorView {
         ul.append(li);
       }
       body.append(ul);
+      if (v.tripped) body.append(this.#el('p', 'warn', v.tripped));
       // What the person tightened before stays, whatever the agent calls itself now. The words
       // are the overlay's; an action's name is the app's.
       if (v.kept && v.kept.length) {
@@ -1776,15 +1867,28 @@ export class Overlay implements CursorView {
       if (v.action.description) body.append(this.#el('p', 'desc', truncate(v.action.description, 300)));
       // The rate cap: the action would have run unasked, and has done so as often as the app
       // lets it. The words are the overlay's.
+      const whyOf = (b: Waiver): string => (b.by === 'rule' ? 'your rule allows it' : b.by === 'remembered' ? 'you approved it earlier' : `the ${LEVEL_LABEL[b.level ?? 'auto']} level lets it`);
+      const staysOf = (b: Waiver): string => (b.by === 'rule' ? 'your rule stays' : b.by === 'remembered' ? 'your earlier approval stays' : 'the level stays');
       if (v.burst) {
         const b = v.burst;
-        const why = b.by === 'rule' ? 'your rule allows it' : b.by === 'remembered' ? 'you approved it earlier' : `the ${LEVEL_LABEL[b.level ?? 'auto']} level lets it`;
-        const stays = b.by === 'rule' ? 'your rule stays' : b.by === 'remembered' ? 'your earlier approval stays' : 'the level stays';
+        const why = whyOf(b);
+        const stays = staysOf(b);
         body.append(
           this.#el(
             'p',
             'burst',
             `${agent} has run this action ${b.n} times in the last ${span(b.perMs)} without asking you, because ${why}. That is as often as this app lets it go unasked, so it asks now. Allow runs it once more and starts the count again; ${stays}.`,
+          ),
+        );
+      }
+      // Nothing that lets the action run unasked covers a call with a value from content others
+      // wrote. The words are the overlay's here too.
+      if (v.despite) {
+        body.append(
+          this.#el(
+            'p',
+            'burst despite',
+            `${agent} may run this action without asking you, because ${whyOf(v.despite)}. This call asks because a value in it also appears in content others wrote. Allow runs this one call; ${staysOf(v.despite)}.`,
           ),
         );
       }
@@ -1796,6 +1900,27 @@ export class Overlay implements CursorView {
         const lines = prompt.argsText.split('\n');
         lines.forEach((line, i) => pre.append(this.#el('span', 'ln', i < lines.length - 1 ? `${line}\n` : line)));
         body.append(pre);
+      }
+      // Which of those values also stand in content others wrote. Like the preview it is in the
+      // part of the card that has to be read to its end.
+      if (v.borrowed && v.borrowed.length) {
+        const box = this.#el('div', 'borrowed');
+        box.append(this.#el('p', 'lead', 'Also in content others wrote, which this agent was able to read:'));
+        for (const line of borrowedLines(v.borrowed)) box.append(this.#el('p', 'ln', line));
+        body.append(box);
+      }
+      // What the call would change, as the app tells it: said to be the app's word, one line
+      // for the summary and one for each change. It stands in the part of the card that has
+      // to be read to its end before Allow is active.
+      if (v.preview) {
+        const box = this.#el('div', 'preview');
+        box.append(this.#el('p', 'lead', `What ${visible(truncate(oneLine(v.appName), 60))} says this will do`));
+        for (const line of previewLines(v.preview)) box.append(this.#el('p', 'ln', line));
+        body.append(box);
+      }
+      // Said to be the app's word as well: only the app can make it true.
+      if (v.undoMs !== undefined && v.undoMs > 0) {
+        body.append(this.#el('p', 'undo', `${visible(truncate(oneLine(v.appName), 60))} says you can undo this for ${span(v.undoMs)} after it runs.`));
       }
     }
     if (v.reason) body.append(this.#el('p', 'reason', `“${visible(truncate(v.reason, 240))}”`));
@@ -2247,6 +2372,7 @@ export class Overlay implements CursorView {
         // ignore
       }
       if (this.#prompts.length && !this.#hold) this.#next();
+      this.#nextNotice();
     };
     this.#current = { prompt, close };
     this.#cardEl = card;
@@ -2307,6 +2433,7 @@ export class Overlay implements CursorView {
     // The notice is gone from over the panel: nothing there takes a click that was meant for it.
     this.#panel.settle();
     if (this.#prompts.length && !this.#current) this.#next();
+    this.#nextNotice();
   }
 
   // ───────── follow-up notices ─────────
@@ -2317,44 +2444,103 @@ export class Overlay implements CursorView {
    * by itself after `FOLLOW_MS`, judged by the clock. It is not shown next to a prompt, and a
    * prompt that comes up takes it down. Its buttons take the person's own click, and none for
    * the first ALLOW_ARM_MS: a click on its way to the card that was just answered presses
-   * nothing here.
+   * nothing here. One with `keep` is not lost to any of this (see `FollowUp.keep`).
    */
   followUp(f: FollowUp): void {
     if (this.#destroyed) return;
     this.#sweep();
-    if (this.#current !== null || this.#hold !== null || this.#prompts.length > 0) return;
+    if (f.keep) {
+      const same = (x: FollowUp | undefined): boolean => x !== undefined && x.key === f.key;
+      if (same(this.#follow?.kept) || this.#keptNotices.some(same) || this.#keptNotices.length >= MAX_KEPT_NOTICES) return;
+      this.#keptNotices.push(f);
+      this.#nextNotice();
+      return;
+    }
+    if (this.#promptUp || this.#follow?.kept) return;
+    this.#showFollow(f);
+  }
+
+  get #promptUp(): boolean {
+    return this.#current !== null || this.#hold !== null || this.#prompts.length > 0;
+  }
+
+  /** Show the oldest notice with `keep` that waits, unless a prompt or another such notice is there. */
+  #nextNotice(): void {
+    if (this.#destroyed || this.#promptUp || this.#follow?.kept) return;
+    const f = this.#keptNotices.shift();
+    if (f) this.#showFollow(f);
+  }
+
+  /** The notice makes way for a prompt or for Stop. One with `keep` comes back afterwards, for its whole time. */
+  #putOffFollow(): void {
+    const kept = this.#follow?.kept;
     this.#dropFollow();
-    const box = this.#el('div', 'follow');
+    if (kept) this.#keptNotices.unshift(kept);
+  }
+
+  /** The notice has had its time, or the person closed it: the next one with `keep` comes. */
+  #endFollow(): void {
+    const kept = this.#follow?.kept;
+    this.#dropFollow();
+    this.#nextNotice();
+    if (kept && !this.#follow) kept.then?.();
+  }
+
+  #showFollow(f: FollowUp): void {
+    this.#dropFollow();
+    const box = this.#el('div', f.keep ? 'follow warn' : 'follow');
     box.setAttribute('role', 'status');
     const text = this.#el('p', undefined, f.text);
     const row = this.#el('div', 'fb');
     const shown = tick();
     const mine = (): boolean => this.#follow?.el === box && tick() >= shown + ALLOW_ARM_MS;
     const close = this.#button('Close', 'quiet', () => {
-      if (this.#follow?.el === box) this.#dropFollow();
+      // One that comes up by itself is not closed by a click that was meant for what was there before.
+      if (f.keep && !mine()) return;
+      if (this.#follow?.el === box) this.#endFollow();
     });
     close.setAttribute('data-k', 'follow:close');
+    const say = (said: string, ms: number): void => {
+      text.textContent = said;
+      row.replaceChildren(close);
+      this.#stayFollow(box, ms);
+    };
     for (const a of (f.actions ?? []).slice(0, 2)) {
       const b = this.#button(a.label, '', () => {
         if (!mine()) return;
         const said = a.run();
+        if (said === true) return;
         if (typeof said !== 'string') {
-          this.#dropFollow();
+          this.#endFollow();
           return;
         }
         // Done: it says so for a moment, with nothing left to press but Close.
-        text.textContent = said;
-        row.replaceChildren(close);
-        this.#stayFollow(box, FOLLOW_DONE_MS);
+        say(said, FOLLOW_DONE_MS);
       });
       b.setAttribute('data-k', `follow:${a.k}`);
       row.append(b);
     }
     row.append(close);
     box.append(text, row);
-    this.#follow = { el: box, until: 0, timer: this.#later(() => {}, 0) };
+    this.#follow = { el: box, until: 0, timer: this.#later(() => {}, 0), key: f.key, say, kept: f.keep ? f : undefined };
     this.#stayFollow(box, typeof f.ms === 'number' && f.ms > 0 ? f.ms : FOLLOW_MS);
     this.#placeFollow();
+  }
+
+  /** The key of the follow-up notice that is showing, when it has one. */
+  get followKey(): string | undefined {
+    this.#sweep();
+    return this.#follow?.key;
+  }
+
+  /**
+   * The notice with this key now says something else, with nothing left to press but Close, and
+   * goes after `ms`. Returns false when it is not showing: nothing is shown then.
+   */
+  followSay(key: string, text: string, ms = FOLLOW_DONE_MS): boolean {
+    if (this.#destroyed || this.followKey !== key) return false;
+    this.#follow!.say(text, ms);
+    return true;
   }
 
   /** The follow-up notice stays this long from now. */
@@ -2365,7 +2551,7 @@ export class Overlay implements CursorView {
     this.#timers.delete(f.timer);
     f.until = tick() + ms;
     f.timer = this.#later(() => {
-      if (this.#follow?.el === box) this.#dropFollow();
+      if (this.#follow?.el === box) this.#endFollow();
     }, ms);
   }
 

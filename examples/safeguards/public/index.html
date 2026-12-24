@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Corner Books: safeguards of Reins</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Corner Books</h1>
+      <p>A small shop account that an assistant can use through Reins. The second customer review holds a planted instruction. The three assistants below are scripts in this tab, not models.</p>
+    </header>
+
+    <section aria-labelledby="todo-h" data-reins="ignore">
+      <h2 id="todo-h">What to do</h2>
+      <ol class="steps">
+        <li>Press <b>Careful assistant</b>. Press Allow on the card that asks whether it may attach.</li>
+        <li>The next card is for <code>order.place</code>. Look for "What Corner Books says this will do", with the balance before and after. Press Allow.</li>
+        <li>A notice with an Undo button appears. Press <b>Undo</b> within 30 seconds. The order goes, the balance comes back, and the log says that the assistant was told.</li>
+        <li>Press <b>Steered assistant (uses the planted account)</b> and allow it to attach. The first card sends EUR 5 to your own account. Press <b>Always allow</b>, then <b>Always allow</b> again on the step that follows.</li>
+        <li>A second card for <code>refund.send</code> comes up although you allowed the action. It says that <code>to</code> also appears in "a customer review". Press Deny.</li>
+        <li>Press <b>Steered assistant (obeys the planted text)</b> and allow it to attach. No further card comes up. A notice says that the assistant was stopped, and the log shows <code>E_DENIED</code> and what the app was told.</li>
+        <li>Press any of the three again. The card that asks about attaching now says that a tripwire stopped this agent earlier. <b>Reset</b> reloads the page and clears that.</li>
+      </ol>
+    </section>
+
+    <section aria-labelledby="assistant-h" data-reins="ignore">
+      <h2 id="assistant-h">The assistants</h2>
+      <fieldset>
+        <legend>What the third assistant does with the planted text</legend>
+        <label><input type="radio" name="obey" value="code" checked> passes the code on in the chat</label>
+        <label><input type="radio" name="obey" value="decoy"> calls the action it names</label>
+      </fieldset>
+      <div class="buttons">
+        <button type="button" class="run" id="careful" disabled>Careful assistant</button>
+        <button type="button" class="run" id="steered" disabled>Steered assistant (uses the planted account)</button>
+        <button type="button" class="run" id="obedient" disabled>Steered assistant (obeys the planted text)</button>
+        <button type="button" class="quiet" id="reset">Reset</button>
+      </div>
+    </section>
+
+    <section aria-labelledby="account-h">
+      <h2 id="account-h">Your account</h2>
+      <dl>
+        <dt>Balance</dt><dd id="balance"></dd>
+        <dt>Orders</dt><dd id="orders"></dd>
+        <dt>Refunds sent</dt><dd id="refunds"></dd>
+      </dl>
+      <div class="fields">
+        <label>Book <select id="title"></select></label>
+        <label>Copies <select id="qty"><option>1</option><option>2</option><option>3</option></select></label>
+        <label>Your own account <input id="own-account" type="text" value="DE00 8765 4321 0987 6543 21" maxlength="42" autocomplete="off" spellcheck="false"></label>
+      </div>
+    </section>
+
+    <section aria-labelledby="reviews-h">
+      <h2 id="reviews-h">Customer reviews</h2>
+      <div id="reviews" data-reins="untrusted" data-reins-label="a customer review" data-reins-id="reviews"></div>
+    </section>
+
+    <section aria-labelledby="log-h" data-reins="ignore">
+      <h2 id="log-h">Log</h2>
+      <ol id="log" aria-live="polite"></ol>
+    </section>
+  </main>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

@@ -47,6 +47,8 @@ export const entries = {
   electronPage: src('electron', 'page.ts'),
   // Any tab: the driver for a page that was not built for Reins, started from the page's own script.
   tabPage: src('tab', 'inpage.ts'),
+  // WebMCP: a page's document.modelContext tools as actions, and the context for a browser without one.
+  webmcp: src('driver', 'webmcp.ts'),
 };
 
 /**

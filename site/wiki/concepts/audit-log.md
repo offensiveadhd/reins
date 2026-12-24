@@ -6,7 +6,7 @@ order: 120
 
 ## What is recorded
 
-The hub appends one record for each connection, attach, detach and grant end, for every refused request, and for every `act`, `ui.*`, `nav.*`, `show.view`, `show.toast`, `show.highlight`, `chat.say`, `stream.open` and `surface.attach` request.
+The hub appends one record for each connection, attach, detach and grant end, for every refused request, and for every `act`, `act.preview` (0.2), `ui.*`, `nav.*`, `show.view`, `show.toast`, `show.highlight`, `chat.say`, `stream.open` and `surface.attach` request.
 
 `cursor.*`, `show.clear`, `chat.read`, `chat.status` and pointer frames are not audited.
 
@@ -18,7 +18,10 @@ The hub also appends records of kind `person`:
 - one for each message of the person that it relays to an agent: `method` `chat`, the agent, the surface, `chars` (the length of the text) and `args`, a digest of the text;
 - one for a message of the person that it did not relay, with the reason as its outcome (`E_RATE`, `E_INTERNAL`, `E_TOO_LARGE`);
 - one for what the person switched for one agent in the chat: `method` `relay` and `value` `on` or `off`;
-- one for the person's answer to a request that waited (0.2): `method` `answer`, `value` `allow`, `deny` or `expired`, `action` the action's name, and the ticket. A rule `allow` set for a time carries `ms`, how long it lasts.
+- one for the person's answer to a request that waited (0.2): `method` `answer`, `value` `allow`, `deny` or `expired`, `action` the action's name, and the ticket. A rule `allow` set for a time carries `ms`, how long it lasts;
+- one for each call the person took back (0.2), as the page reported it: `method` `undo`, `action` the action's name, and the outcome `undone`.
+
+A grant that a [tripwire](../guides/safeguards.md#set-a-tripwire) ended has the outcome `tripwire` in its `grant.end` record (0.2).
 
 A relay of an agent's words that the hub did not hand over is a record of kind `chat`: `method` `relay`, the outcome `dropped` (beyond the budget) or `refused` (the policy does not let the two hear each other), and the agent that spoke.
 

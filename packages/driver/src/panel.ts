@@ -374,6 +374,8 @@ export interface PanelHooks {
   discard(id: number): void;
   setScope(ag: string, scope: Scope, on: boolean): void;
   disconnect(ag: string): void;
+  /** Undo what one call of an action did: `key` is that of its entry in the activity log. */
+  undo(key: number): void;
 }
 
 export const LEVEL_LABEL: Record<Level, string> = { strict: 'Strict', ask: 'Ask', auto: 'Auto', bypass: 'Bypass' };
@@ -1040,6 +1042,21 @@ export class PermissionsTab implements PanelTab {
 
 // ───────────────────────────── the Activity tab ─────────────────────────────
 
+/** The undo of one entry of the activity log. The driver changes `state` in place. */
+export interface UndoMark {
+  /** The surface's own number for it: what the control names. */
+  key: number;
+  /** When the window ends, in epoch milliseconds. The driver judges it when the control is pressed. */
+  until: number;
+  /** `open`: it can be undone. `running`: the app is undoing it. Then `done` or `failed`; `over`: the time passed unused. */
+  state: 'open' | 'running' | 'done' | 'failed' | 'over';
+}
+
+/** The person can still undo this entry, or its undo is running. */
+export function undoLive(e: ActivityEntry): boolean {
+  return e.undo !== undefined && (e.undo.state === 'open' || e.undo.state === 'running');
+}
+
 /**
  * One line of the activity log. It holds a time, the agent's name, a method or action name
  * and an outcome: never arguments, results or page text.
@@ -1059,6 +1076,8 @@ export interface ActivityEntry {
   by?: 'person' | 'level' | 'rule' | 'remembered';
   /** The person did this in the panel (a level, a rule, a scope switch). */
   you?: boolean;
+  /** The person may take back what this action did. Such an entry stands for one call and is never counted together with another. */
+  undo?: UndoMark;
   /** How many times in a row. */
   n: number;
 }
@@ -1082,10 +1101,38 @@ export class ActivityTab implements PanelTab {
   readonly id = 'activity';
   readonly label = 'Activity';
   #kit: PanelKit;
+  #hooks: Pick<PanelHooks, 'undo'>;
   #entries: readonly ActivityEntry[] = [];
+  /**
+   * What can still be undone, above the rest of the log and oldest first. An agent that goes on
+   * sending commands redraws the log all the time; these lines are kept as they are and where
+   * they are, so that it can neither move an Undo button from under the pointer nor take the
+   * person's click away by having the button drawn anew.
+   */
+  #box: HTMLElement | null = null;
+  #list: HTMLElement | null = null;
+  #rest: HTMLElement | null = null;
+  /** The lines in `#list` by key, each with the time from which its button takes a click. */
+  #rows = new Map<number, { li: HTMLElement; btn: HTMLButtonElement; at: number }>();
 
-  constructor(kit: PanelKit) {
+  constructor(kit: PanelKit, hooks: Pick<PanelHooks, 'undo'>) {
     this.#kit = kit;
+    this.#hooks = hooks;
+  }
+
+  hidden(): void {
+    this.#box = this.#list = this.#rest = null;
+    this.#rows.clear();
+  }
+
+  /** The buttons moved, or what was over them went: none takes a click that was on its way to something else. */
+  settle(): void {
+    const at = this.#kit.now() + this.#kit.armMs;
+    for (const r of this.#rows.values()) r.at = at;
+  }
+
+  rearm(): void {
+    this.settle();
   }
 
   /** The log, newest last, at most ACTIVITY_MAX entries. */
@@ -1096,31 +1143,86 @@ export class ActivityTab implements PanelTab {
   render(body: HTMLElement): void {
     const kit = this.#kit;
     const scroll = body.scrollTop;
-    body.replaceChildren();
+    if (!this.#box || !this.#rest || this.#rest.parentNode !== body) {
+      this.#rows.clear();
+      this.#box = kit.el('div', 'undos');
+      this.#list = kit.el('ul', 'log');
+      this.#box.append(kit.el('h4', undefined, 'You can still undo'), this.#list);
+      this.#rest = kit.el('div');
+      body.replaceChildren(this.#rest);
+    }
+    this.#undos();
+    const rest = this.#rest;
+    rest.replaceChildren();
     if (!this.#entries.length) {
-      body.append(kit.el('p', 'empty', 'Nothing yet. Commands from AI agents show up here.'));
+      rest.append(kit.el('p', 'empty', 'Nothing yet. Commands from AI agents show up here.'));
       return;
     }
-    body.append(kit.el('p', 'note', `The last ${ACTIVITY_MAX} commands, newest first. Arguments and page content are not kept here.`));
+    rest.append(kit.el('p', 'note', `The last ${ACTIVITY_MAX} commands, newest first. Arguments and page content are not kept here.`));
     const list = kit.el('ul', 'log');
     for (let i = this.#entries.length - 1; i >= 0; i--) {
       const e = this.#entries[i]!;
-      const li = kit.el('li', e.you ? 'you' : '');
-      const time = kit.el('time', 'lt', clock(e.t));
-      const what = kit.el('span', 'lw', `${kit.show(e.what, 80)}${e.n > 1 ? ` ×${e.n}` : ''}`);
-      // The name in quotation marks with the session id, as wherever the overlay names an agent.
-      const name = agentLabel(e.agent, e.ag, { max: 40 });
-      const who = kit.el('span', 'la', e.you ? `You, for ${name}` : name);
-      li.append(time, what);
-      // A request that waits has not failed: nothing ran, and it is in the waiting list.
-      if (e.outcome === 'E_WAITING') li.append(kit.el('span', 'lo wait', 'waiting'));
-      else if (e.outcome) li.append(kit.el('span', `lo ${e.outcome === 'ok' ? 'ok' : 'err'}`, e.outcome === 'ok' ? 'ok' : kit.show(e.outcome, 24)));
-      li.append(who);
-      if (e.by) li.append(kit.el('span', 'lb', BY_TEXT[e.by]));
-      list.append(li);
+      if (!undoLive(e)) list.append(this.#line(e));
     }
-    body.append(list);
+    rest.append(list);
     body.scrollTop = scroll;
+  }
+
+  /** Bring the lines that carry an Undo button up to date, touching only those that changed. */
+  #undos(): void {
+    const kit = this.#kit;
+    const live = this.#entries.filter(undoLive);
+    let moved = false;
+    for (const [key, r] of [...this.#rows]) {
+      if (live.some((e) => e.undo!.key === key)) continue;
+      r.li.remove();
+      this.#rows.delete(key);
+      moved = true;
+    }
+    if (moved) this.settle();
+    for (const e of live) {
+      const { key, until } = e.undo!;
+      let r = this.#rows.get(key);
+      if (!r) {
+        const li = this.#line(e);
+        const btn = kit.button('Undo', 'sm', () => {
+          const row = this.#rows.get(key);
+          if (row && kit.now() >= row.at) this.#hooks.undo(key);
+        });
+        btn.setAttribute('data-k', `undo:${key}`);
+        btn.setAttribute('aria-label', `Undo ${kit.show(e.what, 80)}`);
+        li.insertBefore(btn, li.querySelector('.la'));
+        li.append(kit.el('span', 'lb', `until ${clock(until)}`));
+        this.#list!.append(li);
+        r = { li, btn, at: kit.now() + kit.armMs };
+        this.#rows.set(key, r);
+      }
+      const running = e.undo!.state === 'running';
+      r.btn.textContent = running ? 'Undoing…' : 'Undo';
+      if (running) r.btn.setAttribute('aria-disabled', 'true');
+    }
+    // There only while there is something to undo.
+    if (!live.length) this.#box!.remove();
+    else if (!this.#box!.parentNode) this.#rest!.before(this.#box!);
+  }
+
+  #line(e: ActivityEntry): HTMLElement {
+    const kit = this.#kit;
+    const li = kit.el('li', e.you ? 'you' : '');
+    const time = kit.el('time', 'lt', clock(e.t));
+    const what = kit.el('span', 'lw', `${kit.show(e.what, 80)}${e.n > 1 ? ` ×${e.n}` : ''}`);
+    // The name in quotation marks with the session id, as wherever the overlay names an agent.
+    const name = agentLabel(e.agent, e.ag, { max: 40 });
+    const who = kit.el('span', 'la', e.you ? `You, for ${name}` : name);
+    li.append(time, what);
+    // A request that waits has not failed: nothing ran, and it is in the waiting list.
+    if (e.outcome === 'E_WAITING') li.append(kit.el('span', 'lo wait', 'waiting'));
+    else if (e.outcome) li.append(kit.el('span', `lo ${e.outcome === 'ok' ? 'ok' : 'err'}`, e.outcome === 'ok' ? 'ok' : kit.show(e.outcome, 24)));
+    li.append(who);
+    if (e.by) li.append(kit.el('span', 'lb', BY_TEXT[e.by]));
+    if (e.undo?.state === 'done') li.append(kit.el('span', 'lb', 'you undid it'));
+    else if (e.undo?.state === 'failed') li.append(kit.el('span', 'lb', 'could not be undone'));
+    return li;
   }
 }
 
@@ -1239,6 +1341,9 @@ background:var(--r-card);color:var(--r-fg);border:1px solid var(--r-line);box-sh
 .panel .log li:first-child{border-top:0}
 .panel .log .lt{flex:none;color:var(--r-muted);font-variant-numeric:tabular-nums}
 .panel .log .lw{flex:1 1 auto;min-width:0;font:600 12px/1.4 monospace;overflow-wrap:anywhere}
+.panel .undos{margin:0 0 12px;padding:0 0 10px;border-bottom:1px solid var(--r-line)}
+.panel .undos h4{margin-top:2px}
+.panel .log button[aria-disabled="true"]{opacity:.55;cursor:default}
 .panel .log .you .lw{font:600 12px/1.4 system-ui,sans-serif}
 .panel .log .lo{flex:none;font-weight:700}
 .panel .log .lo.ok{color:var(--r-ok)}

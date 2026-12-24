@@ -28,7 +28,7 @@ describe('resolvePolicy', () => {
     const p = resolvePolicy({ profile: 'kiosk', risk: { sensitive: 'confirm' }, human: { stop: true }, rates: { act: 1 }, nav: ['/menu'], scopes: ['show', 'observe'] });
     expect(p.profile).toBe('kiosk');
     expect(p.risk).toEqual({ safe: 'allow', sensitive: 'confirm', dangerous: 'deny' });
-    expect(p.human).toEqual({ yieldMs: 400, pause: true, stop: true, levels: [], panel: false, offer: [], allowMs: 900_000, burst: false });
+    expect(p.human).toEqual({ yieldMs: 400, pause: true, stop: true, levels: [], panel: false, offer: [], allowMs: 900_000, burst: false, undoMs: 0 });
     expect(p.rates.act).toBe(1);
     expect(p.rates.observe).toBe(20);
     expect(p.nav).toEqual(['/menu']);
@@ -41,6 +41,11 @@ it('no profile runs inside a frame unless the app says so', () => {
     expect(resolvePolicy().framed).toBe(false);
     expect(resolvePolicy({ framed: true }).framed).toBe(true);
     expect(resolvePolicy({ profile: 'open', framed: true }).framed).toBe(true);
+  });
+
+  it('a tripwire stops the agent in every profile, unless the app only wants a report', () => {
+    for (const name of ['open', 'guarded', 'kiosk'] as const) expect(resolvePolicy(name).tripwire, name).toBe('stop');
+    expect(resolvePolicy({ profile: 'kiosk', tripwire: 'report' }).tripwire).toBe('report');
   });
 
   it('rejects bad input', () => {
@@ -67,6 +72,8 @@ it('no profile runs inside a frame unless the app says so', () => {
       { privteInput: true },
       { exposure: 'everything' },
       { framed: 'yes' },
+      { tripwire: 'off' },
+      { tripwire: true },
     ];
     for (const c of cases) expect(code(() => resolvePolicy(c as never)), JSON.stringify(c)).toBe('E_BAD_ARGS');
   });

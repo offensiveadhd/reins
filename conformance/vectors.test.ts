@@ -84,6 +84,14 @@ import {
   stricter,
   stricterRelay,
   validateManifest,
+  checkPreview,
+  PREVIEW_MAX_CHANGES,
+  PREVIEW_MAX_LABEL,
+  PREVIEW_MAX_SUMMARY,
+  PREVIEW_MAX_VALUE,
+  UNDO_MAX_MS,
+  undoEvent,
+  undoOffer,
 } from '@reins/core';
 import type { Link, Manifest, Policy, SurfaceInfo, TreeOp, UiNode } from '@reins/core';
 import { verifyAuditChain } from '@reins/hub/broker';
@@ -398,6 +406,7 @@ describe('vectors: policy profiles (SPEC 12)', () => {
       expect(navAllowed(p, 'http://evil.test/', 'http://localhost:5173/'), `${name} cross origin`).toBe(false);
       expect({ pause: p.human.pause, stop: p.human.stop }, `${name} controls`).toEqual(want.controls);
       expect(p.chatRelay, `${name} chatRelay`).toBe(want.chatRelay);
+      expect(p.tripwire, `${name} tripwire`).toBe(want.tripwire);
     }
   });
 
@@ -521,6 +530,30 @@ describe('vectors: error codes and limits', () => {
     expect(SEAL_MAC_TEXT_LENGTH).toBe(v.sealMacTextChars);
     expect(SEAL_MAC_BYTES).toBe(v.sealMacBytes);
     expect(SEAL_KIND).toEqual(v.sealKind);
+  });
+
+  it('VEC-LIMITS a preview is taken at its limits and refused beyond them', () => {
+    const l = vector('limits.json').preview;
+    expect([PREVIEW_MAX_CHANGES, PREVIEW_MAX_SUMMARY, PREVIEW_MAX_LABEL, PREVIEW_MAX_VALUE]).toEqual([l.maxChanges, l.maxSummary, l.maxLabel, l.maxValue]);
+    // Code points, not UTF-16 units.
+    const at = (n: number) => '😀'.repeat(n);
+    const change = { label: at(l.maxLabel), from: at(l.maxValue), to: at(l.maxValue) };
+    const full = { summary: at(l.maxSummary), changes: Array.from({ length: l.maxChanges }, () => change) };
+    expect(checkPreview(full)).toEqual(full);
+    for (const bad of [
+      { summary: at(l.maxSummary + 1) },
+      { changes: [{ label: at(l.maxLabel + 1) }] },
+      { changes: [{ label: 'x', from: at(l.maxValue + 1) }] },
+      { changes: [{ label: 'x', to: at(l.maxValue + 1) }] },
+      { changes: Array.from({ length: l.maxChanges + 1 }, () => ({ label: 'x' })) },
+      {},
+      { changes: [] },
+      { summary: ' ' },
+      { changes: [{ to: 'x' }] },
+      'text',
+      null,
+    ])
+      expect(checkPreview(bad), JSON.stringify(bad)?.slice(0, 60)).toBeUndefined();
   });
 
   it('VEC-LIMITS playbackRate follows the catch-up curve', () => {
@@ -670,6 +703,30 @@ describe('vectors: manifest digest and prompt card (SPEC 7)', () => {
     expect(renderCard(m, { surface: v.card.surface as SurfaceInfo, scopes: v.card.scopes })).toBe(v.card.text);
   });
 
+  it('VEC-CARD renderCard marks an action that has a preview, and says what the mark means only where there is one', () => {
+    expect(renderCard(validateManifest(v.previewCard.manifest))).toBe(v.previewCard.text);
+    // Any other value than true reads as absent.
+    const m = structuredClone(v.previewCard.manifest);
+    for (const a of m.actions) a.preview = 'yes';
+    expect(renderCard(validateManifest(m))).not.toContain('[preview]');
+  });
+
+  it('VEC-CARD renderCard marks an action the person can undo, after its other marks', () => {
+    expect(renderCard(validateManifest(v.undoCard.manifest))).toBe(v.undoCard.text);
+    // Any other value than true reads as absent.
+    const m = structuredClone(v.undoCard.manifest);
+    for (const a of m.actions) a.undo = 1;
+    expect(renderCard(validateManifest(m))).not.toContain('[undo]');
+  });
+
+  it('VEC-CARD renderCard marks an action whose result others wrote, after its other marks', () => {
+    expect(renderCard(validateManifest(v.untrustedCard.manifest))).toBe(v.untrustedCard.text);
+    // Any other value than true reads as absent.
+    const m = structuredClone(v.untrustedCard.manifest);
+    for (const a of m.actions) a.untrusted = 'yes';
+    expect(renderCard(validateManifest(m))).not.toContain('[untrusted]');
+  });
+
   it('VEC-CARD validateManifest enforces 64 KiB, 256 actions and 64 views', () => {
     const base = v.manifest;
     const codeOf = (m: unknown) => {
@@ -717,9 +774,20 @@ describe('vectors: consent in 0.2 (SPEC 12)', () => {
   it('VEC-CONSENT each profile has the waiting time, the time limit of a rule, the rate cap and the (empty) offers of the section 12 table', () => {
     for (const [name, want] of Object.entries<any>(v.defaults)) {
       const p: Policy = resolvePolicy(name as Policy['profile']);
-      expect({ waitMs: p.consent.waitMs, allowMs: p.human.allowMs, burst: p.human.burst, offer: p.human.offer }, name).toEqual(want);
+      expect({ waitMs: p.consent.waitMs, allowMs: p.human.allowMs, burst: p.human.burst, offer: p.human.offer, undoMs: p.human.undoMs, untrusted: p.consent.untrusted }, name).toEqual(want);
     }
     expect(MAX_OFFERS).toBe(v.maxOffers);
+  });
+
+  it('VEC-CONSENT the time to undo has its upper limit, and an undo and its event are taken only in their shape', () => {
+    const u = v.undo;
+    expect(UNDO_MAX_MS).toBe(u.maxMs);
+    expect(resolvePolicy({ human: { undoMs: u.maxMs } }).human.undoMs).toBe(u.maxMs);
+    expect(() => resolvePolicy({ human: { undoMs: u.maxMs + 1 } })).toThrow(/undoMs/);
+    expect(undoOffer({ id: 'u1', ms: u.maxMs, more: 1 })).toEqual({ id: 'u1', ms: u.maxMs });
+    for (const bad of [null, {}, { id: 'u1' }, { id: '', ms: 1 }, { id: 'a b', ms: 1 }, { id: 'x'.repeat(33), ms: 1 }, { id: 'u1', ms: -1 }, { id: 'u1', ms: 1.5 }, { id: 'u1', ms: u.maxMs + 1 }]) expect(undoOffer(bad), JSON.stringify(bad)).toBeUndefined();
+    expect(undoEvent({ kind: 'undo', a: 'x.y', id: 'u1', more: 1 })).toEqual({ kind: 'undo', a: 'x.y', id: 'u1' });
+    for (const bad of [null, { kind: 'undo', id: 'u1' }, { kind: 'undo', a: '', id: 'u1' }, { kind: 'undo', a: 'x', id: 'u 1' }, { kind: 'answer', a: 'x', id: 'u1' }]) expect(undoEvent(bad), JSON.stringify(bad)).toBeUndefined();
   });
 
   it('VEC-CONSENT burstStep reproduces every row of the rate cap', () => {

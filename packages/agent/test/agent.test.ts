@@ -6,7 +6,7 @@ import { PTR_FLAG_DROPPABLE, PTR_FLAG_END, PTR_INITIAL_CREDIT, PTR_MAX_POINTS, R
 import type { Observation, TreeOp, UiNode } from '@reins/core';
 import { connect, printable } from '../src/index.js';
 import type { ReinsClient, SurfaceHandle } from '../src/index.js';
-import { FakeHub, KEY, defaultRespond, surfaceInfo, tick } from './fakehub.js';
+import { FakeHub, KEY, defaultRespond, manifest, surfaceInfo, tick } from './fakehub.js';
 import type { FakeOptions } from './fakehub.js';
 
 async function setup(o: FakeOptions = {}): Promise<{ hub: FakeHub; client: ReinsClient }> {
@@ -439,6 +439,80 @@ describe('surface handle: commands', () => {
     await h.detach();
     await tick(5);
     expect(hub.received.length).toBe(before);
+  });
+});
+
+describe('surface handle: preview', () => {
+  const marked = { ...manifest, actions: [{ ...manifest.actions[0]!, preview: true as const }, { name: 'cart.clear', description: 'Empty it.', risk: 'safe' as const }] };
+  const respond = (answer: unknown) => (m: string, p: Record<string, any>) => {
+    if (m === 'surface.attach') return { ...(defaultRespond(m, p) as object), manifest: marked };
+    if (m === 'act.preview') return answer;
+    return defaultRespond(m, p);
+  };
+
+  it('asks with act.preview and returns the preview, rebuilt from its checked fields', async () => {
+    const { hub, client, h } = await attached({ respond: respond({ preview: { summary: 'Adds a latte', changes: [{ label: 'Items', from: '0', to: '1', later: 1 }], more: 'x' }, rev: 2 }) });
+    expect(await h.preview('cart.add', { sku: 'latte' })).toEqual({ summary: 'Adds a latte', changes: [{ label: 'Items', from: '0', to: '1' }] });
+    expect(hub.last('act.preview')!.p).toEqual({ s: 's1', a: 'cart.add', args: { sku: 'latte' } });
+    expect(hub.methods()).not.toContain('act');
+    client.close();
+  });
+
+  it('refuses an action the manifest does not mark, without sending anything', async () => {
+    const { hub, client, h } = await attached({ respond: respond({}) });
+    for (const a of ['cart.clear', 'no.such']) await expect(h.preview(a)).rejects.toMatchObject({ code: 'E_BAD_ARGS' });
+    expect(hub.methods()).not.toContain('act.preview');
+    client.close();
+  });
+
+  it('an answer that is no preview is E_INTERNAL', async () => {
+    const { client, h } = await attached({ respond: respond({ preview: { changes: [{ to: 'x' }] }, rev: 2 }) });
+    await expect(h.preview('cart.add')).rejects.toMatchObject({ code: 'E_INTERNAL' });
+    client.close();
+  });
+});
+
+describe('surface handle: undo', () => {
+  it('act returns what it always did and tells onUndo first; an answer without a well-shaped undo tells nothing', async () => {
+    let undo: unknown = { id: 'u1', ms: 30_000, more: 1 };
+    const { client, h } = await attached({ respond: (m, p) => (m === 'act' ? { result: { ok: 1 }, rev: 2, undo } : defaultRespond(m, p)) });
+    const told: unknown[] = [];
+    const onUndo = (u: unknown) => void told.push(u);
+    expect(await h.act('cart.add', { sku: 'latte' }, { onUndo })).toEqual({ ok: 1 });
+    expect(told).toEqual([{ id: 'u1', ms: 30_000 }]);
+    expect(await h.act('cart.add', { sku: 'latte' })).toEqual({ ok: 1 });
+    for (undo of [undefined, 7, { id: '', ms: 1 }, { id: 'u1', ms: 1e9 }]) await h.act('cart.add', { sku: 'latte' }, { onUndo });
+    expect(told).toHaveLength(1);
+    client.close();
+  });
+
+  it("on('undo') gets the action and the id, and nothing malformed", async () => {
+    const { hub, client, h } = await attached();
+    const got: unknown[] = [];
+    h.on('undo', (e) => got.push(e));
+    hub.event('user', { kind: 'undo', a: 'cart.add' }, 's1');
+    hub.event('user', { kind: 'undo', a: 'cart.add', id: 'u1', more: 1 }, 's1');
+    await tick(20);
+    expect(got).toEqual([{ action: 'cart.add', id: 'u1' }]);
+    client.close();
+  });
+});
+
+describe('surface handle: a grant that a tripwire ended', () => {
+  it('ends the handle, passes the reason on, and gives it to a call that waits', async () => {
+    const { hub, client, h } = await attached({ respond: (m, p) => {
+      if (m === 'act') throw new ReinsError('E_WAITING', 'waits', { tk: 'T1', ms: 60_000 });
+      return defaultRespond(m, p);
+    } });
+    const got: unknown[] = [];
+    h.on('grant', (d) => got.push(d));
+    const waits = h.act('cart.add', { sku: 'latte' }, { wait: 30_000 }).then(() => 'ran', (e: Error) => e.message);
+    await tick(30);
+    hub.event('grant', { kind: 'revoked', why: 'tripwire' }, 's1');
+    expect(await waits).toBe('the surface is not attached (tripwire)');
+    expect(h.attached).toBe(false);
+    expect(got).toEqual([{ kind: 'revoked', why: 'tripwire' }]);
+    client.close();
   });
 });
 

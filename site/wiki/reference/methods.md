@@ -10,7 +10,7 @@ Agent side. All but the first two and `stream.close` take `s`, the surface id.
 
 <!-- @table file="docs/SPEC.md" under="9. Methods" n="1" has="chat.say" -->
 
-A request is `req {id, m, p}` and is answered by exactly one `res`. There are {{fact name="methods"}} methods in protocol {{fact name="protocol"}}; on a link that negotiated 0.1 the three `chat.*` methods are not among them ([Protocol versions](protocol-versions.md)). `act` and `surface.attach` take `tk` (0.2), the ticket of a request that waited for the person and was allowed ([Requests that wait](../concepts/waiting-requests.md)). An unknown method is answered `E_UNKNOWN_METHOD` before any parameter is checked.
+A request is `req {id, m, p}` and is answered by exactly one `res`. There are {{fact name="methods"}} methods in protocol {{fact name="protocol"}}; on a link that negotiated 0.1 the three `chat.*` methods and `act.preview` are not among them ([Protocol versions](protocol-versions.md)). `act` and `surface.attach` take `tk` (0.2), the ticket of a request that waited for the person and was allowed ([Requests that wait](../concepts/waiting-requests.md)). An unknown method is answered `E_UNKNOWN_METHOD` before any parameter is checked.
 
 ## Who answers
 
@@ -45,7 +45,9 @@ A target is a handle from the tree (`e12`) or a semantic id (`#cart.checkout`). 
 - Policy decides by the action's risk and overrides: `deny` is `E_DENIED`; `confirm`, or a request carrying `c:1`, shows a consent prompt, and a refusal is `E_CONSENT`.
 - The level and the rules the person set for the agent can add a prompt, waive one, or block the action (`E_CONSENT`, with no prompt). See [Permission levels](../concepts/permission-levels.md).
 - Then the handler runs. Its result MUST be JSON and at most 32 KiB.
-- The answer is `{result?, rev}`: the handler's result and the tree revision after it ran.
+- The answer is `{result?, rev, undo?}`: the handler's result, the tree revision after it ran, and (0.2) `undo: {id, ms}` when the person can take this call back within `ms`. No method undoes anything.
+
+**`act.preview`** (0.2) answers `{preview, rev}`: what `act` with the same `a` and `args` would change, as the app tells it. `preview` is `{summary?, changes?: [{label, from?, to?}]}`. Nothing runs and nobody is asked. An action the manifest does not mark with `preview: true` is `E_BAD_ARGS`, one the policy denies is `E_DENIED`, and one the person blocked is `E_CONSENT`. See [Safeguards](../guides/safeguards.md#say-what-a-call-would-change).
 
 ## Scope ui
 
@@ -97,7 +99,7 @@ Only `text` and `to` of a `chat.say` are forwarded to the surface. An agent cann
 
 ## Ordering
 
-A surface runs commands that change the page one at a time, in arrival order. `observe`, `read`, `state.get` and the three `chat` methods are answered immediately: chat changes the Chat tab and nothing on the page.
+A surface runs commands that change the page one at a time, in arrival order, and `act.preview` waits its turn among them. `observe`, `read`, `state.get` and the three `chat` methods are answered immediately: chat changes the Chat tab and nothing on the page.
 
 ## On the other leg
 

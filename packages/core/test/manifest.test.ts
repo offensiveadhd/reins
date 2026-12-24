@@ -104,6 +104,12 @@ describe('renderCard', () => {
 });
 
 describe('validateManifest', () => {
+  it('keeps `untrusted: true` of an action, and reads any other value as absent', () => {
+    const of = (untrusted: unknown) => validateManifest({ ...brew, actions: [{ ...brew.actions[0], untrusted }] }).actions[0]!;
+    expect(of(true).untrusted).toBe(true);
+    for (const v of [false, 'true', 1, null]) expect('untrusted' in of(v), String(v)).toBe(false);
+  });
+
   it('accepts and returns a clean copy', () => {
     const v = validateManifest({ ...brew, extra: 1 });
     expect(v).toEqual(brew);

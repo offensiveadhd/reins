@@ -11,7 +11,7 @@ opens the socket to the hub, and that decides where each one works.
 
 | | The extension | Pasted code | A loader |
 |---|---|---|---|
-| What you do | load the extension once; press a button on the tab | paste about 220 KiB into the tab's console | paste, or bookmark, about 500 characters that fetch the code from a URL |
+| What you do | load the extension once; press a button on the tab | paste about 245 KiB into the tab's console | paste, or bookmark, about 500 characters that fetch the code from a URL |
 | The driver runs in | a world of its own: the page's scripts cannot reach it | the page's own world | the page's own world |
 | The socket to the hub is opened by | the extension | the page | the page |
 | A page whose Content Security Policy forbids the connection | works | does not | does not |
@@ -205,7 +205,7 @@ npx --no -- reins-tab paste | clip          # Windows; pbcopy on macOS, xclip -s
 ```
 
 That puts the driver and the call that starts it on the clipboard: one line of minified
-script, about 220 KiB. The command writes the code to standard output and everything it
+script, about 245 KiB. The command writes the code to standard output and everything it
 has to say about it to standard error, so a pipe gets the code alone. The code is plain
 ASCII, so a pipe or a clipboard that works in another code page, as a Windows shell's
 does, cannot turn one of its characters into another. Open the tab's

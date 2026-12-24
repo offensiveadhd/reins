@@ -75,6 +75,12 @@
       "hub": false
     },
     {
+      "m": "act.preview",
+      "scope": "act",
+      "takesSurface": true,
+      "hub": false
+    },
+    {
       "m": "ui.click",
       "scope": "ui",
       "takesSurface": true,

@@ -1,4 +1,4 @@
-import { CHAT_RELAY, LEVELS, MAX_OFFERS, METHOD_SCOPE, NAME_PATTERN, POLICY_PRESETS, ReinsError, SCOPES } from './protocol.js';
+import { CHAT_RELAY, LEVELS, MAX_OFFERS, METHOD_SCOPE, NAME_PATTERN, POLICY_PRESETS, ReinsError, SCOPES, UNDO_MAX_MS } from './protocol.js';
 import type { BurstCap, ChatRelay, Decision, Exposure, Level, Policy, PolicyInput, PolicyProfile, Risk, Scope } from './protocol.js';
 import { hasOwn, isPlainObject } from './util.js';
 
@@ -8,7 +8,7 @@ const EXPOSURES: readonly Exposure[] = ['auto', 'annotated', 'none'];
 const RISKS: readonly Risk[] = ['safe', 'sensitive', 'dangerous'];
 const PREFIX_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*\.\*$/;
 
-const TOP_KEYS = ['profile', 'scopes', 'attach', 'risk', 'actions', 'exposure', 'privateInput', 'coordinates', 'framed', 'nav', 'chatRelay', 'rates', 'pointerRate', 'ttlMs', 'idleMs', 'human', 'consent'];
+const TOP_KEYS = ['profile', 'scopes', 'attach', 'risk', 'actions', 'exposure', 'privateInput', 'coordinates', 'framed', 'nav', 'chatRelay', 'tripwire', 'rates', 'pointerRate', 'ttlMs', 'idleMs', 'human', 'consent'];
 
 function fail(field: string, why: string): never {
   throw new ReinsError('E_BAD_ARGS', `policy.${field}: ${why}`);
@@ -103,6 +103,10 @@ export function resolvePolicy(input?: PolicyInput): Policy {
     if (!CHAT_RELAY.includes(v as ChatRelay)) fail('chatRelay', 'must be off, person or on');
     p.chatRelay = v as ChatRelay;
   }
+  if (o.tripwire !== undefined) {
+    if (o.tripwire !== 'stop' && o.tripwire !== 'report') fail('tripwire', 'must be stop or report');
+    p.tripwire = o.tripwire;
+  }
   if (o.rates !== undefined) {
     const r = subObject(o.rates, 'rates', SCOPES);
     for (const k of Object.keys(r)) if (r[k] !== undefined) p.rates[k as Scope] = nonNeg(r[k], `rates.${k}`);
@@ -111,7 +115,7 @@ export function resolvePolicy(input?: PolicyInput): Policy {
   if (o.ttlMs !== undefined) p.ttlMs = positive(o.ttlMs, 'ttlMs');
   if (o.idleMs !== undefined) p.idleMs = positive(o.idleMs, 'idleMs');
   if (o.human !== undefined) {
-    const h = subObject(o.human, 'human', ['yieldMs', 'pause', 'stop', 'levels', 'panel', 'offer', 'allowMs', 'burst']);
+    const h = subObject(o.human, 'human', ['yieldMs', 'pause', 'stop', 'levels', 'panel', 'offer', 'allowMs', 'burst', 'undoMs']);
     if (h.yieldMs !== undefined) p.human.yieldMs = nonNeg(h.yieldMs, 'human.yieldMs');
     if (h.pause !== undefined) p.human.pause = bool(h.pause, 'human.pause');
     if (h.stop !== undefined) p.human.stop = bool(h.stop, 'human.stop');
@@ -129,6 +133,10 @@ export function resolvePolicy(input?: PolicyInput): Policy {
       p.human.offer = names;
     }
     if (h.allowMs !== undefined) p.human.allowMs = nonNeg(h.allowMs, 'human.allowMs');
+    if (h.undoMs !== undefined) {
+      p.human.undoMs = nonNeg(h.undoMs, 'human.undoMs');
+      if (p.human.undoMs > UNDO_MAX_MS) fail('human.undoMs', `must be at most ${UNDO_MAX_MS}`);
+    }
     if (h.burst !== undefined) {
       if (h.burst === false) p.human.burst = false;
       else {
@@ -139,13 +147,17 @@ export function resolvePolicy(input?: PolicyInput): Policy {
     }
   }
   if (o.consent !== undefined) {
-    const c = subObject(o.consent, 'consent', ['timeoutMs', 'remember', 'waitMs']);
+    const c = subObject(o.consent, 'consent', ['timeoutMs', 'remember', 'waitMs', 'untrusted']);
     if (c.timeoutMs !== undefined) p.consent.timeoutMs = positive(c.timeoutMs, 'consent.timeoutMs');
     if (c.remember !== undefined) {
       if (c.remember !== 'never' && c.remember !== 'session') fail('consent.remember', 'must be never or session');
       p.consent.remember = c.remember;
     }
     if (c.waitMs !== undefined) p.consent.waitMs = nonNeg(c.waitMs, 'consent.waitMs');
+    if (c.untrusted !== undefined) {
+      if (c.untrusted !== 'ask' && c.untrusted !== 'mark' && c.untrusted !== 'off') fail('consent.untrusted', 'must be ask, mark or off');
+      p.consent.untrusted = c.untrusted;
+    }
   }
   return p;
 }

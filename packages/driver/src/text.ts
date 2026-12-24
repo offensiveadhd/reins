@@ -63,6 +63,11 @@ export function visibleLines(s: string): string {
  */
 const QUOTES = /[\u201C\u201D]/g;
 
+/** Someone else's words in quotation marks they cannot close, shown through `visible` and shortened to `max` code points. */
+export function quoted(s: string, max: number): string {
+  return `\u201C${visible(truncate(s, max)).replace(QUOTES, escape)}\u201D`;
+}
+
 export interface AgentLabelOptions {
   /**
    * Lead with "AI agent". For a sentence where the quoted name alone could be read as the

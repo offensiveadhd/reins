@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { connect } from '@reins/agent';
-import { ERROR_CODES, HUB_METHODS, METHOD_SCOPE, ReinsError, SCOPES, SUPPORTED_VERSIONS, TOPICS, V01, errorIn, eventIn, methodIn, pickVersion, scopesIn } from '@reins/core';
+import { ERROR_CODES, HUB_METHODS, METHOD_SCOPE, ReinsError, SCOPES, SUPPORTED_VERSIONS, TOPICS, V01, errorIn, eventIn, methodIn, pickVersion, scopesIn, manifestIn } from '@reins/core';
 import type { ReinsClient } from '@reins/agent';
 import { WireError, handshake } from './lib/wire.js';
 import type { Frame, RawConn } from './lib/wire.js';
@@ -53,6 +53,10 @@ describe('vectors: protocol versions', () => {
     expect([...new Set([...HUB_METHODS, ...Object.keys(METHOD_SCOPE)])].sort()).toEqual([...v.v01.methods, ...v.added.methods].sort());
     expect([...TOPICS].sort()).toEqual([...Object.keys(v.v01.events), ...v.added.topics].sort());
     expect([...ERROR_CODES].sort()).toEqual([...v.v01.errors, ...v.added.errors].sort());
+    // On a 0.1 link an action has the fields 0.1 has, and on 0.2 all of them.
+    const m = testManifest({ actions: [{ name: 'a.b', description: 'd', risk: 'safe', returns: 'r', params: { type: 'object' }, preview: true, undo: true, untrusted: true }] }) as any;
+    expect(Object.keys(manifestIn('0.1', m).actions[0]!).sort()).toEqual([...v.v01.actionFields].sort());
+    expect(Object.keys(manifestIn('0.2', m).actions[0]!).sort()).toEqual([...v.v01.actionFields, ...v.added.actionFields].sort());
   });
 
   it('VEC-VERSIONS on a link that negotiated 0.1 only the events, methods, scopes and error codes of 0.1 exist', () => {

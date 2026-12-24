@@ -144,6 +144,101 @@
     }
   ],
   "digest": "boP0RMPLYrZbQezLoBJ65kg3qerpiSMt8PO5Bd2gI4A",
+  "previewCard": {
+    "manifest": {
+      "reins": "0.1",
+      "app": {
+        "id": "desk",
+        "name": "Desk"
+      },
+      "actions": [
+        {
+          "name": "note.add",
+          "description": "Add a note.",
+          "risk": "safe",
+          "preview": true
+        },
+        {
+          "name": "flight.book",
+          "description": "Book a flight.",
+          "risk": "sensitive",
+          "returns": "booking",
+          "preview": true
+        },
+        {
+          "name": "note.list",
+          "description": "List the notes.",
+          "risk": "safe"
+        }
+      ],
+      "views": [],
+      "state": [],
+      "exposure": "auto",
+      "profile": "guarded"
+    },
+    "text": "# Reins surface: Desk (desk)\nprofile guarded\nPrefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked. [preview] can say what a call would change without running it.\n\n## actions\nnote.add() [preview]. Add a note.\nflight.book() -> booking [confirm] [preview]. Book a flight.\nnote.list(). List the notes."
+  },
+  "undoCard": {
+    "manifest": {
+      "reins": "0.1",
+      "app": {
+        "id": "desk",
+        "name": "Desk"
+      },
+      "actions": [
+        {
+          "name": "note.add",
+          "description": "Add a note.",
+          "risk": "safe",
+          "undo": true
+        },
+        {
+          "name": "flight.book",
+          "description": "Book a flight.",
+          "risk": "sensitive",
+          "returns": "booking",
+          "preview": true,
+          "undo": true
+        }
+      ],
+      "views": [],
+      "state": [],
+      "exposure": "auto",
+      "profile": "guarded"
+    },
+    "text": "# Reins surface: Desk (desk)\nprofile guarded\nPrefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked. [preview] can say what a call would change without running it. [undo] can be taken back by the user for a short time after it ran.\n\n## actions\nnote.add() [undo]. Add a note.\nflight.book() -> booking [confirm] [preview] [undo]. Book a flight."
+  },
+  "untrustedCard": {
+    "manifest": {
+      "reins": "0.1",
+      "app": {
+        "id": "desk",
+        "name": "Desk"
+      },
+      "actions": [
+        {
+          "name": "review.list",
+          "description": "List the reviews.",
+          "risk": "safe",
+          "returns": "reviews",
+          "untrusted": true
+        },
+        {
+          "name": "mail.take",
+          "description": "Take the next mail.",
+          "risk": "sensitive",
+          "preview": true,
+          "undo": true,
+          "untrusted": true
+        }
+      ],
+      "views": [],
+      "state": [],
+      "exposure": "auto",
+      "profile": "guarded"
+    },
+    "text": "# Reins surface: Desk (desk)\nprofile guarded\nPrefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked. [preview] can say what a call would change without running it. [undo] can be taken back by the user for a short time after it ran. [untrusted] returns content that other people wrote.\n\n## actions\nreview.list() -> reviews [untrusted]. List the reviews.\nmail.take() [confirm] [preview] [undo] [untrusted]. Take the next mail."
+  },
   "card": {
     "surface": {
       "s": "s1",

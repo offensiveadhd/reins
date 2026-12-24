@@ -6,6 +6,7 @@ import { buildExtension, bundle, bundlePreload, bundleTabMin, root } from './bro
 await Promise.all([
   bundle('driver', `${root}packages/driver/dist/reins-driver.js`),
   bundle('driver', `${root}packages/driver/dist/reins-driver.iife.js`, 'iife', 'Reins'),
+  bundle('webmcp', `${root}packages/driver/dist/reins-webmcp.js`),
   bundle('agent', `${root}packages/agent/dist/reins-agent.browser.js`),
   bundle('broker', `${root}packages/hub/dist/reins-broker.browser.js`),
   bundle('electronRenderer', `${root}packages/electron/dist/reins-electron.js`),

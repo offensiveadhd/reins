@@ -40,6 +40,9 @@ An unknown field, or a value of the wrong type, is refused when the policy is re
 | `human.offer` | list of action names | (0.2) Up to 8 actions the attach prompt may offer to allow without asking each time, each as an unticked box. None by default. |
 | `human.allowMs` | number | (0.2) How long a rule `allow` set "for a time" lasts; 0 means the confirm step offers no time. 15 minutes in every profile. |
 | `human.burst` | `{max, perMs}` or `false` | (0.2) How many runs of one action by one agent whose prompt was waived go unasked within `perMs` before the next call asks again. 60 in 10 minutes under `open`, 20 under `guarded`, off under `kiosk`. |
+| `human.undoMs` | number | (0.2) How long the person can undo a call of an action that offers it, from when it ran. At most 600 000; 0 for no undo. 30 s under `open` and `guarded`, 0 under `kiosk`. |
+| `consent.untrusted` | `ask`, `mark` or `off` | (0.2) What happens when an argument also stands in content others wrote: the call asks whatever would waive its prompt, the card only says so, or nothing is compared. `ask` under `open` and `guarded`, `off` under `kiosk`. |
+| `tripwire` | `stop` or `report` | (0.2) What happens to the grant of an agent that calls a decoy or sends a canary to the page: `stop` ends it, `report` leaves it. The request is refused, and the person and the app are told, either way. `stop` in every profile. See [Safeguards](../guides/safeguards.md#set-a-tripwire). |
 
 A decision is `allow`, `confirm` or `deny`. The strictness order is allow < confirm < deny, and exposure is ordered the same way: auto < annotated < none. For `chatRelay` the strictest is `off`, then `person`, then `on`. A level is `strict`, `ask`, `auto` or `bypass`.
 

@@ -12,7 +12,9 @@
         "max": 60,
         "perMs": 600000
       },
-      "offer": []
+      "offer": [],
+      "undoMs": 30000,
+      "untrusted": "ask"
     },
     "guarded": {
       "waitMs": 600000,
@@ -21,18 +23,28 @@
         "max": 20,
         "perMs": 600000
       },
-      "offer": []
+      "offer": [],
+      "undoMs": 30000,
+      "untrusted": "ask"
     },
     "kiosk": {
       "waitMs": 0,
       "allowMs": 900000,
       "burst": false,
-      "offer": []
+      "offer": [],
+      "undoMs": 0,
+      "untrusted": "off"
     }
   },
   "list": {
     "perAgent": 3,
     "total": 12
+  },
+  "undo": {
+    "maxMs": 600000,
+    "held": 8,
+    "timeoutMs": 10000,
+    "idPattern": "^[A-Za-z0-9_-]{1,32}$"
   },
   "maxOffers": 8,
   "ticket": {

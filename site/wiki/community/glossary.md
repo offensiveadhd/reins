@@ -80,6 +80,8 @@ order: 50
 
 **Policy.** A profile plus overrides: the rules that turn a request into allow, confirm or deny. The hub has one and each surface has one. See [Policy profiles](../concepts/policy-profiles.md).
 
+**Preview.** What the app says one call of an action would change (0.2). The consent card shows it, an approval is held to it, and an agent can ask for it with `act.preview`. See [Safeguards](../guides/safeguards.md#say-what-a-call-would-change).
+
 **Private field.** An element an agent must never read and, by default, never write: passwords, card numbers, one-time codes, and anything marked `data-reins="private"`. See [Privacy annotations](../guides/privacy-annotations.md).
 
 **Profile.** One of three preset policies: `open`, `guarded` or `kiosk`.
@@ -119,6 +121,12 @@ order: 50
 **Ticket.** What a request that waits is given (0.2): `tk` in the `E_WAITING` error, 22 random characters from the reference driver. The agent repeats the request with it once the person has allowed it, and it is used once. It names nothing without the agent session it was given to. See [Requests that wait](../concepts/waiting-requests.md).
 
 **Token file.** The file that holds an agent's secret, by default `.reins/token` where the hub was started.
+
+**Tripwire.** A decoy action, or a canary (a code in a text that asks agents to pass it on), by which a page notices an agent that follows planted text (0.2). See [Safeguards](../guides/safeguards.md#set-a-tripwire).
+
+**Undo.** A function the app gives for one call, which the person can run for a short time after the call (0.2). See [Human control](../concepts/human-control.md#undo).
+
+**Untrusted content.** What the app marked as written by other people (0.2). A call that reuses a value from it is pointed out on the card. See [Safeguards](../guides/safeguards.md#mark-what-other-people-wrote).
 
 **Unverified hub.** What a page calls a hub whose proof it cannot check, because the page holds no key. Such a page never accepts an attach silently.
 

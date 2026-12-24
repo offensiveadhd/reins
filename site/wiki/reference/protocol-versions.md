@@ -25,11 +25,19 @@ Within a version, receivers ignore unknown fields on frames and unknown event to
 
 With them came what they carry: the [levels, the rules and the scope switches](../concepts/permission-levels.md), what [stays of them for an agent's next grant](../concepts/grants-and-scopes.md#what-ends-with-a-grant-and-what-stays), [chat](../concepts/chat.md), and [requests that wait](../concepts/waiting-requests.md).
 
+## Added to 0.2 later
+
+These came after 0.2 was first published, under the same version number. A peer without them loses nothing but them:
+
+<!-- @table file="docs/SPEC.md" under="16. Versioning" n="2" has="act.preview" -->
+
+They belong to the [safeguards](../guides/safeguards.md).
+
 ## A link on 0.1
 
 On a link that negotiated 0.1, an implementation of 0.2 keeps to 0.1: it sends nothing there that 0.1 does not have, the right-hand column above, and takes nothing of it from the peer. A peer that speaks 0.1 alone needs no change. For each end:
 
-<!-- @table file="docs/SPEC.md" under="16. Versioning" n="2" has="toward an **agent** on 0.1" -->
+<!-- @table file="docs/SPEC.md" under="16. Versioning" n="3" has="toward an **agent** on 0.1" -->
 
 So an agent on 0.1 is not told the level, the rules or the scopes in force for its grant: it learns them from the refusal (`E_SCOPE`, `E_CONSENT`), which is the truth in any version. A request of such an agent never waits: the hub tells the surface `v: "0.1"` with its attach, the surface puts no request of it in its list, and a surface on 0.1 has no list and gives no ticket.
 

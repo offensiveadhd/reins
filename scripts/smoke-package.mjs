@@ -382,8 +382,8 @@ try {
   // ---- bundles ----
   const bundleDir = path.join(installed, 'dist', 'bundle');
   const bundles = (await readdir(bundleDir)).filter((f) => f.endsWith('.js'));
-  await check('dist/bundle has the eight bundles and their maps, and the minified page code for a tab', async () => {
-    const want = ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js', 'reins-tab.iife.js'];
+  await check('dist/bundle has the nine bundles and their maps, and the minified page code for a tab', async () => {
+    const want = ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-webmcp.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js', 'reins-tab.iife.js'];
     const missing = want.filter((f) => !bundles.includes(f) || !existsSync(path.join(bundleDir, `${f}.map`)));
     // The file to paste, or to serve to a loader: one file, no map next to it.
     if (!bundles.includes('reins-tab.min.js')) missing.push('reins-tab.min.js');
@@ -404,6 +404,16 @@ try {
   await check('reins.js exports createDriver, connect, Broker, linkPair', async () => {
     const mod = await import(pathToUrl(path.join(bundleDir, 'reins.js')));
     for (const n of ['createDriver', 'connect', 'Broker', 'linkPair']) if (typeof mod[n] !== 'function') throw new Error(`${n} is ${typeof mod[n]}`);
+  });
+  await check('reins-webmcp.js exports adoptWebMcp, adoptTools, installModelContext and toSchemaLite, and is no copy of the driver', async () => {
+    const file = path.join(bundleDir, 'reins-webmcp.js');
+    const mod = await import(pathToUrl(file));
+    for (const n of ['adoptWebMcp', 'adoptTools', 'installModelContext', 'toSchemaLite', 'actionName']) if (typeof mod[n] !== 'function') throw new Error(`${n} is ${typeof mod[n]}`);
+    const t = mod.toSchemaLite({ type: 'object', properties: { city: { type: 'string', format: 'city' } }, required: ['city'] });
+    if (JSON.stringify(t) !== '{"schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]},"notes":["$.city: format is not checked"]}') throw new Error(`toSchemaLite gave ${JSON.stringify(t)}`);
+    const size = (await readFile(file)).length;
+    if (size > 100 * 1024) throw new Error(`reins-webmcp.js is ${size} bytes: it should carry no driver`);
+    return `${Math.round(size / 1024)} KiB`;
   });
   await check('reins-driver.iife.js defines the global Reins', async () => {
     const text = await readFile(path.join(bundleDir, 'reins-driver.iife.js'), 'utf8');

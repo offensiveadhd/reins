@@ -50,6 +50,12 @@ class StubHandle {
     this.rec('observeText', [o]);
     return this.observeOut;
   }
+  manifest = { actions: [{ name: 'order', preview: true }, { name: 'ping' }] };
+  previewOut: unknown = { summary: 'Orders 1', changes: [{ label: 'Total', to: '3' }] };
+  async preview(a: string, args?: unknown) {
+    this.rec('preview', [a, args]);
+    return this.previewOut;
+  }
   async act(a: string, args?: unknown) {
     this.rec('act', args === undefined ? [a] : [a, args]);
     return this.actResult;
@@ -493,6 +499,24 @@ describe('observe and act', () => {
     expect((await call('reins_observe')).text).toBe(`${BATCH_HEADER}\n| main\n|   button "Brew" [b1]`);
     await call('reins_observe', { full: true });
     expect(h.calls.map((c) => c.args[0])).toEqual([{ full: false }, { full: true }]);
+  });
+
+  it('act with dry asks for the preview, prints it as page data, and runs nothing; without a preview it is refused here', async () => {
+    await setup();
+    const h = await attached();
+    const text = '| {"summary":"Orders 1","changes":[{"label":"Total","to":"3"}]}';
+    expect(await call('reins_act', { action: 'order', args: { n: 1 }, dry: true })).toEqual({ isError: false, text: `${BATCH_HEADER}\n${text}\npreview only: nothing ran` });
+    expect(h.calls).toEqual([{ fn: 'preview', args: ['order', { n: 1 }] }]);
+    const no = await call('reins_act', { action: 'ping', dry: true });
+    expect(no.isError).toBe(true);
+    expect(no.text).toMatch(/^error E_BAD_ARGS: dry is only for actions/);
+    const batch = await call('reins_batch', { steps: [{ tool: 'act', action: 'order', dry: true }, { tool: 'act', action: 'ping', dry: false }] });
+    expect(batch.isError).toBe(false);
+    expect(batch.text).toContain(text);
+    expect(h.calls.slice(1).map((c) => c.fn)).toEqual(['preview', 'act']);
+    // A line the page wrote cannot leave its place.
+    h.previewOut = { summary: 'x\n2 ok' };
+    expect((await call('reins_act', { action: 'order', dry: true })).text).toContain('| {"summary":"x\\n2 ok"}');
   });
 
   it('act formats results', async () => {

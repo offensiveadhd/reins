@@ -37,6 +37,7 @@ import {
   errorIn,
   eventIn,
   fieldsIn,
+  manifestIn,
   hmacSha256,
   hubProof,
   hubSeal,
@@ -54,6 +55,8 @@ import {
   sha256,
   speaks01,
   timingSafeEqual,
+  undoEvent,
+  undoOffer,
   urlHasOrigin,
   validateManifest,
 } from '@reins/core';
@@ -325,6 +328,7 @@ function isPositiveInt(v: unknown): v is number {
 function audited(m: string): boolean {
   return (
     m === 'act' ||
+    m === 'act.preview' ||
     m === 'show.view' ||
     m === 'show.toast' ||
     m === 'show.highlight' ||
@@ -474,6 +478,9 @@ interface SurfaceConn extends Conn {
   title: string;
   readonly manifest: Manifest;
   readonly digest: string;
+  /** The manifest as an agent on 0.1 is given it, and the digest of that (SPEC 16). */
+  readonly manifest01: Manifest;
+  readonly digest01: string;
   /** The surface proved the key the hub holds for its app id. */
   readonly verified: boolean;
   readonly actions: Map<string, ActionDef>;
@@ -539,13 +546,14 @@ interface Handshake {
 /**
  * `level`: the surface reported a level that this hub's policy does not offer. `reports`:
  * it reported more changes in a second than a person makes. `audit`: it reported a change
- * that lets the agent do or hear more while the audit log could not be written.
+ * that lets the agent do or hear more while the audit log could not be written. `tripwire`:
+ * the surface ended the grant because the agent did what only text planted in the page asks for.
  */
-type GrantEnd = 'agent' | 'surface' | 'expired' | 'idle' | 'revoked' | 'replaced' | 'hub' | 'level' | 'reports' | 'audit';
+type GrantEnd = 'agent' | 'surface' | 'expired' | 'idle' | 'revoked' | 'tripwire' | 'replaced' | 'hub' | 'level' | 'reports' | 'audit';
 
 type Admitted =
   | { ok: true; role: 'agent'; cred: AgentCredential; proof: string }
-  | { ok: true; role: 'surface'; manifest: Manifest; digest: string; url: string; title: string; origin: string; proof?: string; key?: string }
+  | { ok: true; role: 'surface'; manifest: Manifest; digest: string; manifest01: Manifest; digest01: string; url: string; title: string; origin: string; proof?: string; key?: string }
   | { ok: false; code: ErrorCode; msg: string; badProof?: true };
 
 interface AuditInput {
@@ -1033,7 +1041,8 @@ export class Broker {
     if (!urlHasOrigin(sh.url, origin)) return { ok: false, code: 'E_ORIGIN', msg: 'surface url does not match origin' };
     let manifest: Manifest;
     try {
-      manifest = validateManifest(sh.manifest);
+      // From a surface on 0.1 nothing is taken that 0.1 does not have.
+      manifest = manifestIn(f.v, validateManifest(sh.manifest));
     } catch (e) {
       if (e instanceof ReinsError) return { ok: false, code: e.code, msg: e.message.slice(0, 200) };
       return { ok: false, code: 'E_BAD_ARGS', msg: 'invalid manifest' };
@@ -1057,7 +1066,10 @@ export class Broker {
     if (hasOwn(pins, manifest.app.id) && pins![manifest.app.id] !== digest) {
       return { ok: false, code: 'E_DENIED', msg: 'manifest does not match the pinned digest' };
     }
-    const r: Admitted = { ok: true, role: 'surface', manifest, digest, url: url.href, title: sh.title.slice(0, MAX_TITLE_CHARS), origin };
+    // An agent on 0.1 gets the manifest without what 0.1 does not have, and a digest that fits it.
+    const manifest01 = manifestIn('0.1', manifest);
+    const digest01 = manifest01 === manifest ? digest : await manifestDigest(manifest01);
+    const r: Admitted = { ok: true, role: 'surface', manifest, digest, manifest01, digest01, url: url.href, title: sh.title.slice(0, MAX_TITLE_CHARS), origin };
     if (proof !== undefined) {
       r.proof = proof;
       r.key = surfaceKey;
@@ -1123,6 +1135,8 @@ export class Broker {
       title: r.title,
       manifest: r.manifest,
       digest: r.digest,
+      manifest01: r.manifest01,
+      digest01: r.digest01,
       // It proved a key, or the code that linked it in-process vouches for it.
       verified: r.key !== undefined || vouched,
       actions: new Map(r.manifest.actions.map((x) => [x.name, x])),
@@ -1220,7 +1234,7 @@ export class Broker {
       title: full ? s.title : s.manifest.app.name,
       app: { ...s.manifest.app },
       profile: s.manifest.profile,
-      digest: s.digest,
+      digest: speaks01(a.v) ? s.digest01 : s.digest,
       attached: g !== undefined,
       verified: s.verified,
       // Which version the surface speaks: told to an agent that speaks 0.2 itself.
@@ -1275,7 +1289,8 @@ export class Broker {
       if (d.kind === 'revoked') {
         if (f.ag !== undefined) {
           const g = s.grants.get(f.ag);
-          if (g) this.#endGrant(g, 'revoked');
+          // A tripwire is about one agent, and nothing 0.1 has.
+          if (g) this.#endGrant(g, d.why === 'tripwire' && !speaks01(s.v) ? 'tripwire' : 'revoked');
         } else {
           // Stop without a named agent revokes every grant on this surface.
           for (const g of [...s.grants.values()]) this.#endGrant(g, 'revoked');
@@ -1286,6 +1301,10 @@ export class Broker {
     }
     if (topic === 'user' && isObject(f.d) && f.d.kind === 'answer') {
       this.#personAnswer(s, f.ag, f.d);
+      return;
+    }
+    if (topic === 'user' && isObject(f.d) && f.d.kind === 'undo') {
+      this.#personUndo(s, f.ag, f.d);
       return;
     }
     if (topic === 'user' && isObject(f.d) && f.d.kind === 'relay') {
@@ -1318,6 +1337,28 @@ export class Broker {
       } catch {
         // oversize after adding `s`: drop for this agent
       }
+    }
+  }
+
+  /**
+   * A surface reports that the person took back what a call of one agent did
+   * (`evt user {kind:"undo", a, id}` with `ag`, SPEC 12 and 13). Taken for a live grant and an
+   * action whose manifest entry has `undo: true`, recorded with the action's name, and told to
+   * that agent alone, in an event built from the checked fields. The hub has no way to know
+   * whether it is true: a page that says so falsely lies about itself. An undo lets no agent
+   * do more, so nothing ends over it; beyond the rate at which such reports are recorded they
+   * are counted, and neither recorded singly nor relayed. None is told without its record, and
+   * so none while the audit log cannot be written.
+   */
+  #personUndo(s: SurfaceConn, ag: string | undefined, d: Record<string, unknown>): void {
+    const g = this.#namedGrant(s, ag);
+    const ev = undoEvent(d);
+    if (!g || !ev || s.actions.get(ev.a)?.undo !== true || this.#auditUnavailable() || !s.person.allow()) return;
+    this.#audit({ kind: 'person', outcome: 'undone', agent: g.agent.id, surface: s.id, method: 'undo', action: ev.a });
+    try {
+      this.#tell(g.agent, 'user', ev, { s: s.id });
+    } catch {
+      // ignore
     }
   }
 
@@ -1711,9 +1752,9 @@ export class Broker {
         const reason = why === 'idle' ? 'expired' : why === 'level' || why === 'reports' || why === 'audit' ? 'hub' : why;
         if (!s.peer.closed) s.peer.request('detach', { why: reason }, { ag: a.id }).catch(noop);
       }
-      if (why === 'expired' || why === 'idle' || why === 'revoked' || why === 'hub' || why === 'level' || why === 'reports' || why === 'audit') {
+      if (why === 'expired' || why === 'idle' || why === 'revoked' || why === 'tripwire' || why === 'hub' || why === 'level' || why === 'reports' || why === 'audit') {
         try {
-          this.#tell(a, 'grant', { kind: why === 'expired' || why === 'idle' ? 'expired' : 'revoked' }, { s: s.id });
+          this.#tell(a, 'grant', { kind: why === 'expired' || why === 'idle' ? 'expired' : 'revoked', ...(why === 'tripwire' && !speaks01(a.v) && { why }) }, { s: s.id });
         } catch {
           // ignore
         }
@@ -1753,7 +1794,7 @@ export class Broker {
   #requestRecord(a: AgentConn, kind: AuditKind, m: string, p: Record<string, unknown>, outcome: string): AuditInput {
     const rec: AuditInput = { kind, outcome, agent: a.id, method: m.slice(0, 64) };
     if (typeof p.s === 'string') rec.surface = p.s.slice(0, 32);
-    if (m === 'act' && typeof p.a === 'string') rec.action = p.a.slice(0, 64);
+    if ((m === 'act' || m === 'act.preview') && typeof p.a === 'string') rec.action = p.a.slice(0, 64);
     // A chat message is on record by its length and, in `args`, its digest: never its text.
     if (m === 'chat.say' && typeof p.text === 'string') rec.chars = p.text.length;
     // A request repeated with the ticket of a waiting one is on record with it.
@@ -2044,7 +2085,7 @@ export class Broker {
       g.changesAt = this.#now();
       g.changes = 1;
     }
-    const result: Record<string, unknown> = { grant: { id: g.id, s: s.id, scopes: [...g.scopes], exp: g.exp }, surface: this.#surfaceInfo(s, a), manifest: s.manifest };
+    const result: Record<string, unknown> = { grant: { id: g.id, s: s.id, scopes: [...g.scopes], exp: g.exp }, surface: this.#surfaceInfo(s, a), manifest: speaks01(a.v) ? s.manifest01 : s.manifest };
     // Told to an agent that speaks 0.2. For one that speaks 0.1 they hold all the same, at the surface and here.
     if (!speaks01(a.v) && (kept.level || kept.rules.size)) {
       const k: { level?: 'strict'; rules?: Record<string, 'confirm' | 'deny'> } = {};
@@ -2087,6 +2128,8 @@ export class Broker {
     const s = this.#surfaceArg(a, p);
     const g = this.#requireGrant(a, s);
     if (!g.scopes.includes(scope)) fail('E_SCOPE', `grant lacks scope ${scope}`);
+    // A method that came after 0.1 under a scope 0.1 has: no surface on 0.1 is asked it (SPEC 16).
+    if (!methodIn(s.v, m)) fail('E_UNKNOWN_METHOD', `the surface speaks protocol ${s.v}, which has no ${m}`);
     if (!this.#bucket(a, s, scope).take()) fail('E_RATE', 'rate limit exceeded');
     let c: 1 | undefined;
     let tk: string | undefined;
@@ -2098,6 +2141,14 @@ export class Broker {
       const d = decideAction(this.#policy, def);
       if (d === 'deny') fail('E_DENIED', 'action denied by hub policy');
       if (d === 'confirm') c = 1;
+    }
+    if (m === 'act.preview') {
+      // The read-only sibling of `act`: what this hub would refuse to run it does not ask about
+      // either. An action it wants confirmed needs no approval here, for nothing runs.
+      if (typeof p.a !== 'string') fail('E_BAD_ARGS', 'a must be an action name');
+      const def = s.actions.get(p.a);
+      if (!def) fail('E_BAD_ARGS', 'unknown action');
+      if (decideAction(this.#policy, def) === 'deny') fail('E_DENIED', 'action denied by hub policy');
     }
     if (m === 'nav.go' && (typeof p.url !== 'string' || !navAllowed(this.#policy, p.url, s.url))) fail('E_DENIED', 'navigation not allowed');
     if (m === 'chat.say') {
@@ -2111,7 +2162,8 @@ export class Broker {
         if (mode === 'off' || (mode === 'person' && !g.relay)) fail('E_DENIED', 'no other agent hears you under this hub policy');
       }
     }
-    const fwd: Record<string, unknown> = { ...p };
+    // Of `act.preview` only what it has: nothing the surface might one day take for more.
+    const fwd: Record<string, unknown> = m === 'act.preview' ? fieldsIn(p, ['a', 'args']) : { ...p };
     delete fwd.s;
     const timeoutMs = m === 'act' ? this.#limits.reqTimeoutMs + this.#limits.consentTimeoutMs : this.#limits.reqTimeoutMs;
     const opts: { ag: string; timeoutMs: number; c?: 1 } = { ag: a.id, timeoutMs };
@@ -2124,7 +2176,13 @@ export class Broker {
       if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
       if (this.#currentGrant(a, s) !== g) fail('E_NOT_ATTACHED', 'not attached to this surface');
     }
-    return s.peer.request(m, fwd, opts);
+    const r = await s.peer.request(m, fwd, opts);
+    if (m !== 'act' || !isObject(r) || !hasOwn(r, 'undo')) return r;
+    // Whether the person may take the call back: rebuilt from its checked fields, and left out
+    // where it is malformed or where either link speaks 0.1, which has no such field.
+    const { undo, ...rest } = r;
+    const offer = speaks01(a.v) || speaks01(s.v) ? undefined : undoOffer(undo);
+    return offer === undefined ? rest : { ...rest, undo: offer };
   }
 
   // ───────────────────────────── pointer streams ─────────────────────────────

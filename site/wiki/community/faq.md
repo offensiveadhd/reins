@@ -44,6 +44,14 @@ Not through the hub. The hub binds loopback addresses only, refuses any other bi
 
 Reins is its own protocol, between an agent and a web page. The MCP adapter is a way in: a stdio MCP server with {{fact name="mcpTools"}} tools that speaks Reins to the hub on behalf of a model in an agent harness. See [Use it from Claude Code and other MCP harnesses](../start/mcp.md).
 
+### How is this related to WebMCP?
+
+WebMCP is an API in the browser through which a page offers tools, and its annotations are hints that an agent may follow. Reins is a protocol with a library, a hub and a consent prompt that the page enforces. The two fit together: Reins adopts the tools a page registered as actions, so a tool marked consequential waits for the person. It reads `window.toolManager`, the shape of the draft since 23 December 2026, and `document.modelContext`, the shape in Chrome's documentation, and it installs both in browsers that have neither. In a browser that has WebMCP, a call from the browser's own agent does not pass through Reins. See [WebMCP tools](../guides/webmcp.md).
+
+### How is this different from WebMCP or a browser extension?
+
+In who decides and in what it costs. With WebMCP the agent or the browser decides whether to ask, and with Claude in Chrome the extension does. With Reins the page asks, whichever agent is attached, which takes a library in the page and a hub when the agent is outside the browser. WebMCP needs neither, and Claude in Chrome needs nothing from the site. See [Reins next to WebMCP, Claude in Chrome and others](../start/comparison.md).
+
 ### What does the agent actually see?
 
 A compact tree of the elements that matter: one line per element, with a handle, a role, a name and a value. After the first reading it gets only what changed. It does not get the page's HTML or a screenshot. See [Observation, handles and deltas](../concepts/observation.md).
