@@ -76,7 +76,7 @@
             <li>agent</li><li class="link" aria-hidden="true">⇄</li><li>hub on loopback</li><li class="link" aria-hidden="true">⇄</li><li>driver in the tab</li>
           </ul>
           <h3>With a hub</h3>
-          <p>The agent is outside the browser and reaches the tab through a broker on loopback. The hub authenticates both sides, issues grants, enforces its own policy and rate limits, and keeps the audit log. This is the shape for an agent harness: the agent SDK, the shell tools, or the MCP adapter.</p>
+          <p>The agent is outside the browser and reaches the tab through a broker on loopback. The hub authenticates both sides, issues grants, enforces its own policy and rate limits, and keeps an audit log when it is started with one. This is the shape for an agent harness: the agent SDK, the shell tools, or the MCP adapter.</p>
           <p class="more"><a href="{{root}}wiki/start/quickstart.html">Run the demo with a hub</a></p>
         </article>
         <article class="shape">
@@ -119,6 +119,16 @@
           <h3>Kiosk ready</h3>
           <p>A profile for unattended stations: allowlisted actions, annotated elements only, no synthetic input, no navigation, hash-chained audit log.</p>
         </li>
+        <li class="prop">
+          <p class="prop-metric"><b>4</b><span>safeguards<br>an app can add</span></p>
+          <h3>Checked before and after</h3>
+          <p>The card can say what a call would change and name a value that also stands in text other people wrote. The person can undo a call for a short time, and an agent that uses a decoy loses its access. <a href="{{root}}wiki/guides/safeguards.html">Safeguards</a></p>
+        </li>
+        <li class="prop">
+          <p class="prop-metric"><b>2</b><span>shapes of the<br>draft are read</span></p>
+          <h3>WebMCP tools welcome</h3>
+          <p>Tools a page registered through WebMCP become actions with a risk tier, so a tool marked consequential waits for the person where WebMCP leaves that to the agent. <a href="{{root}}wiki/guides/webmcp.html">WebMCP tools</a></p>
+        </li>
       </ul>
     </div>
   </section>
@@ -149,8 +159,9 @@
         <article class="hand">
           <h3>Beyond the tab: Electron, and a second agent</h3>
           <p>An Electron window is a page too. An app you write gets its link from its own main process, with no socket on the page side. An app you did not write can be adopted through its debugging connection, which gives an attached agent the whole window: read what that means first.</p>
-          <p>Two walk-throughs put two agents to work, Claude Code driving Hermes Desktop and both on one page, with every step marked as run or not run. Nothing was run with a model.</p>
-          <p class="more"><a href="{{root}}wiki/guides/electron.html">Build it in</a> · <a href="{{root}}wiki/guides/adopting-an-electron-app.html">Adopt an app</a> · <a href="{{root}}wiki/guides/claude-and-hermes.html">Claude and Hermes</a></p>
+          <p>Two walk-throughs put two agents to work, Claude Code driving Hermes Desktop and both on one page, with every step marked as run or not run. One prompt and its reply were run in a live Hermes Desktop, with Hermes's model. Nothing else was run with a model.</p>
+          <p>A page that was not built for Reins can be driven too. You hand its tab over with a browser extension, pasted code or a loader. One Allow then covers everything in that tab.</p>
+          <p class="more"><a href="{{root}}wiki/guides/electron.html">Build it in</a> · <a href="{{root}}wiki/guides/adopting-an-electron-app.html">Adopt an app</a> · <a href="{{root}}wiki/guides/claude-and-hermes.html">Claude and Hermes</a> · <a href="{{root}}wiki/guides/any-tab.html">Any tab</a></p>
         </article>
       </div>
     </div>
@@ -186,7 +197,7 @@
         </li>
         <li class="step">
           <h3>Or hand it to an MCP harness</h3>
-          <p>The adapter is a stdio MCP server with eight tools. With Claude Code, once a hub has run on the machine, register the launcher, then start a new agent session.</p>
+          <p>The adapter is a stdio MCP server with {{fact name="mcpTools"}} tools. With Claude Code, once a hub has run on the machine, register the launcher, then start a new agent session.</p>
           {{code file="README.md" under="Use it from an MCP harness" n="1" has="claude mcp add --scope user reins node"}}
           <p class="more"><a href="{{root}}wiki/start/mcp.html">Use it from Claude Code and other MCP harnesses</a></p>
         </li>
@@ -230,7 +241,7 @@
         <article>
           <p class="big">{{fact name="threats"}}<small>threats, each with what stops it</small></p>
           <h3>Attacked, and honest about it</h3>
-          <p>Reviewers that did not write the code attacked it while it ran. The security model records what each review found, what was changed and what is left as a stated limit, and says that the fixes after the latest reviews have not been reviewed again. It also lists what Reins does not protect against. Read that list before deploying.</p>
+          <p>Reviewers that did not write the code attacked version 0.1 while it ran, and then permission levels and the panel, chat, and Electron support, each of them twice. The security model records what each review found, what was changed and what is left as a stated limit. The fixes after the latest reviews have not been reviewed again. What protocol 0.2 added, any tab, the adoption of WebMCP tools and the safeguards have been reviewed by nobody but the author. It also lists what Reins does not protect against. Read that list before deploying.</p>
           <p class="more"><a href="{{root}}wiki/reference/security-model.html#what-reins-does-not-protect-against">What Reins does not protect against</a> · <a href="{{root}}wiki/reference/security-model.html#review">Review history</a></p>
         </article>
       </div>
@@ -250,7 +261,7 @@
           <li><span class="tag tag-warn">not tested</span><p>Firefox, Safari and pages served from a public <code>https:</code> origin have not been tested. See the <a href="{{root}}wiki/reference/security-model.html#browser-access-to-loopback">browser notes in the security model</a>.</p></li>
           <li><span class="tag tag-accent">no network</span><p>The in-tab shape needs no network access and so is not affected by loopback restrictions.</p></li>
           <li><span class="tag tag-ok">tested</span><p>Electron on Windows, with a real Electron and a person played by real mouse and keyboard input. <a href="{{root}}wiki/reference/electron-guide.html#10-what-was-tested">What was tested</a> names each scenario.</p></li>
-          <li><span class="tag tag-warn">not tested</span><p>Electron on macOS and Linux, and a packaged app. Nothing was run with a model, inside a real Claude Code session, or against a live Hermes Desktop.</p></li>
+          <li><span class="tag tag-warn">not tested</span><p>Electron on macOS and Linux, and a packaged app. The Hermes plugin was run once in a live Hermes Desktop on Windows: one prompt and its reply, with Hermes's model doing the task. Nothing else was run with a model, and nothing inside a real Claude Code session.</p></li>
         </ul>
       </div>
     </div>
@@ -266,7 +277,7 @@
       <ul class="map">
         <li><a href="{{root}}wiki/index.html#start"><strong>Start</strong><span>Run the demo, make an app drivable, drive it from Node, a shell or an MCP harness.</span></a></li>
         <li><a href="{{root}}wiki/index.html#concepts"><strong>Concepts</strong><span>Roles, the handshake, sealed sessions, grants, policy, consent, permission levels, chat, observation, the cursor.</span></a></li>
-        <li><a href="{{root}}wiki/index.html#guides"><strong>Guides</strong><span>Kiosk deployment, surface keys, serving the chat, Electron, Claude and Hermes, troubleshooting.</span></a></li>
+        <li><a href="{{root}}wiki/index.html#guides"><strong>Guides</strong><span>Kiosk deployment, surface keys, safeguards, WebMCP tools, any tab, serving the chat, Electron, Claude and Hermes, troubleshooting.</span></a></li>
         <li><a href="{{root}}wiki/index.html#reference"><strong>Reference</strong><span>Methods, events, error codes, policy fields, limits, the commands and the SDK.</span></a></li>
         <li><a href="{{root}}wiki/reference/specification.html"><strong>Specification</strong><span>Reins Protocol {{fact name="protocol"}} in full, with what a link on 0.1 leaves out, rendered from the repository's own file.</span></a></li>
         <li><a href="{{root}}wiki/reference/security-model.html"><strong>Security model</strong><span>Who can attack this, what stops them, and what Reins does not protect against.</span></a></li>

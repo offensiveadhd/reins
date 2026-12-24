@@ -1,7 +1,7 @@
 ---
 title: "Privacy annotations: the data-reins attributes"
 nav: Privacy annotations
-description: Four attributes decide what an agent sees of your page. Name what it should use, hide what it should not see, and mark what it must never read.
+description: The data-reins attributes decide what an agent sees of your page. Name what it should use, hide what it should not see, mark what it must never read, and mark what other people wrote.
 order: 40
 ---
 
@@ -13,7 +13,8 @@ order: 40
 | `data-reins="expose"` | Exposes the element without giving it a name. |
 | `data-reins="ignore"` | Hides the element and everything inside it. |
 | `data-reins="private"` | Marks the element and everything inside it as private: present, but never read and, by default, never written. |
-| `data-reins-label="Card number"` | The name an agent sees, ahead of every other source of a name. The only name a private subtree may have. |
+| `data-reins="untrusted"` | Marks the element and everything inside it as content other people wrote. An agent still reads it, and the consent card says when an argument also stands in it. See [Safeguards](safeguards.md#mark-what-other-people-wrote). |
+| `data-reins-label="Card number"` | The name an agent sees, ahead of every other source of a name. The only name a private subtree may have. On content marked `untrusted`, also the name the card gives it. |
 
 ## Name what the agent should use
 

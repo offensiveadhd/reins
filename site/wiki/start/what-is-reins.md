@@ -25,9 +25,11 @@ Three parties have a say, and an agent needs all three.
 
 - **The app** declares what exists (actions, views, state), marks each action `safe`, `sensitive` or `dangerous`, and chooses a [policy profile](../concepts/policy-profiles.md). Policy answers allow, confirm or deny.
 - **The person** sees an indicator naming the agent for as long as it is attached, approves what the policy says needs approval, or puts it off (a request they did not answer waits for them in the panel instead of failing), and can press Pause or Stop at any time. Real input wins over synthetic input. The indicator opens a panel where the person, and only the person, changes how much each agent asks, from every time to never, within what the app and the hub offer. This holds against agents; hostile script in the page itself is outside it. See [Consent](../concepts/consent.md), [Human control](../concepts/human-control.md) and [Permission levels](../concepts/permission-levels.md).
-- **The hub**, the broker between agent and page, authenticates both sides, issues grants with scopes, applies a policy of its own, limits rates and keeps an audit log. A request has to pass the hub's policy and the page's.
+- **The hub**, the broker between agent and page, authenticates both sides, issues grants with scopes, applies a policy of its own, limits rates and, when it is started with one, keeps an audit log. A request has to pass the hub's policy and the page's.
 
 Nothing in the protocol evaluates agent-supplied code, HTML or CSS. Text an agent sends is inserted as text.
+
+An app can add four [safeguards](../guides/safeguards.md): a preview of what a call would change, a line on the card when a value also stands in content other people wrote, undo for a short time, and tripwires for an agent that follows planted text.
 
 ## The goals, as the specification states them
 
@@ -56,13 +58,15 @@ Nothing in the protocol evaluates agent-supplied code, HTML or CSS. Text an agen
 
 **With WebMCP tools.** A page that registers tools on `window.toolManager` or `document.modelContext` keeps them: Reins adopts them as actions with a risk tier, also in a browser that has no WebMCP. See [WebMCP tools](../guides/webmcp.md).
 
+**In any tab.** A page that was not built for Reins can be handed over with the browser extension, pasted code or a loader. One Allow then covers everything in that tab. See [Any tab](../guides/any-tab.md).
+
 **In an Electron window.** An Electron window is a page too. An app you write is a surface with no socket on the page side: its main process hosts the broker and hands the window a port. An app you did not write can be adopted from the outside through its debugging connection, which gives an attached agent the whole window. See [Electron: build Reins into your app](../guides/electron.md) and [Adopt an Electron app](../guides/adopting-an-electron-app.md).
 
 ## What is in the package
 
 <!-- @table file="README.md" under="Install" n="2" has="Runs in" -->
 
-The package also installs {{fact name="commands"}} commands: `reins-hub`, `reins`, `reins-mcp`, `reins-tools` and `reins-electron`. See the [CLI reference](../reference/cli.md).
+The package also installs {{fact name="commands"}} commands: `reins-hub`, `reins`, `reins-mcp`, `reins-tools`, `reins-electron` and `reins-tab`. See the [CLI reference](../reference/cli.md).
 
 ## Where it stands
 
@@ -70,10 +74,11 @@ Protocol {{fact name="protocol"}}, package {{fact name="package"}}. The wire for
 
 The demo has been run end to end in Chromium, with the page served from loopback. Firefox, Safari and pages served from a public `https:` origin have not been tested: see the [browser notes in the security model](/docs/SECURITY.md#browser-access-to-loopback). The in-tab shape needs no network access and so is not affected by loopback restrictions.
 
-Version 0.1 was attacked by reviewers that did not write the code, and so was each part added since: the [review history](/docs/SECURITY.md#review) in the security model says what they found, what was changed, what is left as a stated limit, and that the latest fixes have not been reviewed again. What Reins does not protect against is [listed there too](/docs/SECURITY.md#what-reins-does-not-protect-against); read that list before deploying. Nothing was run with a model, in a real Claude Code session or against a live Hermes.
+Version 0.1 was attacked by reviewers that did not write the code, and so were permission levels and the panel, chat, and Electron support, each of them twice: the [review history](/docs/SECURITY.md#review) in the security model says what they found, what was changed, what is left as a stated limit, and that the latest fixes have not been reviewed again. What protocol 0.2 added (requests that wait, offers at attach, rules for a time, the rate cap), any tab, the adoption of WebMCP tools and the safeguards have been reviewed by nobody but the author. What Reins does not protect against is [listed there too](/docs/SECURITY.md#what-reins-does-not-protect-against); read that list before deploying. The Hermes Desktop plugin was run once in a live Hermes Desktop on Windows, on 22 November 2026: one `prompt.send` and its `reply.read`, with Hermes's model doing the task. Nothing else was run with a model, and nothing in a real Claude Code session.
 
 ## Next
 
 - [Quickstart: run the demo](quickstart.md)
 - [Make an app drivable](make-an-app-drivable.md)
+- [Reins next to WebMCP, Claude in Chrome and others](comparison.md)
 - [The specification](/docs/SPEC.md)

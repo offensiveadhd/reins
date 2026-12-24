@@ -17,10 +17,6 @@ requirement to its spec section and its tests.
 | `surface.test.ts`, `levels-surface.test.ts`, `timers-surface.test.ts`, `waiting-surface.test.ts`, `chat-surface.test.ts` | The reference driver in happy-dom, driven by a hub played with hand-built frames over an in-memory link (`lib/surface-hub.ts`). `levels-surface.test.ts` covers levels, rules, scope switches, the panel, and what a page's styles and scripts can and cannot do to the overlay (`LV-`); it reaches the panel through `shadowOf`, and plays the person with events it marks trusted. `waiting-surface.test.ts` covers what protocol 0.2 adds at the surface: requests that wait, offers at attach, a rule for a time, the rate cap, the notice after a refusal, `attention`, and the time a prompt has (`CT-`, `WT-`, `OF-`, `RT-1`, `RC-1`, `AD-1`, `AT-1`); its played hub speaks 0.2 and names each agent's version. `timers-surface.test.ts` (`LV-34`) wraps the timer functions before the driver loads, clears every timer the surface set, and shows that nothing gets looser. `chat-surface.test.ts` covers the chat methods, the room and the Chat tab (`CH-`) the same way: what the person types is a value and an input event the test marks trusted. |
 | `security-hub.test.ts`, `security-surface.test.ts` | One or more tests per rule of SPEC section 14, named `S14.N ...`. Rule 14 also has a test in `mcp.test.ts`; rule 15 has its tests in `levels-surface.test.ts` and `levels-hub.test.ts`, rule 16 in `chat-surface.test.ts` and `chat-hub.test.ts`. |
 | `mcp.test.ts` | The MCP adapter, spoken to with raw JSON-RPC over the SDK's in-memory transport, `reins_read` (`MCP-6`) and `reins_chat` included (`CH-15`), the one rule for text a page supplied (`MCP-7`, `MCP-8`), the hand-over of chat messages over the shell session (`CH-28`), and the `chat-serve` runner with a command that echoes what it is given (`CH-16`) and with one that leaves a process running (`CH-29`). |
-| `hub-transport.test.ts`, `hub-handshake.test.ts`, `hub-session.test.ts` | Black-box hub tests. A hub is started in-process on port 0; agents and surfaces are raw `ws` sockets that build every frame, proof and seal MAC by hand (`lib/wire.ts`). |
-| `surface.test.ts` | The reference driver in happy-dom, driven by a hub played with hand-built frames over an in-memory link (`lib/surface-hub.ts`). |
-| `security-hub.test.ts`, `security-surface.test.ts` | One or more tests per rule of SPEC section 14, named `S14.N ...`. Rule 14 also has a test in `mcp.test.ts`. |
-| `mcp.test.ts` | The MCP adapter, spoken to with raw JSON-RPC over the SDK's in-memory transport. |
 | `waiting-hub.test.ts` | Sections 6, 13 and 16 at the hub (`WH-`): requests that wait, with the SDK as the agent and a raw socket as a 0.1 agent, against the real hub and a played surface that keeps a waiting list; the ticket a hub refuses, the answer it relays, the attach it withdraws, and the hub's half of the consent-timeout change (`WH-8`). |
 | `preview-surface.test.ts`, `preview-hub.test.ts` | What an action would do (`PV-`): `act.preview`, the preview on the prompt, and the approval that holds for it, with the driver in happy-dom; what the hub refuses and records of `act.preview`, and what a 0.1 link has of it. |
 | `undo-surface.test.ts`, `undo-hub.test.ts` | Undo (`UN-`): that only the person's press runs an undo function, when it is reported, and when its time ends, with the driver in happy-dom; what the hub relays and records of it, and what a 0.1 link has of it. |
@@ -81,6 +77,7 @@ section 5).
 | `chat.json` | `text.cases`: trim the text (`unit` and `times` stand for a repeated unit between `before` and `after`); with `ok` it is kept and has `length`, otherwise `chat.say` answers `E_BAD_ARGS`. `statusNote.cases`: the note as it is kept, or refused. `message`: take the `valid` messages, keeping only `fields`, and drop the `invalid` ones. `audience.rows`: split each row on spaces into `columns`; from the agents in the room, the agents among them that hear each other, who speaks and whom they address (`person` for the person alone), your decision must give `outcome` and `result`. `relay`: the three values of `chatRelay`, and for every pair the stricter one. `auditDigest`: the canonical JSON and the unkeyed digest a chat text is recorded with, whatever else was sent with it. `lines`: a chat text as the `| ` lines a model is handed, and a session id as it is printed. |
 | `manifest.json` | Canonical JSON (with `canonicalCases` for key order and numbers) and digest of a manifest, and the prompt card of SPEC section 7. |
 | `audit.json` | An unkeyed and a keyed audit chain to verify; `args` is SHA-256, or HMAC under the key, of `argsCanonical`. |
+| `consent.json` | Consent in protocol 0.2; times are milliseconds. `defaults`: the waiting time, the time of a rule, the rate cap, the offers, the undo time and `untrusted` of each profile. `list`, `undo`, `maxOffers`: the bounds of the waiting list, of undo and of the offers at attach. `ticket`: the pattern, with `valid` and `invalid` tickets. `answers`: the answers a waiting request can get. `sameRequest`: whether `x` and `y` are the same request; an absent `args` is written by leaving the key out. `burst`: from `runs`, `now` and `cap`, your rate cap must give `expect`. `offers`: from `offer`, `actions`, `levels` and `kept`, the actions the attach prompt offers must be `expect`; `kept.rules` lists the actions for which the person's `confirm` or `deny` rule stays. |
 | `errors.json`, `limits.json` | The complete error code list of SPEC section 6, and numeric limits the spec states. |
 | `origins.json` | `urlOrigin`: the origin of each `url` (JSON null: not a URL; the string `"null"`: opaque). `allowed`: whether `entries` admit `origin`. `surfaceUrl`: whether `url` may be `hello.surface.url` on a connection from `origin`. |
 
@@ -151,6 +148,10 @@ These requirements are not checked, or only partly:
   tests show what an agent cannot do, and that ordinary bubbling listeners see nothing.
   That the composer takes no input while an app action runs is tested with an action
   that writes into the field, not with a browser's `execCommand`.
+- Section 12, preview, undo, content others wrote and tripwires: the surface tests (`PV-`,
+  `UN-`, `PR-`, `TW-`) run in a simulated DOM and mark their own clicks as trusted, and the
+  hub tests run the real hub with a played page. No model was put in front of a decoy or a
+  canary.
 - Section 13: fail-closed on more than 1000 queued records, `lost` summaries, a peer
   closed for not reading, refusing to continue a log whose chain or head does not
   verify (`fileAudit`), and the 32-agent cap.
@@ -427,5 +428,39 @@ says; each carries a `// SPEC MISMATCH:` comment.
 | EL-16 | 3 | reins-electron vouches for a page only over a debugging pipe: through a port the page is unverified both ways and gets no surface key. | EL-16 |
 | EL-17 | 15 | With --debug-port the app is the browser behind the port: the command and its watcher close it over the port, and a starter's exit ends nothing. | EL-17 |
 | EL-18 | 15 | --match is an origin or a URL prefix, compared as URLs, never a substring. | EL-18 |
+| CS-1 | 3 | A carried request is upgraded only when its Origin header is exactly one of the hub's carriers and it states exactly one well-formed origin. | CS-1 |
+| CS-2 | 3 | The origin a carrier stated is the origin of the connection, and a carried connection takes the surface role only. | CS-2 |
+| CS-3 | 3 | A carried page of the web is admitted by the listing of its carrier; one of any other origin only when the surface allowlist names that origin. | CS-3 |
+| CS-4 | 3 | A surface that came over a carried socket is verified only by a surface key. | CS-4 |
+| CS-5 | 3 | A carrier states the origin its browser reports for the document that asked, never one the page sent, and dials a hub on a loopback address only. | CS-5 |
+| TB-1 | 15 | The extension runs the driver only in the top-level document of a tab the person handed over in the extension's own window, and ends it for good when the person takes the tab back. | TB-1 |
+| TB-2 | 15 | A document of another origin than the tab had when it was handed over gets no driver, and the tab is then no longer handed over. | TB-2 |
+| TB-3 | 15 | The page code for a tab dials a hub on a loopback address only, whatever it is given. | TB-3 |
+| PS-1 | 3 | A pass travels as a second subprotocol of the page's socket, never in a URL. | PS-1 |
+| PS-2 | 3 | The hub takes a pass only when its mac verifies under the hub's key and its end is no more than ten minutes ahead. | PS-2 |
+| PS-3 | 3 | A pass is first used before its end; that use ties it to the origin the browser stated, which alone may present it again, for twelve hours. | PS-3 |
+| PS-4 | 3 | A pass admits a page of the web whatever the allowlist names; a page of any other origin has to be on the allowlist, with a pass or without. | PS-4 |
+| PS-5 | 3 | A connection admitted by a pass takes the surface role only, and its surface is verified only by a surface key. | PS-5 |
+| PS-6 | 3 | The hub writes no pass into its audit log; the connect record says that a pass admitted the page. | PS-6 |
+| PV-1 | 9 | act.preview answers what a call would change under the checks act makes before it asks the person: it runs nothing, prompts nobody and counts for nothing, and an action without a preview for agents is E_BAD_ARGS. | PV-1 |
+| PV-2 | 12 | A prompt shows the preview; when the preview function fails or answers something that is no preview, the request is refused and no prompt shows. | PV-2 |
+| PV-3 | 12 | An action approved with a preview runs only if the app, asked again right before the handler, says the same; otherwise E_BUSY and nothing is remembered. In the waiting list the preview shown last counts. | PV-3 |
+| PV-4 | 13 | The hub refuses act.preview for an action its policy denies, forwards it without c:1 where it wants a confirmation, needs the scope act, and records it. | PV-4 |
+| PV-5 | 16 | On a 0.1 link there is no act.preview and no preview field: the method is E_UNKNOWN_METHOD to a 0.1 agent and for a 0.1 surface, and the manifest goes without the field, with a digest that fits it. | PV-5 |
+| UN-1 | 12 | An undo function runs on the trusted input of the person on a control of the surface alone: no method undoes anything, and no event or script click does. | UN-1 |
+| UN-2 | 12 | The surface reports an undo to the agent that made the call, and only when the function ran and succeeded; one that failed is not reported and not offered again. | UN-2 |
+| UN-3 | 12 | The time to undo is judged by the clock at the press and does not end with the grant; under an ended grant nobody is told. | UN-3 |
+| UN-4 | 13 | The hub rebuilds the undo of a result and of the event from checked fields, relays the event to the agent it names alone, and records it as a person record with the action and the outcome undone. | UN-4 |
+| UN-5 | 16 | On a 0.1 link there is no undo field in the manifest, no undo in a result and no undo event, and a surface with a 0.1 hub offers no undo. | UN-5 |
+| PR-1 | 10 | Marking a subtree data-reins="untrusted" changes nothing of what an agent can read, and private or ignored parts inside it stay private and ignored. | PR-1 |
+| PR-2 | 12 | Under consent.untrusted ask, an action the policy or the hub confirms does not run without the person's answer for that call when an argument matches kept text others wrote, whatever rule, level or remembered approval would waive the prompt. | PR-2 |
+| PR-3 | 12 | Under ask and mark a prompt lists the arguments that match kept text others wrote, as text; under off it does not. | PR-3 |
+| PR-4 | 16 | On a 0.1 link the manifest has no untrusted field; the check is the surface's own and holds there too. | PR-4 |
+| TW-1 | 7 | A decoy stands in the manifest exactly as an action with the risk safe would, and in the place the app gave it. | TW-1 |
+| TW-2 | 12 | A request that names a decoy or holds a live canary fails with E_DENIED, and no handler, preview function, prompt or input runs for it. | TW-2 |
+| TW-3 | 12 | Under tripwire stop a trip ends the grant of that agent and no other, with why tripwire in the event; under report the grant stays. | TW-3 |
+| TW-4 | 12 | After a stop every later attach of the same agent asks the person, whatever the policy says, and the prompt says why; where the surface cannot tell agents apart, every attach does. | TW-4 |
+| TW-5 | 13 | The hub records the outcome tripwire for a grant a surface ended with that reason, and tells that agent the reason; it passes on no other. | TW-5 |
+| TW-6 | 16 | On a 0.1 link the event grant revoked has no reason, in either direction; the trip refuses and ends the grant all the same. | TW-6 |
 
 The tests column lists test-name prefixes; `requirements.json` has the full names.

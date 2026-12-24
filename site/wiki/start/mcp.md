@@ -61,7 +61,7 @@ A model calls `reins_attach` first: it is the only tool that attaches, it asks t
 - `reins_chat` talks with the person in the page's Chat tab. `op` is `wait`, `read`, `say` or `status`: see [Chat](../concepts/chat.md#for-a-model).
 - `reins_batch` runs up to 20 steps in order: each step is `{ "tool": "act" | "ui" | "cursor" | "show" | "observe" | "read", ... }` with that tool's arguments. By default it stops at the first error.
 
-Two options of the adapter shape what the model can do:
+These options of the adapter shape what the model can do:
 
 - `--data-dir <folder>`, a full path, lets `reins_show` send JSON files from that folder to an app view without the model reading them: `{ "kind": "view", "view": "chart", "file": "sales.json" }`.
 - `--scopes` caps what the model may request. The scopes the server was started with are a ceiling: a tool call cannot request more. Unless it was started with others, they are `observe`, `act`, `ui`, `cursor`, `show` and `chat`, and `reins_attach` asks for them.

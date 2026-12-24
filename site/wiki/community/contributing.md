@@ -18,7 +18,7 @@ Node 22 or newer.
 
 <!-- @code file="README.md" under="Develop" n="1" has="npm run test:conformance" -->
 
-CI runs all of these on Ubuntu and Windows. Tests run against the package sources, so no build is needed before `npm test`.
+CI runs the build, `test:package`, `test:conformance` and `npm test` on Ubuntu and Windows. The opt-in checks are run by hand. Tests run against the package sources, so no build is needed before `npm test`.
 
 ## What the checks expect of a change
 
@@ -29,7 +29,7 @@ The repository is strict about a few things, and a pull request passes more easi
 - **The vectors are regenerated, not edited.** `node conformance/tools/make-vectors.mjs --check` exits 1 if a vector file would change.
 - **The published package is tested as installed.** `npm run test:package` packs the package, installs it into an empty project, imports it and type-checks against it. The commands the README hands out are run against the installed tarball.
 - **Security fixes come with a regression test.**
-- **A real Electron is opt-in.** `npm run test:electron` runs the Electron checks after `npm install` in `examples/electron`. It is not part of `npm test`, and the repository never installs Electron by itself.
+- **A real Electron is opt-in.** `npm run test:electron` runs the Electron checks after `npm install` in `examples/electron`. It is not part of `npm test`, and the repository never installs Electron by itself. `npm run test:tab`, which runs the extension, pasted code and loaders in a Chromium it finds on the machine, is opt-in as well.
 
 A change to the wire format is a protocol change: see [How to propose a protocol change](protocol-changes.md).
 
@@ -69,7 +69,7 @@ order: 45
 <!-- @cli name="reins-hub" -->
 ```
 
-The wiki pages on chat and on Electron lean on `docs/CHAT.md`, `docs/ELECTRON.md` and the READMEs under `integrations/`, which the site also renders in full. Change the text there and the site follows.
+The wiki pages on chat, Electron, any tab, WebMCP tools, the safeguards and the comparison lean on `docs/CHAT.md`, `docs/ELECTRON.md`, `docs/TAB.md`, `docs/WEBMCP.md`, `docs/SAFEGUARDS.md`, `docs/COMPARISON.md` and the READMEs under `integrations/`, which the site also renders in full. Change the text there and the site follows.
 
 - Raw HTML in Markdown is not rendered. Callouts are GitHub's: a block quote that starts with `[!NOTE]`, `[!TIP]` or `[!WARNING]`.
 

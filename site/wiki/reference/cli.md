@@ -23,7 +23,8 @@ The loopback WebSocket hub.
 
 <!-- @cli name="reins-hub" -->
 
-- **Profiles and origins.** `guarded` and `kiosk` need at least one `--allow-origin`. `open` admits `http://localhost:*` and `http://127.0.0.1:*` when none is given. An origin entry is an exact origin, `scheme://host:*` for any port, or `*`.
+- **Profiles and origins.** `guarded` and `kiosk` need at least one `--allow-origin`, `--allow-extension` or `--allow-paste`. `open` admits `http://localhost:*` and `http://127.0.0.1:*` when none is given. An origin entry is an exact origin, `scheme://host:*` for any port, or `*`.
+- **Tabs that were not built for Reins.** `--allow-extension <id>` takes the tabs that browser extension hands over, and `--allow-paste` takes pages that carry a pass from `reins-tab`. See [Any tab](../guides/any-tab.md).
 - **The token.** With no agent configured the hub creates one credential (`kid` `default`) and writes the secret to the token file, by default `.reins/token`. The hub prints file paths, never secrets.
 - **Secret files.** A secret file that does not exist is created with a random key. An existing one is refused on POSIX if group or others have any permission on it, and restricted again at start on Windows. A failure to restrict stops the hub.
 - **Surface keys.** `--surface-key <appId>=<path>` once per app; `--require-key` refuses every surface without one. See [Surface keys](../guides/surface-keys.md).
@@ -90,4 +91,4 @@ What the command prints for a pipe (the code, the loader, a folder) goes to stan
 
 ## In a checkout of the repository
 
-The repository's `package.json` has scripts for the demo: `npm run demo:hub` (a hub with the open profile, a surface key for the demo app and a keyed audit log under `.reins/`), `npm run demo` (the demo page) and `npm run demo:agent` (the scripted agent). See the [Quickstart](../start/quickstart.md).
+The repository's `package.json` has scripts for the demo: `npm run demo:hub` (a hub with the open profile, a surface key for the demo app and a keyed audit log under `.reins/`), `npm run demo` (the demo page) and `npm run demo:agent` (the scripted agent). See the [Quickstart](../start/quickstart.md). Two examples run in one tab without a hub: `npm run demo:webmcp` ([WebMCP tools](../guides/webmcp.md#try-it)) and `npm run demo:safeguards` ([Safeguards](../guides/safeguards.md#try-it)).

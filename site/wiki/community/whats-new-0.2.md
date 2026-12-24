@@ -15,6 +15,14 @@ The text below is the entry for 0.2.0 of the repository's [changelog](/CHANGELOG
 
 <!-- @section file="CHANGELOG.md" under="0.2.0" level="3" has="E_WAITING" -->
 
+## Added since 0.2.0
+
+The [changelog](/CHANGELOG.md#unreleased) lists three additions as unreleased. The protocol is still 0.2, and [Protocol versions](../reference/protocol-versions.md#added-to-02-later) says what a peer without them does.
+
+- [Any tab](../guides/any-tab.md): a page that was not built for Reins becomes a surface, by a browser extension, pasted code or a loader.
+- [Safeguards](../guides/safeguards.md): preview, provenance, undo and tripwires.
+- [WebMCP tools](../guides/webmcp.md): the tools a page registered through WebMCP run as Reins actions.
+
 ## Where to read on
 
 | What changed | Where it is explained |

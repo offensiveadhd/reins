@@ -6,7 +6,9 @@ order: 50
 
 **Activity.** The tab of the panel that lists the last 50 commands: time, agent, method or action name, outcome, and what let an action run. Never arguments, results or page text. See [Permission levels](../concepts/permission-levels.md#activity).
 
-**Adopt.** To drive an Electron app you did not write: `reins-electron` loads the driver into its window through the app's debugging connection and carries its frames. An attached agent can then press anything in that window. See [Adopt an Electron app](../guides/adopting-an-electron-app.md).
+**Adopt.** To drive an Electron app you did not write: `reins-electron` loads the driver into its window through the app's debugging connection and carries its frames. An attached agent can then press anything in that window. See [Adopt an Electron app](../guides/adopting-an-electron-app.md). For WebMCP, to declare the tools a page registered as Reins actions. See [WebMCP tools](../guides/webmcp.md).
+
+**Any tab.** A page that was not built for Reins, driven in a tab the person handed over with the browser extension, pasted code or a loader. See [Any tab](../guides/any-tab.md).
 
 **App origin.** The origin of a page on an app's own scheme, written `app://name`. `*` in an origin list does not cover it, nor `file://` or `null`: each has to be named. See [Handshake, authentication and sealed sessions](../concepts/handshake.md#origins).
 
@@ -32,7 +34,7 @@ order: 50
 
 **Confirm step.** The second step the panel shows before anything that lets an agent do more: it names the agent and what stops asking, and its button waits 500 ms. See [Permission levels](../concepts/permission-levels.md#loosening-takes-two-steps).
 
-**Consent prompt.** The card the driver shows when policy answers `confirm`, for an attach or a sensitive action, with Deny, Allow and, for an action, Always allow. See [Consent](../concepts/consent.md).
+**Consent prompt.** The card the driver shows when policy answers `confirm`, for an attach or a sensitive action, with Deny and Allow, Later where the request can wait, and Always allow where an action may have that rule. See [Consent](../concepts/consent.md).
 
 **Credential.** What an agent authenticates with: a key id (`kid`), a key, and optional caps on scopes, origins and sessions. See [Handshake, authentication and sealed sessions](../concepts/handshake.md#agents).
 
@@ -75,6 +77,8 @@ order: 50
 **Overlay.** The indicator, the panel and the prompts: the driver's own controls, in a closed shadow root in the browser's top layer, taking only the person's own input.
 
 **Panel.** What the indicator's text opens, for the person alone: the tabs Permissions, Activity and Chat. See [Permission levels](../concepts/permission-levels.md#the-panel).
+
+**Pass.** A short signed text in the code `reins-tab` prints, for which a hub started with `--allow-paste` admits the page. It has to be used within ten minutes, and works for the one site it was pasted into. See [Any tab](../guides/any-tab.md#pasted-code).
 
 **Pointer stream.** A binary channel for live cursor trajectories, with credit-based flow control. See [Cursor and the pointer stream](../concepts/cursor-and-pointer-stream.md#the-pointer-stream).
 

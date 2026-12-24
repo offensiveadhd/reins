@@ -20,6 +20,12 @@ The samples assume a driver made with `createDriver()`, as in
 [Make an app drivable](../README.md#make-an-app-drivable). Actions are declared before
 `driver.connect()`.
 
+**An agent or a hub on protocol 0.1.** An agent on 0.1 sees no `[preview]`, `[undo]` or
+`[untrusted]`, gets `E_UNKNOWN_METHOD` for `act.preview`, hears nothing of an undo, and is told of
+a tripwire as of any revoked grant. The person's cards and Undo work as described, and the hub
+records the undo. With a hub on 0.1 there is no undo and no `act.preview`, and the reason
+`tripwire` is not sent.
+
 ## Preview: what a call would change
 
 1. Pass a `preview` function as the third argument of `driver.action()`. It gets the arguments
@@ -47,9 +53,10 @@ The samples assume a driver made with `createDriver()`, as in
    );
    ```
 
-2. Let the function read and change nothing. It is called for the card, again right before the
-   handler runs, and whenever an agent asks, so it should answer from the state of the app. A
-   clock or a counter in the answer makes every approval fail.
+2. Let the function read and change nothing. It is called for the card, when the person opens a
+   waiting request with Review, again right before the handler runs, and whenever an agent asks,
+   so it should answer from the state of the app. A clock or a counter in the answer makes every
+   approval fail.
 3. Throw a `ReinsError` from it to refuse a call that makes no sense. The person is then not
    asked at all.
 4. Set `previewFor: 'person'` next to `preview` when only the person should see it.
@@ -65,7 +72,8 @@ an approval sets no rule.
 
 **What the agent gets.** The prompt card marks the action `[preview]`. The agent can ask first
 with `handle.preview(action, args)` in the SDK, `dry: true` for the tool `reins_act`, or the
-method `act.preview` on the wire. Nothing runs and nobody is asked.
+method `act.preview` on the wire. Nothing runs and nobody is asked. The request counts toward the
+rate of the scope `act`, and the hub records it where it keeps an audit log.
 
 ```js
 const p = await page.preview('payout.send', { iban, amount: 500 }); // { summary, changes }
@@ -78,7 +86,8 @@ const p = await page.preview('payout.send', { iban, amount: 500 }); // { summary
   approval does) computes no preview and is held to none.
 - A summary has at most 200 characters. There are at most 8 changes, with labels of 60
   characters and values of 120. An answer beyond that is an error, and the function has 10
-  seconds.
+  seconds. In both cases the agent gets `E_INTERNAL` and nothing runs. A request that is opened
+  with Review stays in the list instead.
 
 ## Provenance: where a value also stands
 
@@ -114,7 +123,9 @@ iban: this value also appears in “a customer review”.
 
 A whole value counts when it has at least 6 characters. Inside a longer value, the driver looks
 for mail addresses, links, numbers of at least 7 digits, and codes of at least 10 letters and
-digits. Case, spacing and the separators in numbers and codes make no difference.
+digits, with at least 4 digits and 2 letters among them. A value passed as a number is compared
+when it is an integer of at least 7 digits. Case, spacing and the separators in numbers and codes
+make no difference.
 
 Under `ask`, such a call asks even where a rule, the level `auto` or `bypass`, or a remembered
 approval would let it run. The card says why it came up, offers no "Always allow", and Allow is
@@ -134,6 +145,10 @@ handler gets the matches as `borrowed`.
 - An action the policy allows without a prompt runs as before, also with a value from a review.
 - What is kept is bounded: 32 marked parts of one answer, 8192 characters of each, 65 536
   characters for a grant. Someone who writes enough text can push their own out of that window.
+- What is compared is bounded too: the first 40 values of a call, down to 4 levels, and the first
+  4000 characters of each. A card lists at most 8 matches.
+- State, the page's title, values of form controls and names that come from attributes are not
+  kept. A review the app publishes with `driver.state()` is therefore not compared.
 
 A card without such a line therefore does not say that the arguments are safe. The
 [security model](SECURITY.md#threats-and-what-stops-them) has this as T106.
@@ -166,8 +181,9 @@ can be undone. The page then says whether the undo worked.
 **What the agent gets.** The prompt card marks the action `[undo]`. The result of the call
 carries `undo: {id, ms}`, which the SDK hands to `onUndo` and the MCP tools say in a line. When
 the person pressed Undo and it worked, that agent gets the event `user` with `kind: 'undo'`,
-and the hub writes an audit record with the outcome `undone`. No method lets an agent undo
-anything.
+and the hub writes an audit record with the outcome `undone`, where it keeps a log. Both need the
+grant of that call to be live: an undo after Stop, or after the agent left, still runs, and
+neither the agent nor the hub is told. No method lets an agent undo anything.
 
 ```js
 page.on('undo', ({ action, id }) => console.log(`the person took back ${action}`));
@@ -217,12 +233,13 @@ await page.act('order.place', {}, { onUndo: ({ ms }) => console.log(`can be undo
 4. Leave `policy.tripwire` at `stop`. With `report` the call is still refused and reported, and
    the agent keeps its access.
 
-**What trips.** A decoy trips when an agent calls it or asks for its preview, whatever the
-arguments are. A canary trips when it stands anywhere in what the agent sends to this page,
-whatever the method: the arguments of an action, typed text, a chat message, a toast, an address
-to go to, or the reason and the agent name of a new attach. The 12 characters after `RK-` are
-enough, and case, spacing, separators and invisible characters make no difference. The latest 16
-canaries of a page count.
+**What trips.** A decoy trips when an agent calls it, whatever the arguments are, or sends
+`act.preview` for it on the wire. The SDK and `dry: true` refuse that preview themselves, since a
+decoy declares none, and then nothing trips. A canary trips when it stands anywhere in what the
+agent sends to this page, whatever the method: the arguments of an action, typed text, a chat
+message, a toast, an address to go to, or the reason and the agent name of a new attach. The 12
+characters after `RK-` are enough, and case, spacing, separators and invisible characters make no
+difference. The latest 16 canaries of a page count.
 
 **What the person sees.** A notice that stays for 60 seconds or until it is closed:
 
@@ -235,11 +252,11 @@ page asks for`. The Activity tab keeps an entry, `Decoy used: customers.export` 
 passed on:` with the action or method, and none of the agent's own words.
 
 For as long as the page stays open, the page asks before that agent attaches again, even where the
-policy says `allow`. The card says `A tripwire on this page stopped this agent earlier: it did
-what only text planted in the page asks for.` The page knows the agent by its credential at a hub
-it verified. Without that it asks for every agent, and the card says it cannot tell whether this
-is the one. Decoys are not listed on the card or in the panel, where they would look like actions
-to allow.
+policy says `allow`. The card says `A tripwire on this page stopped this agent earlier: it did what
+only text planted in the page asks for. Text on a page can steer it.` The page knows the agent by
+its credential at a hub it verified. Without that it asks for every agent, and the card says it
+cannot tell whether this is the one. Decoys are not listed on the card or in the panel, where they
+would look like actions to allow.
 
 **What the agent gets.** A decoy stands in the manifest and on the prompt card as a `safe`
 action, with nothing that says it is a decoy. The request that trips is refused with `E_DENIED`

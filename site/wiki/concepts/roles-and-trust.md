@@ -10,7 +10,7 @@ order: 10
 
 - **Surface**: a web page that embeds the driver. It dials out to the hub, because a tab cannot listen.
 - **Agent**: an AI harness, or an assistant running in another tab or in the same page.
-- **Hub**: the broker both connect to. It authenticates peers, issues grants, enforces the hub policy and rate limits, routes requests and keeps the audit log.
+- **Hub**: the broker both connect to. It authenticates peers, issues grants, enforces the hub policy and rate limits, routes requests and, when it is started with one, keeps the audit log.
 
 The broker is transport-agnostic: the hub process binds it to WebSocket, a page can bind it to in-memory links. That is why Reins runs in two shapes with one protocol: [with a hub](../start/drive-from-node.md), or [in the tab](../start/in-tab.md).
 

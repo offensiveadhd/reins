@@ -44,7 +44,7 @@ A hub writes it when it starts, and so does `npx --no -- reins-tools setup` in a
 
 ### The hub does not start
 
-- `profile guarded needs at least one --allow-origin <origin>`: only the `open` profile has default origins. Name the origin of your page.
+- `profile guarded needs at least one --allow-origin <origin>, --allow-extension <id> or --allow-paste ...`: only the `open` profile has default origins. Name the origin of your page, or for a tab that was not built for Reins see [Any tab](any-tab.md).
 - `invalid configuration ...`: the configuration file has a field of the wrong type, a key shorter than 32 characters, or a limit that is not a positive number.
 - A secret file is refused: on POSIX the hub refuses an existing token, key or audit file if group or others have any permission on it. Restrict the file to your account. A failure to restrict a secret stops the hub.
 - The audit log is refused: its chain or its head does not verify, a line is longer than 1 MiB, or the last line is incomplete. The hub does not continue a log it cannot vouch for.
@@ -159,7 +159,7 @@ No such surface id, or a surface the credential may not attach to. The two cases
 
 ### E_NOT_ATTACHED
 
-No live grant for this surface. The agent never attached, the person pressed Stop, the grant expired or went idle, or the page reloaded.
+No live grant for this surface. The agent never attached, the person pressed Stop, the grant expired or went idle, a [tripwire](safeguards.md#set-a-tripwire) ended it, or the page reloaded.
 
 **What to do.** Attach again. With the MCP adapter and the shell tools, call `reins_attach`: it is the only tool that attaches. After Stop, the page asks the person before any new attach until it is reloaded.
 
@@ -173,7 +173,7 @@ The grant lacks the method's scope, the person switched that scope off, or no re
 
 ### E_DENIED
 
-Policy says no. An action whose risk tier or override is `deny`, at the page or at the hub, an attach under `attach: deny`, synthetic input aimed at a private field, a navigation outside `policy.nav` or on a page that is not `http(s)`, raw coordinates or a pointer stream where `policy.coordinates` is off, a `chat.say` to another agent while no agent hears the speaker, a manifest that does not match its pin, or a driver that was asked to connect inside a frame. No level the person sets relaxes a `deny`.
+Policy says no. An action whose risk tier or override is `deny`, at the page or at the hub, an attach under `attach: deny`, synthetic input aimed at a private field, a navigation outside `policy.nav` or on a page that is not `http(s)`, raw coordinates or a pointer stream where `policy.coordinates` is off, a `chat.say` to another agent while no agent hears the speaker, a manifest that does not match its pin, a driver that was asked to connect inside a frame, or a request that used a decoy or passed on a canary ([Safeguards](safeguards.md#set-a-tripwire)). No level the person sets relaxes a `deny`.
 
 **What to do.** Do not retry: the answer will not change. Tell the person what could not be done. If you own the app and the denial is wrong, change the action's risk tier or the policy.
 
@@ -205,7 +205,7 @@ A rate or admission limit, or a consent cool-off: too many requests per second i
 
 ### E_BUSY
 
-A capacity, a pending attach or consent prompt, a permission that changed while the request waited, or a peer that does not read: another attach by the same credential is in flight, a consent prompt is showing or queued on the page, the page already holds 32 grants, the hub is full (64 surfaces, 32 agents, 4 sessions per credential, 8 streams per agent), 16 handshakes are already pending, or the hub already keeps 3 tickets of this session on this surface or 16 in all, so a request that waited gets `E_BUSY` instead of a ticket.
+A capacity, a pending attach or consent prompt, a permission that changed while the request waited, or a peer that does not read: another attach by the same credential is in flight, a consent prompt is showing or queued on the page, the page already holds 32 grants, the hub is full (64 surfaces, 32 agents, 4 sessions per credential, 8 streams per agent), 16 handshakes are already pending, or the hub already keeps 3 tickets of this session on this surface or 16 in all, so a request that waited gets `E_BUSY` instead of a ticket. It is also the answer when the [preview](safeguards.md#say-what-a-call-would-change) of an action changed between the card and the run.
 
 **What to do.** Wait for the prompt to be answered, then retry. `chat.say` and `chat.status` answer `E_BUSY` while a prompt is up as well: nothing talks over a decision. An action that used to run without asking and now answers `E_BUSY` may ask when you send it again: the person tightened something meanwhile. If sessions are the problem, close the ones you do not use: a shell session ends with `stop`.
 
@@ -219,13 +219,13 @@ The method does not exist. An unknown method is answered before any parameter is
 
 ### E_BAD_ARGS
 
-Params fail validation: an unknown action, arguments that fail the action's schema (the message names the failing path), a property that was not declared, a target that takes no text, a label over 40 characters, params nested too deeply, or a `tk` that is not a ticket the hub keeps for this session, this surface and this request (unknown, used, lapsed, another agent's, or for another action: the message is the same for all of them).
+Params fail validation: an unknown action, arguments that fail the action's schema (the message names the failing path), a property that was not declared, a target that takes no text, a label over 40 characters, params nested too deeply, a [preview](safeguards.md#say-what-a-call-would-change) of an action that declares none, or a `tk` that is not a ticket the hub keeps for this session, this surface and this request (unknown, used, lapsed, another agent's, or for another action: the message is the same for all of them).
 
 **What to do.** Read the message, then the prompt card: it gives every action's signature. A model that gets `E_BAD_ARGS` can usually correct itself.
 
 ### E_NO_TARGET
 
-The target is not a live, exposed, enabled element, or is read-only: an unknown handle, an element that left the page, one that is hidden or not exposed, a disabled control, or a read-only field.
+The target is not a live, exposed, enabled element, or is read-only: an unknown handle, an element that left the page, one that is hidden or not exposed, a disabled control, or a read-only field. An action made from a [WebMCP tool](webmcp.md#tools-that-come-and-go) answers it while the page has withdrawn the tool.
 
 **What to do.** Observe again and use a handle from the new tree. Prefer semantic ids (`#cart.checkout`) to handles. Under the kiosk profile only annotated elements exist.
 

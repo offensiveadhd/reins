@@ -78,7 +78,8 @@ dist/                the built site (ignored by git)
    - every `wiki/<section>/<page>.md`;
    - the canonical documents, rendered from their real files and listed in
      `site.config.mjs`: `docs/SPEC.md`, `docs/SECURITY.md`, `docs/CHAT.md`,
-     `docs/ELECTRON.md`, `docs/TAB.md`, `conformance/README.md`, `CHANGELOG.md`, and the READMEs of
+     `docs/ELECTRON.md`, `docs/TAB.md`, `docs/WEBMCP.md`, `docs/SAFEGUARDS.md`,
+     `docs/COMPARISON.md`, `conformance/README.md`, `CHANGELOG.md`, and the READMEs of
      `integrations/claude-code`, `integrations/chat-serve` and `integrations/hermes-desktop`.
      A link to one of these files from any page becomes a link to its page on the site;
    - one page per file in `conformance/vectors/`, generated from the JSON.
@@ -239,57 +240,29 @@ preview it with `npm run preview -- --base /folder/`. In Git Bash on Windows, se
 
 ## Going live
 
-There are two ways, and which one applies depends on whether this repository is public.
+GitHub Actions publishes the site: `.github/workflows/pages.yml` builds the package and the
+site and deploys `site/dist` to GitHub Pages.
 
-### While this repository is private: a public repository that holds the build
+1. **Push to `main`.** A push that touches `site/**`, `docs/**`, `conformance/**` or
+   `integrations/**` starts the workflow.
+2. **Start it by hand after any other change the site shows**: Actions, "Pages", Run workflow.
+   The site also takes text from the root README, the demo's scripts from `examples/kiosk` and
+   the bundle from the packages, and a change to those alone does not start it.
+3. **Check** `https://reins.offensiveadhd.com/`, the playground, and `/sitemap.xml`.
 
-GitHub Pages serves a private repository only on a paid plan. Until then the site is
-published the way `lets.offensiveadhd.com` is: the built files sit at the root of the
-`main` branch of a public repository, `offensiveadhd/reins-site`, and Pages serves that
-branch.
+A build that fails deploys nothing.
 
-```sh
-cd site
-npm run build
-npm run publish-site -- --dry-run   # what would change
-npm run publish-site                # commit and push the build to offensiveadhd/reins-site
-```
+What the deployment rests on, each set once:
 
-`tools/publish.mjs` fetches the target into a temporary folder, replaces what is there with
-`dist/`, commits and pushes. It changes nothing in this repository and needs only git and
-push access to the target. Run it again after any change the site shows.
-
-Set up once, by the owner: a public repository `offensiveadhd/reins-site`, Settings, Pages,
-Source: **Deploy from a branch**, `main`, `/`; the custom domain comes from the `CNAME` file
-the build writes; and a DNS `CNAME` record for `reins` that points to
-`offensiveadhd.github.io`. Enforce HTTPS once GitHub has issued the certificate.
-
-While the repository is private, the "Edit this page on GitHub" links and the links into
-the source only work for people who can see it, and the `deploy` job of
-`.github/workflows/pages.yml` is skipped (the `build` job still runs and checks the site).
-
-### Once this repository is public: GitHub Actions
-
-1. **Merge** `site/` and `.github/workflows/pages.yml` into `main`.
-2. **Take the custom domain off `offensiveadhd/reins-site`** (or archive it): one domain
-   belongs to one Pages site.
-3. **Turn Pages on**: repository Settings, Pages, Build and deployment, Source: **GitHub
-   Actions**.
-4. **Set the custom domain**: in the same place, Custom domain: `reins.offensiveadhd.com`.
-   `site/CNAME` already holds the name, and the build copies it into the artifact.
-5. **DNS**: at the DNS provider of `offensiveadhd.com`, add a `CNAME` record for `reins`
-   that points to `offensiveadhd.github.io`.
-6. **Run the workflow**: Actions, "Pages", Run workflow (or push a change under `site/`,
-   `docs/` or `conformance/` to `main`).
-7. **Enforce HTTPS** in the Pages settings, once GitHub has issued the certificate.
-8. **Check** `https://reins.offensiveadhd.com/`, the playground, and `/sitemap.xml`.
-
-The workflow builds the package and the site and deploys `site/dist`. It runs on pushes to
-`main` that touch `site/**`, `docs/**`, `conformance/**` or `integrations/**`, and on manual
-dispatch. A change to the README, the examples or the packages alone does not start it,
-although the site takes text, the demo's scripts and the bundle from them: run it by hand
-after such a change.
+- **Pages**: repository Settings, Pages, Build and deployment, Source: **GitHub Actions**.
+- **The custom domain**: in the same place, `reins.offensiveadhd.com`. `site/CNAME` holds the
+  name too, and the build copies it into the artifact.
+- **DNS**: at the DNS provider of `offensiveadhd.com`, a `CNAME` record for `reins` that points
+  to `offensiveadhd.github.io`.
+- **Enforce HTTPS** in the Pages settings, once GitHub has issued the certificate.
 
 The build also writes `.nojekyll` into `dist/`. A deployment through GitHub Actions never
-runs Jekyll and leaves hidden files out of the artifact, so the file matters for the first
-way, where Pages serves a branch.
+runs Jekyll and leaves hidden files out of the artifact, so the file has no effect there.
+
+`tools/publish.mjs` and the `publish-site` script belong to an earlier setup, in which a
+separate public repository held the build, and are no longer part of going live.

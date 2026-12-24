@@ -28,7 +28,7 @@ export default {
   sections: [
     { id: 'start', title: 'Start', blurb: 'From nothing to a page an agent can drive.' },
     { id: 'concepts', title: 'Concepts', blurb: 'How the protocol works, one idea at a time: from the handshake to permission levels and chat.' },
-    { id: 'guides', title: 'Guides', blurb: 'Deploying, annotating, serving the chat, Electron, and fixing things.' },
+    { id: 'guides', title: 'Guides', blurb: 'Deploying, annotating, safeguards, WebMCP tools, any tab, serving the chat, Electron, and fixing things.' },
     { id: 'reference', title: 'Reference', blurb: 'Methods, events, codes, fields, commands and the canonical documents.' },
     { id: 'implementers', title: 'Implementers', blurb: 'Writing another implementation and proving it conforms.' },
     { id: 'community', title: 'Community', blurb: 'Contributing, proposing changes, reporting problems.' },
@@ -101,7 +101,7 @@ export default {
       slug: 'hermes-desktop-plugin',
       order: 76,
       navTitle: 'The Hermes Desktop plugin',
-      description: 'A Hermes Desktop plugin that makes the Hermes window a surface with three named actions. Built and statically checked, not run in Hermes. Rendered from integrations/hermes-desktop/README.md.',
+      description: 'A Hermes Desktop plugin that makes the Hermes window a surface with three named actions. Run once in a live Hermes Desktop, on Windows. Rendered from integrations/hermes-desktop/README.md.',
     },
     {
       source: 'conformance/README.md',

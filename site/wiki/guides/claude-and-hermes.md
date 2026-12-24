@@ -8,7 +8,7 @@ order: 74
 ## What was run, and what was not
 
 > [!IMPORTANT]
-> **Nothing on this page was run against Hermes Desktop or inside a Claude Code session, and no model was called.** The facts about Hermes were read from the Hermes source installed on the machine the guide was written on (Electron 44.10.2). Each step below says what was run in its place: the same commands against the example app, with shell sessions and stand-in commands where Claude and Hermes would be.
+> **One exchange on this page was run in a live Hermes Desktop.** On 22 November 2026, on Windows, the plugin was attached to a hub and an agent sent one `prompt.send`, Hermes's model did the task, and `reply.read` returned the answer. Nothing else here was run against Hermes Desktop, and nothing inside a Claude Code session. The facts about Hermes were read from the Hermes source installed on the machine the guide was written on (Electron 44.10.2). Each step below says what was run in its place: the same commands against the example app, with shell sessions and stand-in commands where Claude and Hermes would be.
 
 The marks are those of the [Electron guide](/docs/ELECTRON.md), and the tables on this page are taken from it. **Run** names the scenario of `npm run test:electron` that checks a step. **Not run** means it was written from source code, help texts and documentation and never tried against the real program.
 
@@ -48,7 +48,7 @@ What you would ask Claude, and the tools it would call:
 
 The Hermes window asks twice: for the attach, and for each `prompt.send`. `reply.read` answers the agent that sent the prompt, and nobody else: a second agent attached to the Hermes window, whatever it was granted, gets an empty reply, and there is no state to read it from.
 
-**What you and Claude see, in order.** You sit in Claude's window; the cards come up in the Hermes window. Each step is run against the stand-in for Hermes's SDK, and none with Hermes or Claude Code; the same waiting list, offer and card are run in a real Electron with the Notes example in place of Hermes (`waiting`).
+**What you and Claude see, in order.** You sit in Claude's window; the cards come up in the Hermes window. Each step is run against the stand-in for Hermes's SDK, and none with Claude Code. In the one live run the person allowed the attach and the prompt on their cards, and the reply was read; the same waiting list, offer and card are run in a real Electron with the Notes example in place of Hermes (`waiting`).
 
 <!-- @table file="docs/ELECTRON.md" under="6.1 With the Hermes Desktop plugin (recommended)" n="4" has="You miss the card" -->
 
@@ -163,7 +163,7 @@ Each agent then names its credential with `--kid` and `--token-file`, options of
 
 ## Not tested
 
-Hermes Desktop itself, in any way; a Claude Code session; any model; macOS and Linux; a packaged app. The full list, and every scenario of the check, is in [What was tested](/docs/ELECTRON.md#10-what-was-tested).
+Hermes Desktop itself, beyond that one run of the plugin (so not `prompt.draft`, the levels or the Chat tab there, nor adopting it); a Claude Code session; any other use of a model; macOS and Linux; a packaged app. The full list, and every scenario of the check, is in [What was tested](/docs/ELECTRON.md#10-what-was-tested).
 
 ## Further reading
 

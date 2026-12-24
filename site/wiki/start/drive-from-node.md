@@ -10,7 +10,7 @@ Start a hub in the project that installed the package:
 
 <!-- @code file="README.md" under="Drive it from an agent" n="1" has="reins-hub --profile guarded" -->
 
-`--allow-origin` names the origin of the page that may connect as a surface. The `guarded` and `kiosk` profiles need at least one; the `open` profile, meant for local development, admits `http://localhost:*` and `http://127.0.0.1:*` when none is given.
+`--allow-origin` names the origin of the page that may connect as a surface. The `guarded` and `kiosk` profiles need at least one, or `--allow-extension` or `--allow-paste` for [any tab](../guides/any-tab.md); the `open` profile, meant for local development, admits `http://localhost:*` and `http://127.0.0.1:*` when none is given.
 
 The hub prints where it listens, its profile, the origins it admits and the path of the token file. It prints file paths, never secrets. With no agent configured it creates one credential, `kid` `default`, and writes the secret to the token file, `.reins/token` in the folder it was started in.
 
@@ -89,7 +89,7 @@ try {
 }
 ```
 
-The codes are listed in [Error codes](../reference/error-codes.md), and [Troubleshooting](../guides/troubleshooting.md) says what causes each and what to do. Three are worth knowing from the start:
+The codes are listed in [Error codes](../reference/error-codes.md), and [Troubleshooting](../guides/troubleshooting.md) says what causes each and what to do. Five are worth knowing from the start:
 
 - `E_PAUSED`: the person paused control. Reading still works; wait and try again.
 - `E_CONSENT`: the person refused, or blocked the action in the panel. After a refusal on a prompt the same request is answered `E_RATE` for a while, a cool-off that doubles with each further refusal.

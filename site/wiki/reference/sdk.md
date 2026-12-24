@@ -83,11 +83,27 @@ It returns a server of the MCP TypeScript SDK; connect it to a transport yoursel
 
 ## Electron
 
-`@offensiveadhd/reins/electron` for the main process, `/electron/bridge` for a preload of your own, `/electron/renderer` for the page, and `/electron/adopt` for adopting an app that was not built for Reins. Nothing in the package imports `electron`.
+`@offensiveadhd/reins/electron` for the main process, `/electron/bridge` for a preload of your own, `/electron/renderer` for the page, `/electron/adopt` for adopting an app that was not built for Reins, and `/electron/page` for the page half of an adoption. Nothing in the package imports `electron`.
 
 <!-- @code file="docs/SPEC.md" under="@reins/electron" n="1" has="reinsMain(options" -->
 
 Guides: [Electron: build Reins into your app](../guides/electron.md), [Adopt an Electron app](../guides/adopting-an-electron-app.md).
+
+## WebMCP tools
+
+`@offensiveadhd/reins/webmcp`. Browser only. Call `installModelContext()` before the page registers its tools, and `adoptWebMcp(driver)` after that and before `driver.connect()`.
+
+<!-- @code file="docs/SPEC.md" under="WebMCP tools" n="1" has="adoptWebMcp" -->
+
+Guide: [WebMCP tools](../guides/webmcp.md).
+
+## Any tab
+
+`@offensiveadhd/reins/tab`. Node only: the texts to paste, the loader, and where the browser extension is. The `reins-tab` command prints the same.
+
+<!-- @code file="docs/SPEC.md" under="@reins/tab" n="1" has="pasteCode" -->
+
+Guide: [Any tab](../guides/any-tab.md).
 
 ## The core
 
