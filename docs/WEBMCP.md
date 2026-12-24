@@ -162,7 +162,9 @@ the rule and removes it ([permission levels](../README.md#permission-levels)).
 rewritten: `bookFlight` becomes `book_flight`, `search-web` becomes `search_web` and
 `cart.addItem` becomes `cart.add_item`. `options.prefix: 'webmcp'` puts every tool under
 `webmcp.`, which keeps them apart from actions the app declares itself. A tool whose name
-is taken by an action of the app is left out and reported.
+is taken by an action of the app is left out and reported. A part of a name that would start with
+a digit or `_` gets `t_` in front. A tool whose name still gives no action name of at most 64
+characters is left out too, and so is one that no longer fits the manifest.
 
 **Arguments.** Reins checks the arguments of every call against the schema in the manifest
 before a handler runs, and it uses a small schema language of its own for that (section 7).
@@ -171,12 +173,12 @@ The JSON Schema of a tool is translated:
 | In the tool's JSON Schema | In the action's schema |
 |---|---|
 | `type`, `properties`, `required`, `items`, `enum` of strings, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`, `description` | kept |
-| `const`, and `oneOf` or `anyOf` made of string constants | an `enum` |
+| `const`, and `oneOf` or `anyOf` made of string constants | an `enum`. A `const` that is no string is dropped and listed in `notes`, where a `type` stands beside it |
 | `title`, `default`, `examples`, `$schema`, `$id`, `$comment`, `deprecated` | dropped, since they say nothing about the value |
-| `format`, `multipleOf`, `exclusiveMinimum`, `exclusiveMaximum`, `uniqueItems`, an `enum` of numbers, a `pattern` that is no Unicode regular expression | dropped and listed in `notes`, so the tool has to check them itself |
+| `format`, `multipleOf`, `exclusiveMinimum`, `exclusiveMaximum`, `uniqueItems`, an `enum` of numbers, a `pattern` that is no Unicode regular expression | dropped and listed in `notes`, so the tool has to check them itself. The same goes for `minProperties`, `maxProperties`, `dependentRequired` and `propertyNames`. An `enum` of numbers needs a `type` beside it, or the tool is left out |
 | `additionalProperties` that allows more | narrowed: a property the schema does not declare is refused, and `notes` says so |
 | `type: ['string', 'null']` | the one type that is not `null`, and `notes` says that `null` is refused |
-| `$ref`, `allOf`, `not`, `if`, `patternProperties`, several types, an array without `items` | the tool is left out, with the reason |
+| `$ref`, `allOf`, `not`, `if`, `patternProperties`, several types, an array without `items` | the tool is left out, with the reason. So is a tool whose schema has a keyword Reins does not know, a keyword of another type (`minLength` on a number), no type that can be told, an `enum` that mixes strings with other values, any other `oneOf` or `anyOf`, a property name with a space, or a `required` name it does not declare |
 
 WebMCP itself validates none of this, so a constraint that is dropped leaves the tool where
 it was. A constraint that is kept is checked before the tool is called at all.
@@ -185,7 +187,8 @@ it was. A constraint that is kept is checked before the tool is called at all.
 a parameter at 150. These are the character budgets of Chrome's guidance. The draft
 recommends 750 and 500 as soft maximums since 23 December 2026, and it advises an agent to
 leave an oversized tool out instead of cutting its text. Reins keeps the smaller budgets,
-cuts, and lists a tool whose description was cut in `notes`. The prompt card prints each
+cuts, and lists a tool whose description was cut in `notes`. A parameter description that was
+cut is not listed. The prompt card prints each
 description on one line, with control characters taken out.
 
 **Results.** What `execute` returns is the result of the action: a value, a text, or
@@ -214,15 +217,18 @@ registered and withdrawn at any time, so the two meet like this:
   `waitForToolsUntil` tells only the browser's agent, so there `options.ready` is needed.
 - A tool that is withdrawn (its `AbortSignal` fires) keeps its action, and a call fails
   with `E_NO_TARGET`. The state field `webmcp` lists it under `withdrawn`, and an agent that
-  subscribed to state is told.
+  subscribed to state is told. The value of the field is `{withdrawn, late}`, at most 32 names
+  each: action names in `withdrawn`, tool names in `late`. It is declared when at least one tool
+  was adopted.
 - A tool that is registered again under its old name runs again when its description, its
   schemas and its annotations are the ones that were adopted. A component that unmounts and
   mounts again is the usual case.
-- A tool that comes back as something else stays withdrawn until the page is loaded again.
+- A tool that comes back as something else stays withdrawn until the tool that was adopted is
+  registered again.
   The person may have set "Always allow" for the tool the agent was shown, and that rule
   must never pass to a different tool with the same name.
-- A tool that is registered for the first time after `connect()` is listed under `late` and
-  is no action. A protocol version with manifest updates would lift this limit.
+- A tool that is registered for the first time after `adoptWebMcp` has read the tools is listed
+  under `late` and is no action. A protocol version with manifest updates would lift this limit.
 
 ## Side by side
 
@@ -247,7 +253,7 @@ preview, undo, the origin of values and a steered agent were read again on 24 De
 | Reading the page | Left to each agent: the draft covers tools only | A compact tree of the elements that matter, with handles and deltas, and private fields that are never read |
 | Showing the person what happens | Tools run in the page, visibly if the page makes them so | A cursor the page draws, highlights, toasts and views, and a chat tab |
 | Arguments | A JSON Schema that describes them. The draft has no step that checks them, so that is up to the tool | Checked against the manifest's schema before the handler runs |
-| A record | Not specified | A hash-chained audit log at the hub |
+| A record | Not specified | A hash-chained audit log, where the hub keeps one (`--audit`) |
 | Unattended stations | The documentation calls the API one for local use with a person in the loop | A kiosk profile with a fixed allowlist and nobody to ask |
 | A page that offers nothing | Stays as it is | Can be handed over as [any tab](TAB.md), through an extension or pasted code |
 | Setting it up | Nothing to install in a browser that ships it | A library in the page, and a hub when the agent is outside the browser |
@@ -278,7 +284,7 @@ to say. [Safeguards](SAFEGUARDS.md) shows how to write each of them, and
   log and Stop described here apply to agents that come through Reins. A page that needs
   every caller held should keep its sensitive tools out of WebMCP and declare them as Reins
   actions only.
-- **Late tools.** A tool registered after `connect()` is no action, as said above.
+- **Late tools.** A tool registered after the tools were adopted is no action, as said above.
 - **One document.** What `installModelContext` installs serves the document it is in. It
   checks `exposedTo` and `fromOrigins` as the draft does and gathers no tools from frames: a
   `ToolSource` for another window lists nothing. In a browser with the current shape, Reins
@@ -302,8 +308,10 @@ to say. [Safeguards](SAFEGUARDS.md) shows how to write each of them, and
   `execute` does. The tier comes from what the tool says about itself or from
   `options.risk`, so a page that marks a booking as read-only gets what it asked for.
 - **An earlier draft.** Where there is no `ToolSource` and `modelContext` has no
-  `getTools()` and `executeTool()`, the browser implements an earlier draft, and
-  `adoptWebMcp` says so instead of adopting nothing silently.
+  `getTools()`, the browser implements an earlier draft, and `adoptWebMcp` says so with
+  `E_BAD_ARGS` instead of adopting nothing silently. The same error comes where `executeTool()`
+  is missing and the tools have no `execute()` of their own, and where a page has a `toolManager`
+  without `ToolSource` and no `modelContext`.
 - **A moving draft.** Reins follows the shape the draft had on 23 December 2026 and the names of
   its hints as read on 24 December 2026. A later change to the draft can need a new version of
   this module.
@@ -318,7 +326,7 @@ installModelContext(doc?: Document): ModelContextLike
 isInstalledModelContext(ctx: unknown): boolean
 
 adoptWebMcp(driver: Driver, options?: AdoptOptions): Promise<WebMcpBridge>
-adoptTools(driver: Driver, context: ModelContextLike, tools: WebMcpTool[], options?: AdoptOptions): WebMcpBridge
+adoptTools(driver: Driver, context: ModelContextLike, tools: readonly WebMcpTool[], options?: AdoptOptions): WebMcpBridge
 
 interface AdoptOptions {
   context?: ModelContextLike          // default: the current shape, else installModelContext()
@@ -336,7 +344,7 @@ interface WebMcpBridge {
   readonly adopted: readonly { tool: string; action: string; risk: Risk; notes: string[] }[]
   readonly skipped: readonly { tool: string; reason: string }[]
   status(): { ready: string[]; withdrawn: string[]; late: string[] }
-  close(): void                       // every adopted action then fails with E_NO_TARGET
+  close(): void                       // aborts calls in flight; every adopted action then fails with E_NO_TARGET
 }
 
 toSchemaLite(schema: unknown): { schema: Schema; notes: string[] } | { error: string }
@@ -346,7 +354,8 @@ PARAM_DESCRIPTION_CHARS = 150
 ```
 
 `adoptTools` is the synchronous half of `adoptWebMcp`, for code that has read the tools
-already. Both have to run before `driver.connect()`.
+already. Both have to run before `driver.connect()`. The module also exports the types used
+here, such as `WebMcpTool` and `ModelContextLike`, and those of both shapes.
 
 Where the browser has no WebMCP, `installModelContext` installs two shapes on one list of
 tools. A tool registered on either is found through both.

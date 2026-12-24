@@ -21,6 +21,8 @@ The hub listens on `127.0.0.1`, by default on port 7346. Peers open `ws://127.0.
 
 Browsers treat loopback as a secure context, so an `https:` page may open `ws://127.0.0.1`. A browser may put loopback access behind a user permission. The driver treats a blocked connection as an ordinary connect failure and reports it. What browsers do today is in [Browser access to loopback](/docs/SECURITY.md#browser-access-to-loopback).
 
+Two kinds of surface use this socket in a way of their own. A browser extension the hub lists opens `ws://127.0.0.1:7346/tab?origin=<origin>` for a tab it carries, and the hub takes the stated origin as that of the connection. A page with a pass offers it as a second subprotocol, `reins.pass.` followed by the pass, which the hub never selects. Both get the surface role only. See [Any tab](../guides/any-tab.md) and [section 3 of the specification](/docs/SPEC.md#3-transports).
+
 ## In-page port
 
 A `MessagePort`, or the in-memory `linkPair()`, carries the same frames with strings for text frames and `Uint8Array` for binary frames. An assistant that runs inside the browser uses this to reach a surface with no network at all. See [The in-tab shape](../start/in-tab.md).

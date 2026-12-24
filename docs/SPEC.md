@@ -1223,7 +1223,8 @@ compared.
 - *What matches.* `borrowed` compares every string and every integer of at least 7 digits in
   the arguments. A value matches when the whole of it, at least 6 characters, stands in a
   kept text, or when a mail address, a link, a number of at least 7 digits or a code of at
-  least 10 letters and digits from a kept text stands in it. Case, white space, characters
+  least 10 letters and digits from a kept text stands in it. A code has at least 4 digits and
+  2 letters among its characters. Case, white space, characters
   that do not show, compatibility forms (NFKC) and the separators in numbers and codes make
   no difference. A character whose compatibility form is longer than 4 characters counts as a
   space, on both sides. It looks at the first 40 values, down to 4 levels, at the first 4000

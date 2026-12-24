@@ -46,7 +46,7 @@ Actions, views and state are registered before `connect()`. `connect()` resolves
 
 ## Actions, views and state
 
-- An **action** is something the app can do: a name, a description, a schema for its arguments, a risk tier, and a handler. Policy decides by the risk tier whether a call is allowed, needs the person's confirmation, or is denied. [Writing good actions and risk tiers](../guides/actions-and-risk.md) goes into detail.
+- An **action** is something the app can do: a name, a description, a schema for its arguments, a risk tier, and a handler. Policy decides by the risk tier whether a call is allowed, needs the person's confirmation, or is denied. [Writing good actions and risk tiers](../guides/actions-and-risk.md) goes into detail, and [Safeguards](../guides/safeguards.md) adds a preview, undo and tripwires.
 - A **view** is a named renderer the app offers for showing data, such as a chart panel. An agent sends data to it with `show.view`; the driver validates the data against the view's schema and calls your renderer.
 - **State** is a named piece of app state an agent may read, with a getter. Call `driver.notify()` when it changed, and subscribed agents get a patch.
 
@@ -84,6 +84,8 @@ driver.on('scopes', ({ agent, scopes }) => {});        // the scopes now in forc
 driver.on('chat', ({ id, from, chars, to }) => {});    // who said something and how long it is, never the text
 driver.agents();                                       // each attached agent with its level, scopes and rules
 ```
+
+Two more are for the app: `attention` counts the prompts and requests that wait for the person ([Human control](../concepts/human-control.md#drawing-the-persons-eye)), and `tripwire` says that an agent used a decoy or a canary ([Safeguards](../guides/safeguards.md#set-a-tripwire)).
 
 Nothing in the API sets a level, a rule or a scope switch, opens the panel, posts a chat message or reads the transcript.
 
@@ -130,6 +132,8 @@ createDriver({
   consent: async (request) => {
     // request.kind is 'attach' or 'action'; request.agent, request.scopes,
     // request.action, request.args and request.reason say what is asked.
+    // Show these too, where present: request.preview, request.borrowed (values that also
+    // stand in content others wrote), request.kept, request.tripped and request.hubVerified.
     return await askThePerson(request);
   },
 });

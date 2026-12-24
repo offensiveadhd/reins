@@ -26,8 +26,11 @@ scenario of `npm run test:electron` that checks it (section 10): you can run the
 check. **Stand-ins** means it is checked by the conformance suite with Electron played by
 test doubles, and was not seen in a real Electron. **Not run** means it was written from
 source code, help texts and documentation and never tried against the real program.
-Nothing here was run against Hermes Desktop or inside a Claude Code session, and no model
-was called.
+One thing here was run against Hermes Desktop, once, on Windows on 22 November 2026: with the
+plugin of 6.1, an agent sent a prompt with `prompt.send` after the person allowed both cards,
+Hermes carried out the task with its model, and `reply.read` returned the answer. Nothing else
+here was run against Hermes Desktop, nothing was run inside a Claude Code session, and no
+model was called apart from that run.
 
 ## 1. Build it in
 
@@ -746,8 +749,10 @@ can pause or stop it.
 
 Hermes Agent's desktop app is an Electron app. These facts were read from the Hermes
 source installed on the machine this was written on (`hermes-agent/apps/desktop`,
-Electron 44.10.2). **Nothing in this section was run against Hermes Desktop or in a
-Claude Code session.** Each step says what was run in its place.
+Electron 44.10.2). **Apart from one run of the plugin (6.1) on Windows on 22 November 2026,
+nothing in this section was run against Hermes Desktop, and nothing in a Claude Code
+session.** In that run an agent sent a prompt with `prompt.send` after the person allowed
+both cards, and `reply.read` returned Hermes's answer. Each step says what was run in its place.
 
 - The packaged app is `apps\desktop\release\win-unpacked\Hermes.exe` under the Hermes
   install (`%LOCALAPPDATA%\hermes\hermes-agent`). `hermes desktop` starts it detached.
@@ -821,11 +826,11 @@ there nobody is asked at all.
 | Step | | Status |
 |---|---|---|
 | 1 | Build: `npm run build` writes `dist/hermes-desktop/reins/plugin.js`. The npm package ships it at that path. | **run** (`npm run build`; `npm run test:package` checks the file is in the package). The built file passed the import scanner of Hermes's own plugin loader when that was run over it by hand, outside Hermes |
-| 2 | Copy the folder `dist/hermes-desktop/reins` to `%LOCALAPPDATA%\hermes\desktop-plugins\reins`. | not run: it changes the Hermes install |
-| 3 | In Hermes Desktop, enable "Reins" under Capabilities, Plugins. | not run |
+| 2 | Copy the folder `dist/hermes-desktop/reins` to `%LOCALAPPDATA%\hermes\desktop-plugins\reins`. | **run** once, on Windows on 22 November 2026, in the one live run ([the plugin's README](../integrations/hermes-desktop/README.md)) |
+| 3 | In Hermes Desktop, enable "Reins" under Capabilities, Plugins. | **run** once, in the same run |
 | 4 | Start a hub that admits the Hermes window and asks about the plugin's two writing actions: `npx --no -- reins-hub --config node_modules/@offensiveadhd/reins/integrations/hermes-desktop/hub.json` (in a checkout: `integrations/hermes-desktop/hub.json`). A plain `--profile guarded` hub will not do: the guarded profile refuses dangerous actions outright, and `prompt.send` answers `E_DENIED`. The file is the guarded profile with `prompt.send` and `prompt.draft` set to `confirm`, and `file://` as the one origin. The hub warns about `file://`: read section 2, and stop that hub when you are done. | the hub with that file, its warning, and what it decides for the two actions are **run** (`npm run test:package`, `packages/electron/test/hermes-plugin.test.ts`); not with Hermes connected |
 | 5 | Register the Reins tools in Claude Code, once: `claude mcp add --scope user reins node "$HOME/.reins/reins.mjs" mcp`. Start a new Claude Code session afterwards. | not run: it changes Claude Code's configuration |
-| 6 | Ask Claude to attach, send, wait and read (below). | not run with Hermes. The plugin's own source is **run** against a stand-in for Hermes's SDK (`packages/electron/test/hermes-plugin.test.ts`) |
+| 6 | Ask Claude to attach, send, wait and read (below). | not run as written, with Claude asked in a session. In the one live run a delegation script was the agent: it sent the prompt with `prompt.send` through the shell tools and read the answer with `reply.read` ([the plugin's README](../integrations/hermes-desktop/README.md)). The plugin's own source is **run** against a stand-in for Hermes's SDK (`packages/electron/test/hermes-plugin.test.ts`) |
 
 ```
 > Attach to Hermes Desktop with Reins. Ask it to summarise the open pull requests,
@@ -1409,6 +1414,7 @@ whose reply it is, and what the hub configuration of 6.1 decides.
 The hub flags `--agent` and `--no-surface-sockets`, the hub's warning about `file://`, and
 the launcher's `--kid` are run from the installed package by `npm run test:package`.
 
-Not tested: macOS and Linux; a packaged app; Hermes Desktop itself, in any way; a Claude
-Code session; any model; Chrome; a surface key with `reins-electron --hub`;
+Not tested: macOS and Linux; a packaged app; Hermes Desktop itself, apart from the
+one run named in section 6; a Claude Code session; any model, apart from Hermes's in that
+run; Chrome; a surface key with `reins-electron --hub`;
 `session.registerPreloadScript`; a `<webview>` or a fenced frame in a real Electron.

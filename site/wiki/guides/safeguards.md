@@ -65,7 +65,7 @@ Such a call of an action that needs approval asks even where a rule, a [level](.
 
 **The person** gets a notice that the agent was stopped and why, for 60 seconds or until it is closed. The page then asks before that agent attaches again, and the card says what happened. Where the page cannot tell agents apart, it asks for every one.
 
-**The agent** is not told which action is a decoy. When it calls one or asks for its preview, or sends the canary to the page in any request, that request is refused with `E_DENIED` and nothing runs. Its grant ends with the reason `tripwire`, which the hub records, and the SDK, the MCP adapter and the shell tools pass the reason on. With `policy.tripwire: 'report'` the grant stays.
+**The agent** is not told which action is a decoy. When it calls one, or sends the canary to the page in any request, that request is refused with `E_DENIED` and nothing runs. An `act.preview` for a decoy trips on the wire as well; the SDK and `dry: true` send none, since a decoy declares no preview. The grant ends with the reason `tripwire`, which the hub records where it keeps an audit log, and the SDK, the MCP adapter and the shell tools pass the reason on. With `policy.tripwire: 'report'` the grant stays.
 
 **The app** hears of it with `driver.on('tripwire', fn)`.
 

@@ -55,6 +55,7 @@ An `act` request is decided in this order. `decideAct` in the reference implemen
 4. A needed prompt is waived by the rule Allow, by the level `bypass`, and by the level `auto` unless the action's risk is `dangerous`.
 5. The rule Allow waives a prompt the policy demands only where it could be set. A level that is not on offer counts as `ask`.
 6. A prompt that is still needed is shown, unless a remembered approval answers it (`remember: session`). Nothing is remembered, or answered from memory, under `strict`, under the rule Ask, or for a request the hub confirms.
+7. A waived prompt is shown all the same when the [cap on unasked runs](#a-cap-on-unasked-runs) is reached, or (0.2, `consent.untrusted: 'ask'`) when an argument also stands in content other people wrote. See [Safeguards](../guides/safeguards.md#mark-what-other-people-wrote).
 
 The page takes the stricter of its own policy's decision and the hub's, which the hub sends at attach, and takes the hub's as `confirm` for an action the hub did not name. It also holds the hub to its word: a request for an action the hub said it confirms asks whether it carries `c:1` or not. What the panel shows as asking therefore does ask, and no step in the panel waives without saying so a prompt that only the hub wants.
 
@@ -103,7 +104,6 @@ From the security model: `human.offer` is the app's choice. An app that offers a
 
 (0.2) When the person refused an action prompt, the page shows a notice of its own for 8 s: that the action did not run, with one click to Block that action for that agent (it tightens, so no second step) and, where the agent holds the `chat` scope, one to say why in the Chat tab. It asks nothing, takes no focus, and is taken down when a prompt comes up. See [Consent](consent.md#what-keeps-prompts-honest).
 
-## Scope switches
 ## Scope switches
 
 Under "What it may do" the scopes of the grant are switches. The person can switch one off and back on. A request whose scope is off fails with `E_SCOPE`. Switching `ui` off, for example, leaves an agent able to look, read and talk, and unable to click or type.

@@ -44,7 +44,7 @@ The page asks you to approve the agent. Then you can watch it order a coffee: it
 
 The script, `examples/kiosk/agent-demo.mjs`, prints each step in its terminal:
 
-1. It attaches, asking for the scopes `observe`, `act`, `ui`, `cursor` and `show`. You approve on the page.
+1. It attaches, asking for the scopes `observe`, `act`, `ui`, `cursor`, `show` and `chat`. You approve on the page.
 2. It prints the prompt card: everything a model needs to know to drive this app.
 3. It prints the screen as the compact tree, with the number of characters.
 4. It shows its cursor and a toast.

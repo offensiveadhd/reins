@@ -34,7 +34,7 @@ An unknown field, or a value of the wrong type, is refused when the policy is re
 | `human.stop` | boolean | Show a Stop control that revokes the grant. |
 | `human.levels` | list of levels | The permission levels the person may switch a grant to. `strict` and `ask` are always available, listed or not. |
 | `human.panel` | boolean | The indicator opens the panel: levels, per-action rules, scope switches, activity and chat. |
-| `consent.timeoutMs` | number | A prompt nobody answers is a refusal after this long. |
+| `consent.timeoutMs` | number | A prompt nobody answers ends after this long. The request then waits in the panel's list where it can (`consent.waitMs`), and is refused otherwise. |
 | `consent.remember` | `never` or `session` | With `session`, an approved action is not asked again under the same grant. |
 | `consent.waitMs` | number | (0.2) How long a request nobody answered in time, or one the person put off with "Later", waits in the panel's list; 0 switches the list off. 10 minutes under `open` and `guarded`, 0 under `kiosk`. |
 | `human.offer` | list of action names | (0.2) Up to 8 actions the attach prompt may offer to allow without asking each time, each as an unticked box. None by default. |
@@ -59,7 +59,7 @@ This table is printed from `POLICY_PRESETS` of the built package (`packages/core
 The hub and the surface each hold a policy, and a request has to pass both.
 
 - **The hub** enforces `scopes` (when it intersects an attach, and when the person switches one off), `attach`, the risk decision for `act` (it forwards with `c:1` on `confirm`, and says at attach what it decides for each action), `nav`, `coordinates` for `stream.open`, `rates`, `pointerRate`, `ttlMs` and `idleMs`. It caps `human.levels`: the person is offered `auto` and `bypass` only where both policies list them, and the hub ends a grant whose page reports a level beyond its own list. It enforces its own `chatRelay`.
-- **The surface** enforces `scopes`, `attach`, the risk decision and `actions` again, and everything only it can: `exposure`, `privateInput`, `coordinates`, `framed`, `nav`, `human`, `consent` and who hears whom in the chat. The stricter `chatRelay` of the two applies.
+- **The surface** enforces `scopes`, `attach`, the risk decision and `actions` again, and everything only it can: `exposure`, `privateInput`, `coordinates`, `framed`, `nav`, `human`, `consent`, `tripwire` and who hears whom in the chat. The stricter `chatRelay` of the two applies.
 
 A grant's expiry is `min(hub ttl, surface ttl)`.
 

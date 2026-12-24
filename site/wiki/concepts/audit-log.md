@@ -6,7 +6,7 @@ order: 120
 
 ## What is recorded
 
-The hub appends one record for each connection, attach, detach and grant end, for every refused request, and for every `act`, `act.preview` (0.2), `ui.*`, `nav.*`, `show.view`, `show.toast`, `show.highlight`, `chat.say`, `stream.open` and `surface.attach` request.
+Where the hub keeps an audit log ([Turning it on](#turning-it-on)), it appends one record for each connection, attach, detach and grant end, for every refused request, and for every `act`, `act.preview` (0.2), `ui.*`, `nav.*`, `show.view`, `show.toast`, `show.highlight`, `chat.say`, `stream.open` and `surface.attach` request.
 
 `cursor.*`, `show.clear`, `chat.read`, `chat.status` and pointer frames are not audited.
 
@@ -36,7 +36,11 @@ A relay of an agent's words that the hub did not hand over is a record of kind `
 | `kind` | `connect`, `disconnect`, `attach`, `detach`, `grant.end`, `request`, `stream`, `audit`, `person` or `chat`. |
 | `agent`, `surface` | The session ids involved. |
 | `method`, `action` | The method, and for `act` the action name. |
-| `outcome` | `ok`, an error code, `accepted`, `refused`, or for a grant end the reason it ended. |
+| `outcome` | `ok`, an error code, `accepted`, `refused`, `kept`, `undone`, `dropped`, or for a grant end the reason it ended. `suppressed` and `lost` mark a record that stands for several left out. |
+| `count` | On `suppressed` and `lost` records: how many records they stand for. |
+| `role`, `origin` | On connection records: the role the peer asked for, and its origin when it had one. |
+| `kid` | On connection records of agents: the credential the agent named. |
+| `via` | On connection records of [any tab](../guides/any-tab.md): the origin of the browser extension that carried it, or `pass`. Never the pass. |
 | `value`, `chars` | On `person` records: what the person set, and the length of a chat message. |
 | `args` | A digest of the request's parameters. Never the parameters themselves. |
 | `ms` | The duration; on the `person` record of a rule `allow` set for a time, how long it lasts. |

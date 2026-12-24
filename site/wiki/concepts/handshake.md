@@ -95,6 +95,8 @@ The name shown to users is the credential's `name` when the operator set one, ot
 
 **Surfaces are identified by origin.** The hub takes the origin from the WebSocket `Origin` header, or from the embedding code for in-page links, and MUST find it in the configured allowlist, else `E_ORIGIN`. Entries are exact origins, `scheme://host:*` for any port, or `*`. `hello.surface.url` MUST have that origin.
 
+Two kinds of page are admitted without an entry when their origin is `http:` or `https:`: a tab carried by a browser extension the hub lists (`--allow-extension`), whose origin the extension states, and a page with a pass (`--allow-paste`). Without a surface key both are listed as unverified. See [Any tab](../guides/any-tab.md).
+
 ### Origins
 
 An origin is compared as text, in one of four forms:

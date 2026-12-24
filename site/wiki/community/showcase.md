@@ -12,6 +12,10 @@ What exists today is in the repository:
 
 - **Brew Kiosk**, the demo app in [`examples/kiosk`](/examples/kiosk), with a scripted agent and an in-tab example. See the [Quickstart](../start/quickstart.md).
 - **The [playground](https://reins.offensiveadhd.com/playground.html)** on this site, which runs Brew Kiosk's logic in the in-tab shape.
+- **Corner Books**, the bookshop in [`examples/safeguards`](/examples/safeguards). See [Safeguards](../guides/safeguards.md#try-it).
+- **A page with three WebMCP tools** in [`examples/webmcp`](/examples/webmcp). See [WebMCP tools](../guides/webmcp.md#try-it).
+- **Notes**, an Electron app in [`examples/electron`](/examples/electron). See [Electron: build it in](../guides/electron.md#try-the-example).
+- **[The Hermes Desktop plugin](/integrations/hermes-desktop/README.md)**, which makes the Hermes window a surface.
 
 If you build something with Reins, it can be the first entry.
 

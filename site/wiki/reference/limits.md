@@ -32,6 +32,10 @@ A size in bytes counts the UTF-8 bytes of text. A length in characters counts UT
 
 **Requests that wait (0.2).** A request waits `consent.waitMs`, 10 minutes under `open` and `guarded`, from when it joined the list. The list holds 3 requests of one agent and 12 in all. A ticket is 1 to 32 characters of `[A-Za-z0-9_-]` with at least 96 bits from a CSPRNG (the reference driver: 22 characters); the hub keeps at most 3 tickets of one session on one surface and 16 in all, each for `ms` plus `reqTimeoutMs`, and answers `E_BUSY` over that. An attach prompt offers at most 8 actions (`human.offer`). A rule `allow` for a time lasts `human.allowMs`, 15 minutes, and a rule's `ms` on the wire is at most a day. `human.burst`: 60 unasked runs of one action in 10 minutes under `open`, 20 under `guarded`. The notice after a refusal stays 8 s. The SDK waits for the person's answer up to ten minutes by default; a tool's `wait` is at most 150 s.
 
+**Safeguards (0.2).** A preview has a summary of at most 200 code points and at most 8 changes, with labels of 60 and values of 120. A preview function and an undo function have 10 s each. `human.undoMs` is at most 600 000, and at most 8 calls of a page can be undone at a time. Of content others wrote the driver keeps 65 536 characters for a grant, from at most 32 marked parts of one answer and 8192 characters of each. The latest 16 canaries of a page count. The notice of a tripwire stays 60 s. See [Safeguards](../guides/safeguards.md).
+
+**Passes.** A pass has to be used within 10 minutes of being made. The site of its first use can go on using it for 12 hours. See [Any tab](../guides/any-tab.md#pasted-code).
+
 **Grants.** A burst of 3 attaches per credential and surface, then one every 2 s. A surface holds at most 32 grants. Lifetimes come from the policy: see [Policy fields](policy-fields.md).
 
 **What the person sets.** A confirm step arms after 500 ms. More than 20 changes of what the person set within one second end the grant. The activity list holds the last 50 commands.

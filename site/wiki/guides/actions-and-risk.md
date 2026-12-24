@@ -114,7 +114,7 @@ Policy bounds what an agent can do. It cannot judge whether a permitted action w
 The person can change how much one agent asks, in the panel: see [Permission levels](../concepts/permission-levels.md). Your risk tiers are what those levels are read against.
 
 - **`auto` trusts your labels.** Under `auto` an action runs without asking unless you marked it `dangerous`. An action that is destructive but marked `sensitive` or `safe` runs unasked.
-- **`dangerous` is the only tier `auto` still asks about**, and under `guarded` it is denied outright. No level and no rule relaxes a `deny`.
+- **`dangerous` is the only tier `auto` still asks about**, and under `guarded` it is denied outright. No level and no rule relaxes a `deny`. Two things bring a waived prompt back under any level: an argument that also stands in content other people wrote ([Safeguards](safeguards.md#mark-what-other-people-wrote)), and more unasked runs than `human.burst` allows.
 - **A rule covers any arguments.** The person's rule Allow for `pay.send` allows every payment the agent sends for the rest of the grant. If different arguments mean different risks, make them different actions.
 - **You decide what is on offer.** `human.levels` in your policy lists the levels beyond `strict` and `ask`. A deployment that must never run unasked leaves `auto` and `bypass` out of it.
 

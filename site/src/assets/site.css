@@ -375,10 +375,10 @@ td code, th code { overflow-wrap: normal; }
 @media (max-width: 520px) { .hand { padding: 1.25rem 1.1rem; } }
 .props { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 2px solid var(--ink); }
 @media (min-width: 640px) { .props { grid-template-columns: 1fr 1fr; } }
-@media (min-width: 1080px) { .props { grid-template-columns: repeat(4, 1fr); } }
+@media (min-width: 1080px) { .props { grid-template-columns: repeat(3, 1fr); } }
 .prop { padding: 1.6rem 1.5rem 1.8rem 0; border-bottom: 1px solid var(--line); }
 @media (min-width: 640px) { .prop { padding-right: 2rem; } }
-@media (min-width: 1080px) { .prop { border-bottom: 0; border-right: 1px solid var(--line); padding-left: 1.5rem; } .prop:first-child { padding-left: 0; } .prop:last-child { border-right: 0; } }
+@media (min-width: 1080px) { .prop { border-right: 1px solid var(--line); padding-left: 1.5rem; } .prop:nth-child(3n+1) { padding-left: 0; } .prop:nth-child(3n) { border-right: 0; } .prop:nth-last-child(-n+3) { border-bottom: 0; } }
 .prop-metric { display: flex; align-items: baseline; gap: 0.5rem; margin: 0 0 1.1rem; }
 .prop-metric b { font: 800 2.9rem/1 var(--display); letter-spacing: -0.05em; }
 .prop-metric span { color: var(--ink-3); font: 600 0.74rem/1.3 var(--mono); letter-spacing: 0.04em; text-transform: uppercase; }

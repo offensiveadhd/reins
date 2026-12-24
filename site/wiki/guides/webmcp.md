@@ -22,7 +22,7 @@ A page that offers tools through [WebMCP](https://webmachinelearning.github.io/w
 `bridge.adopted` lists every tool that became an action with its tier, and `bridge.skipped` lists every tool that was left out with the reason.
 
 > [!NOTE]
-> The [WebMCP guide](/docs/WEBMCP.md) says what was run and what was not. The tests run in a simulated DOM. The example ran in a Chromium browser with the `document.modelContext` this package installs, the last time on 24 December 2026. The shape with `window.toolManager` was run in no browser. The path through a browser's own WebMCP follows the draft of 23 December 2026 and was never tried in Chrome's origin trial.
+> The [WebMCP guide](/docs/WEBMCP.md) says what was run and what was not. The tests run in a simulated DOM. The example ran in a Chromium browser with the `document.modelContext` this package installs, the last time on 24 December 2026. The shape with `window.toolManager` was run in no browser. The path through a browser's own WebMCP follows the draft of 23 December 2026 and was never tried in the origin trials of Chrome and Edge.
 
 ## Try it
 
@@ -52,7 +52,7 @@ The description of a tool is cut at 500 characters and the description of a para
 
 ## Tools that come and go
 
-The actions of a page are fixed when it connects, while WebMCP tools can be registered and withdrawn at any time. A withdrawn tool keeps its action, and a call fails with `E_NO_TARGET`. The tool runs again when it comes back unchanged, which is what a component that mounts again does. A tool that comes back as something else stays withdrawn, since the person may have allowed the tool the agent was shown. A tool that is registered for the first time after `connect()` is listed in the state field `webmcp` and is no action.
+The tools are read once, when they are adopted, and the actions of a page are fixed when it connects, while WebMCP tools can be registered and withdrawn at any time. A withdrawn tool keeps its action, and a call fails with `E_NO_TARGET`. The tool runs again when it comes back unchanged, which is what a component that mounts again does. A tool that comes back as something else stays withdrawn until the adopted one is registered again, since the person may have allowed the tool the agent was shown. A tool that is registered for the first time after `adoptWebMcp` has read the tools is listed in the state field `webmcp` and is no action.
 
 ## Reins and WebMCP side by side
 

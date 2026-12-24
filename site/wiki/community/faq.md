@@ -68,6 +68,10 @@ Yes. One agent holds at most one grant per surface, and several agents can each 
 
 Yes. An app you write gets its link from its own main process, with no socket on the page side. An app you did not write can be adopted with `reins-electron` through its debugging connection, and an agent that is allowed to attach can then press anything in that window. The checks ran in a real Electron on Windows; macOS, Linux and a packaged app were not tested. See [Electron: build Reins into your app](../guides/electron.md) and [Adopt an Electron app](../guides/adopting-an-electron-app.md).
 
+### Can an agent drive a page that was not built for Reins?
+
+Yes, in a tab you hand over. The browser extension puts the driver into it, and so do pasted code and a loader. The page declared no actions, so one Allow at attach covers everything you can do there with the mouse and the keyboard. See [Any tab](../guides/any-tab.md).
+
 ### Can I use the driver inside an iframe?
 
 Not by default. The page around a frame can cover the consent prompt and the indicator, so the driver's `connect()` fails with `E_DENIED` inside a frame. A page that is embedded on purpose, by pages you control, opts in with `framed: true`. See [Policy profiles](../concepts/policy-profiles.md#frames).
@@ -102,7 +106,7 @@ No. Password, card and one-time-code fields are private automatically: they carr
 
 ### What if text on the page tells the model to do something?
 
-Everything a surface reports is untrusted input, and it is marked as page data wherever a model reads it. If the model is fooled anyway, what it tries is still held by its grant, its scopes, the rate limits, the policy and the person's consent.
+Everything a surface reports is untrusted input, and it is marked as page data wherever a model reads it. If the model is fooled anyway, what it tries is still held by its grant, its scopes, the rate limits, the policy and the person's consent. An app can add [safeguards](../guides/safeguards.md): the card names a value that also stands in content the app marked as written by others, and a tripwire ends the access of an agent that uses it. An agent that rewords the text or touches no tripwire goes unnoticed.
 
 What policy cannot do is judge whether a permitted action was wise. A model that is talked into a bad but permitted action is on the list of [what Reins does not protect against](/docs/SECURITY.md#what-reins-does-not-protect-against). Mark anything costly as `sensitive` or `dangerous`.
 
@@ -112,7 +116,7 @@ No. Frames are plain text on `127.0.0.1`. Authenticated sessions are sealed: eve
 
 ### Has it been reviewed?
 
-Yes, by reviewers that did not write the code, against the running code: the first version twice, and then permission levels and the panel, chat, and Electron support as they were added, each with a second review of what the first one's fixes had changed (for chat, of the part a model reads and a runner executes). The [Review](/docs/SECURITY.md#review) section of the security model is the record: what each review covered, what it found, what was changed, and what is left as a stated limit. The second review of the panel showed that script in the page's own JavaScript realm can answer prompts whichever loads first; that is not fixed, and the documents now say so. It also says what has not happened: the fixes that followed the second reviews have not been reviewed by someone else, and nothing was run with a model, in a real Claude Code session or against a live Hermes Desktop.
+In part. Reviewers that did not write the code attacked the running code: the first version twice, and then permission levels and the panel, chat, and Electron support as they were added, each with a second review of what the first one's fixes had changed (for chat, of the part a model reads and a runner executes). The [Review](/docs/SECURITY.md#review) section of the security model is the record: what each review covered, what it found, what was changed, and what is left as a stated limit. The second review of the panel showed that script in the page's own JavaScript realm can answer prompts whichever loads first; that is not fixed, and the documents now say so. The fixes that followed the second reviews have not been reviewed by someone else. What protocol 0.2 added (requests that wait, offers at attach, rules for a time, the rate cap), any tab, the adoption of WebMCP tools and the four safeguards have been reviewed by nobody but the author. The Hermes Desktop plugin was run once in a live Hermes Desktop on Windows, one prompt and its reply, with Hermes's model. Nothing else was run with a model, and nothing in a real Claude Code session.
 
 ## Running it
 

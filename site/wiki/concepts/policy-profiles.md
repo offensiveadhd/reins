@@ -32,7 +32,14 @@ Three profiles exist:
 | the indicator opens the panel | Whether the indicator's text is a button that opens the panel with its Permissions, Activity and Chat tabs. |
 | agents hear each other in the chat | `chatRelay`: always, once the person switches it on, or never. See [Chat](chat.md). |
 | remember approvals | With `session`, an approved action is not asked again under the same grant. |
-| `consent.timeoutMs` | A prompt nobody answers is a refusal after this long. |
+| `consent.timeoutMs` | A prompt nobody answers ends after this long: the request then waits where it can, and is refused otherwise. |
+| a request nobody answered waits | `consent.waitMs`: how long it stays in the panel's list. See [Requests that wait](waiting-requests.md). |
+| a rule `allow` for a time | `human.allowMs`: how long such a rule lasts. See [Permission levels](permission-levels.md#a-rule-for-a-time). |
+| an argument that also stands in content others wrote | `consent.untrusted`: whether the call asks, the card only says so, or nothing is compared. See [Safeguards](../guides/safeguards.md#mark-what-other-people-wrote). |
+| an agent that trips a tripwire | `tripwire`: whether its grant ends. See [Safeguards](../guides/safeguards.md#set-a-tripwire). |
+| time to undo an action that offers it | `human.undoMs`. See [Human control](human-control.md#undo). |
+| unasked runs of one action before it asks again | `human.burst`. See [Permission levels](permission-levels.md#a-cap-on-unasked-runs). |
+| actions offered at attach | `human.offer`: which actions the attach card may offer to allow without asking each time. See [Permission levels](permission-levels.md#offers-on-the-attach-card). |
 | `human.yieldMs` | After real input from the person, input-synthesising commands wait this long. |
 | grant `ttlMs` / `idleMs` | The lifetime of a grant, and how long it survives without a request. |
 | `rates` | Requests per second by scope, enforced by the hub. A rate of 0 means the scope cannot be used. |
