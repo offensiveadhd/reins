@@ -54,6 +54,8 @@ Nothing in the protocol evaluates agent-supplied code, HTML or CSS. Text an agen
 
 **In the tab**, the assistant runs in the page itself: no process and no network, the same protocol over in-memory links. See [The in-tab shape](in-tab.md), and try it in the [playground](https://reins.offensiveadhd.com/playground.html), which is this shape running on this site.
 
+**With WebMCP tools.** A page that registers tools on `window.toolManager` or `document.modelContext` keeps them: Reins adopts them as actions with a risk tier, also in a browser that has no WebMCP. See [WebMCP tools](../guides/webmcp.md).
+
 **In an Electron window.** An Electron window is a page too. An app you write is a surface with no socket on the page side: its main process hosts the broker and hands the window a port. An app you did not write can be adopted from the outside through its debugging connection, which gives an attached agent the whole window. See [Electron: build Reins into your app](../guides/electron.md) and [Adopt an Electron app](../guides/adopting-an-electron-app.md).
 
 ## What is in the package

@@ -27,7 +27,7 @@ From the conformance vectors, with the section of the specification first:
 A few distinctions save time:
 
 - **`E_DENIED` or `E_CONSENT`.** Policy said no, or a person did: on a prompt, or by blocking the action in the panel. `E_DENIED` will not change if you ask again. `E_CONSENT` might, later, and asking again at once after a refused prompt is answered `E_RATE`.
-- **`E_RATE` or `E_BUSY`.** Too fast, or no room. Both pass. `E_BUSY` is also the answer while a consent prompt is up, to chat as to everything else, and when a permission changed while the request waited: send it again.
+- **`E_RATE` or `E_BUSY`.** Too fast, or no room. Both pass. `E_BUSY` is also the answer while a consent prompt is up, to chat as to everything else, and when a permission, or the [preview](../guides/safeguards.md#say-what-a-call-would-change) of an action the person approved, changed while the request waited: send it again.
 - **`E_NO_SURFACE` or `E_NOT_ATTACHED`.** The surface is not there for you, or it is and you hold no grant on it.
 - **`E_SCOPE` or `E_DENIED`.** Your grant does not cover this kind of thing, or the person switched that scope off, or it does and this particular thing is refused.
 - **`E_PAUSED`.** Not a refusal of the request: the person holds the reins right now.

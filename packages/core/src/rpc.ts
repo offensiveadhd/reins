@@ -18,7 +18,7 @@ import { decodeFrame, encodeFrame, utf8Length } from './codec.js';
 import { hubProof, peerProof, randomToken, timingSafeEqual } from './crypto.js';
 import { deriveSealKeys, peerConfirm } from './seal.js';
 import type { SealKeys } from './seal.js';
-import { pickVersion } from './versions.js';
+import { manifestIn, pickVersion } from './versions.js';
 
 export interface PeerHandlers {
   /** Answer a request. Throw a ReinsError to refuse; anything else thrown becomes `E_INTERNAL`. */
@@ -408,7 +408,8 @@ function runHandshake(
         const kid = hello.kid ?? 'default';
         const frame: HelloFrame = { t: 'hello', v, role: hello.role, name: hello.name, cnonce };
         if (hello.key !== undefined) frame.auth = { kid, proof: await peerProof(hello.key, { role: hello.role, kid, nonce: f.nonce, cnonce }) };
-        if (hello.surface !== undefined) frame.surface = hello.surface;
+        // On a 0.1 link the manifest goes without what 0.1 does not have.
+        if (hello.surface !== undefined) frame.surface = { ...hello.surface, manifest: manifestIn(v, hello.surface.manifest) };
         if (done) return;
         const helloText = encodeFrame(frame);
         sent = { v, kid, nonce: f.nonce, cnonce, challengeText: data, helloText };

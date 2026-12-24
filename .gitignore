@@ -5,3 +5,10 @@ coverage/
 *.log
 # local hub state: tokens, audit logs
 .reins/
+# local tooling and review notes
+.claude/
+.review/
+# secrets never belong here
+.env
+.env.*
+*.pem

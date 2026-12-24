@@ -12,11 +12,13 @@ A surface describes itself in `hello.surface.manifest`:
 |---|---|
 | `reins` | The protocol version the manifest was written for. |
 | `app` | The app's `id`, `name`, `version` and `description`. |
-| `actions` | For each action: `name`, `description`, `params` (a schema-lite object), `risk`, `returns`. |
+| `actions` | For each action: `name`, `description`, `params` (a schema-lite object), `risk`, `returns`, and (0.2) `preview`, `undo` and `untrusted`, each `true` or left out. |
 | `views` | Named renderers the app offers for showing data. |
 | `state` | Named pieces of app state an agent may read. |
 | `exposure` | What the UI tree exposes: `auto`, `annotated` or `none`. |
 | `profile` | Which policy profile runs: `open`, `guarded` or `kiosk`. |
+
+`preview` says that the app can tell what a call would change, `undo` that the person can take a call back for a while, and `untrusted` that the result contains content other people wrote. A decoy stands among the actions as a `safe` one, and nothing in the manifest says that it is a decoy. See [Safeguards](../guides/safeguards.md).
 
 You do not write a manifest by hand. The driver builds it from what you registered with `action`, `view` and `state`: see [Make an app drivable](../start/make-an-app-drivable.md).
 
@@ -43,10 +45,10 @@ Line by line:
 1. `# Reins surface`, then the surface id when it is known, then the app's name, its version if there is one, and its id in parentheses.
 2. The app description, if any.
 3. `origin`, `profile` and `scopes` (the granted scopes, in canonical order), joined by ` | `.
-4. The fixed line: `Prefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked.`
+4. The fixed line: `Prefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked.` It goes on with one sentence for each marker that an action has, in this order: `[preview] can say what a call would change without running it.`, `[undo] can be taken back by the user for a short time after it ran.`, `[untrusted] returns content that other people wrote.`
 5. For each of actions, views and state that is not empty: an empty line, the heading, and one line per entry in manifest order.
 
-An action line is the name, its signature, ` -> <returns>` if any, ` [<decision>]` unless the decision is `allow`, and `. <description>`. A view line is the name, its signature and the description. A state line is `<name>: <description>`, or the name alone.
+An action line is the name, its signature, ` -> <returns>` if any, ` [<decision>]` unless the decision is `allow`, the markers ` [preview]`, ` [undo]` and ` [untrusted]` where they apply, and `. <description>`. A view line is the name, its signature and the description. A state line is `<name>: <description>`, or the name alone.
 
 Free text is put on one line first: every run of whitespace and control characters becomes one space and the ends are trimmed. So a description cannot break out of its line.
 

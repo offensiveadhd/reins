@@ -2611,5 +2611,215 @@
     "tests": [
       "PS-6 the audit log says that a pass admitted the page, and holds nothing of the pass"
     ]
+  },
+  {
+    "id": "PV-1",
+    "section": "9",
+    "text": "act.preview answers what a call would change under the checks act makes before it asks the person: it runs nothing, prompts nobody and counts for nothing, and an action without a preview for agents is E_BAD_ARGS.",
+    "quotes": [
+      "A surface MUST NOT run the action, show a prompt, or count anything toward a cap, a cool-off or a remembered approval for an `act.preview` request"
+    ],
+    "tests": [
+      "PV-1 act.preview answers what the call would change; the action does not run, no prompt shows, and the next act still asks",
+      "PV-1 act.preview meets the checks of act: scope, action, schema, policy, Block, Pause, and an action without a preview for agents is E_BAD_ARGS"
+    ]
+  },
+  {
+    "id": "PV-2",
+    "section": "12",
+    "text": "A prompt shows the preview; when the preview function fails or answers something that is no preview, the request is refused and no prompt shows.",
+    "quotes": [
+      "the surface MUST refuse the request without showing a prompt"
+    ],
+    "tests": [
+      "PV-2 the prompt shows the preview below the arguments; a preview that fails refuses the request and shows no prompt"
+    ]
+  },
+  {
+    "id": "PV-3",
+    "section": "12",
+    "text": "An action approved with a preview runs only if the app, asked again right before the handler, says the same; otherwise E_BUSY and nothing is remembered. In the waiting list the preview shown last counts.",
+    "quotes": [
+      "A surface MUST NOT run the action when that preview differs, as canonical JSON, from the one the person saw when they approved"
+    ],
+    "tests": [
+      "PV-3 an approved action runs when the preview is still the same, and is E_BUSY without running when it differs",
+      "PV-3 an approval from the waiting list holds for the preview Review showed, and a difference uses it up"
+    ]
+  },
+  {
+    "id": "PV-4",
+    "section": "13",
+    "text": "The hub refuses act.preview for an action its policy denies, forwards it without c:1 where it wants a confirmation, needs the scope act, and records it.",
+    "quotes": [
+      "The hub MUST refuse `act.preview` with `E_DENIED` for an action its policy denies"
+    ],
+    "tests": [
+      "PV-4 the hub refuses act.preview for an action its policy denies, forwards the rest without c:1, and records each"
+    ]
+  },
+  {
+    "id": "PV-5",
+    "section": "16",
+    "text": "On a 0.1 link there is no act.preview and no preview field: the method is E_UNKNOWN_METHOD to a 0.1 agent and for a 0.1 surface, and the manifest goes without the field, with a digest that fits it.",
+    "tests": [
+      "PV-5 on a 0.1 link the hub has no act.preview and hands over no preview field",
+      "PV-5 a surface on a 0.1 link leaves the preview field out of its manifest and answers act.preview with E_UNKNOWN_METHOD"
+    ]
+  },
+  {
+    "id": "UN-1",
+    "section": "12",
+    "text": "An undo function runs on the trusted input of the person on a control of the surface alone: no method undoes anything, and no event or script click does.",
+    "quotes": [
+      "A surface MUST NOT run an undo function on any request or event from an agent or the hub, only on the person's input"
+    ],
+    "tests": [
+      "UN-1 only the press of the person runs the undo function: no request, event or script does"
+    ]
+  },
+  {
+    "id": "UN-2",
+    "section": "12",
+    "text": "The surface reports an undo to the agent that made the call, and only when the function ran and succeeded; one that failed is not reported and not offered again.",
+    "quotes": [
+      "A surface MUST NOT send `user {kind:\"undo\"}` unless the function ran and succeeded"
+    ],
+    "tests": [
+      "UN-2 the surface reports an undo that succeeded to the agent of the call, and one that failed to nobody"
+    ]
+  },
+  {
+    "id": "UN-3",
+    "section": "12",
+    "text": "The time to undo is judged by the clock at the press and does not end with the grant; under an ended grant nobody is told.",
+    "tests": [
+      "UN-3 the time to undo ends by the clock, and not with Stop"
+    ]
+  },
+  {
+    "id": "UN-4",
+    "section": "13",
+    "text": "The hub rebuilds the undo of a result and of the event from checked fields, relays the event to the agent it names alone, and records it as a person record with the action and the outcome undone.",
+    "quotes": [
+      "The hub MUST write an audit record for an undo it relays"
+    ],
+    "tests": [
+      "UN-4 the hub records an undo as a person record and relays it, rebuilt, to the agent it names alone; what is malformed or names no live grant is neither"
+    ]
+  },
+  {
+    "id": "UN-5",
+    "section": "16",
+    "text": "On a 0.1 link there is no undo field in the manifest, no undo in a result and no undo event, and a surface with a 0.1 hub offers no undo.",
+    "tests": [
+      "UN-5 on a 0.1 link the hub hands over no undo field, result member or event, and takes none",
+      "UN-5 a surface on a 0.1 link leaves the undo field out of its manifest and its results, and offers no undo"
+    ]
+  },
+  {
+    "id": "PR-1",
+    "section": "10",
+    "text": "Marking a subtree data-reins=\"untrusted\" changes nothing of what an agent can read, and private or ignored parts inside it stay private and ignored.",
+    "tests": [
+      "PR-1 the marking adds and takes away nothing of what observe and read answer, and a private part inside stays private"
+    ]
+  },
+  {
+    "id": "PR-2",
+    "section": "12",
+    "text": "Under consent.untrusted ask, an action the policy or the hub confirms does not run without the person's answer for that call when an argument matches kept text others wrote, whatever rule, level or remembered approval would waive the prompt.",
+    "quotes": [
+      "a surface MUST NOT run an action whose decision is `confirm` without the person's answer for that very call"
+    ],
+    "tests": [
+      "PR-2 under ask no rule, level or remembered approval runs a call with a value from marked content: the person answers that call",
+      "PR-2 the result of an action declared untrusted counts, a private part does not, and an action the policy allows runs without a prompt"
+    ]
+  },
+  {
+    "id": "PR-3",
+    "section": "12",
+    "text": "Under ask and mark a prompt lists the arguments that match kept text others wrote, as text; under off it does not.",
+    "quotes": [
+      "Under `ask` and `mark` every prompt for an action MUST list the matches"
+    ],
+    "tests": [
+      "PR-3 mark says it on a prompt that shows anyway and waives as before; off says nothing",
+      "PR-3 a label and a value that hold markup or invisible characters are shown as text"
+    ]
+  },
+  {
+    "id": "PR-4",
+    "section": "16",
+    "text": "On a 0.1 link the manifest has no untrusted field; the check is the surface's own and holds there too.",
+    "tests": [
+      "PR-4 a surface on a 0.1 link leaves the untrusted field out of its manifest and still asks"
+    ]
+  },
+  {
+    "id": "TW-1",
+    "section": "7",
+    "text": "A decoy stands in the manifest exactly as an action with the risk safe would, and in the place the app gave it.",
+    "quotes": [
+      "MUST NOT set a decoy apart from an action"
+    ],
+    "tests": [
+      "TW-1 a decoy is in the manifest exactly as an action with risk safe would be, in the place the app gave it"
+    ]
+  },
+  {
+    "id": "TW-2",
+    "section": "12",
+    "text": "A request that names a decoy or holds a live canary fails with E_DENIED, and no handler, preview function, prompt or input runs for it.",
+    "quotes": [
+      "A surface MUST refuse a request that trips with `E_DENIED`"
+    ],
+    "tests": [
+      "TW-2 a request that names a decoy or holds a canary is E_DENIED, and no handler, preview, prompt or input runs for it"
+    ]
+  },
+  {
+    "id": "TW-3",
+    "section": "12",
+    "text": "Under tripwire stop a trip ends the grant of that agent and no other, with why tripwire in the event; under report the grant stays.",
+    "quotes": [
+      "the surface MUST end the agent's grant"
+    ],
+    "tests": [
+      "TW-3 under stop the grant of the agent ends with the reason, and no other; under report it stays"
+    ]
+  },
+  {
+    "id": "TW-4",
+    "section": "12",
+    "text": "After a stop every later attach of the same agent asks the person, whatever the policy says, and the prompt says why; where the surface cannot tell agents apart, every attach does.",
+    "quotes": [
+      "After a stop the surface MUST ask the person about every later attach"
+    ],
+    "tests": [
+      "TW-4 after a stop the next attach of that credential asks, and the prompt says why; another credential attaches as before",
+      "TW-4 where the surface cannot tell agents apart every later attach asks"
+    ]
+  },
+  {
+    "id": "TW-5",
+    "section": "13",
+    "text": "The hub records the outcome tripwire for a grant a surface ended with that reason, and tells that agent the reason; it passes on no other.",
+    "quotes": [
+      "The hub MUST record `tripwire` as the outcome"
+    ],
+    "tests": [
+      "TW-5 the hub ends the grant, records the reason tripwire, and tells that agent; any other reason is not passed on"
+    ]
+  },
+  {
+    "id": "TW-6",
+    "section": "16",
+    "text": "On a 0.1 link the event grant revoked has no reason, in either direction; the trip refuses and ends the grant all the same.",
+    "tests": [
+      "TW-6 a surface on a 0.1 link refuses and ends the grant, and its event has no reason",
+      "TW-6 the hub sends an agent on 0.1 no reason, and takes none from a surface on 0.1"
+    ]
   }
 ]

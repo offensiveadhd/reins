@@ -69,10 +69,10 @@ describe('what 0.1 has', () => {
     for (const m of V01.methods) if (m in METHOD_SCOPE) expect(V01.scopes, m).toContain(METHOD_SCOPE[m]);
   });
 
-  it('is exactly what 0.2 has without chat: the scope, its three methods and its topic are what 0.2 added there', () => {
+  it('is exactly what 0.2 has without chat and without act.preview: a scope, four methods and a topic are what 0.2 added there', () => {
     expect((SCOPES as readonly string[]).filter((s) => !V01.scopes.includes(s))).toEqual(['chat']);
     const methods = [...HUB_METHODS, ...Object.keys(METHOD_SCOPE)];
-    expect([...new Set(methods)].filter((m) => !V01.methods.includes(m)).sort()).toEqual(['chat.read', 'chat.say', 'chat.status']);
+    expect([...new Set(methods)].filter((m) => !V01.methods.includes(m)).sort()).toEqual(['act.preview', 'chat.read', 'chat.say', 'chat.status']);
     expect((TOPICS as readonly string[]).filter((t) => !(t in V01.events))).toEqual(['chat']);
   });
 

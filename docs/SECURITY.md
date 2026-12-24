@@ -138,6 +138,16 @@ app's guardrails hold even behind a misconfigured hub.
 | T96 | Any web page, at a hub that takes passes | Be let in without its person pasting anything: offer a made-up pass, one that was used on another site, or one whose time is over | A pass carries an HMAC-SHA256 under a 256-bit key that only the user's account can read, compared in constant time. Its `end` is at most ten minutes after it was made, and one that claims more is refused though the key signed it. Its first use has to come before `end`, and a pass that was used belongs to the origin that used it. A pass the hub does not take changes nothing: the page is held to the allowlist as if it had offered none. A hub without a paste key takes no pass at all, and one with `surfaceSockets: false` takes none either | 3, 4 |
 | T97 | The page a pass was pasted into. The pasted code runs in the page's own world, so its scripts can read the pass | Hand the pass to another site, or use it to stay listed at the hub after the person has closed the tab | The first use ties the pass to the origin the browser stated with it, and the hub refuses it from every other. That origin may present it for twelve hours and then never again; passes are in the hub's memory only, and a hub that starts anew knows none. What the page's scripts hold is their own site's place in the list, which the paste had just given it. Being listed is not being driven: an agent has to ask, and the person at that page is asked first | 4 |
 | T98 | A reader of the audit log, of a browser's history or of another program's command line | Find a pass there and use it | A pass is in no URL: it travels as a subprotocol of the page's socket, on loopback. The hub writes none into its audit log, where the connection is on record as `via: "pass"`. `reins-tab` prints it inside the code, on standard output, and in nothing it says about the code. One that was used is tied to its origin (T97) | 3, 13 |
+| T99 | A manipulated agent, on a page that adopted its WebMCP tools | Call a tool that books, pays or deletes, which WebMCP marks with a hint an agent is free to ignore | The tool is an action with a risk tier: `effectHint` `modifies` or `consequential` (earlier `consequentialHint`) is `sensitive`, and so is a tool that carries no hint at all unless the app says otherwise. Both generations of names are read, and where they disagree the stricter one counts. The policy decides on the tier like for any action, so under `guarded` the person approves each call with the arguments in view and under `kiosk` the call is refused. Only a tool that says `effectHint: "none"` or `readOnlyHint`, and nothing stricter beside it, is `safe` | 6, 10 |
+| T100 | A manipulated agent | Pass a WebMCP tool arguments its schema does not allow, or properties it never declared | The tool's JSON Schema is written in the manifest's schema language and checked before the tool is called. A property the schema does not declare is refused, also where the tool's own schema allowed any. A tool whose schema cannot be written that way is no action at all. Constraints with no counterpart (`format`, `multipleOf`) are left to the tool and listed for the app in `notes` | 7 |
+| T101 | Whoever can register a tool on the page after it connected: a later version of a component, a third-party script | Put another tool behind a name the person already allowed without asking | An action is bound to the registration that was adopted. When the tool is withdrawn, the action fails with `E_NO_TARGET`; it is bound again only to a tool whose description, schemas and annotations equal those the agent was shown, and one that differs stays unbound until the page is loaded again. A tool that appears for the first time after `connect()` is no action. Script in the page's realm can still change what `execute` does: the first item of the list below | 6, 15 |
+| T102 | A page whose tool descriptions carry instructions for a model (tool poisoning) | Steer the agent through the text of the manifest | The description of a tool is cut at 500 characters and a parameter's at 150, printed on one line with control characters taken out, and reaches a model as page data like everything a surface reports. It does not make the text true: T44 and rule 14 are what holds, and a model that follows a lie in 500 characters is on the list below | 14 |
+| T103 | A reader of an agent's transcript | Learn internals of the page from a tool that failed | A rejected tool call is `E_INTERNAL` with one fixed message. The reason stays with the page, also where the current WebMCP draft hands it to the caller in a `ToolExecutionError` | 12 |
+| T104 | A manipulated agent | Press Undo: take back what the person approved, or what another agent did, or run the app's undo code at a moment of its choosing | No method and no event undoes anything. The undo function runs on the person's trusted input on a control in the closed overlay, which no `ui.*` command reaches and which ignores clicks for its first 500 ms. It is the app's own code, given by the handler of that one call, runs once, and gets nothing from an agent. An agent cannot take the control away either: further commands neither push the entry out of the Activity tab nor move it, though more than 8 undoable calls at once end the oldest | 6, 15 |
+| T105 | A compromised page | Tell the agent, and the audit log, that the person undid an action when nobody did | The hub takes the event only for a live grant on that surface and an action it declared as undoable, builds it anew from checked fields, tells the agent it names alone, and records it as what the surface reported. That it is true cannot be checked: a page that sends it lies about itself, as with any event | 14 |
+| T106 | Whoever can write content the page shows (a review, a message, a mail) | Plant an address, a link or an account number there and have the agent use it in a call the person allowed beforehand, or approves without knowing where the value is from | The app marks such content (`data-reins="untrusted"`, `untrusted: true` on an action). The surface keeps what of it the agent was able to read and compares the arguments of each call: the prompt names the value and the content it also stands in, and under `consent.untrusted: ask` (the default of `open` and `guarded`) no rule, level or remembered approval runs such a call unasked. The label and the value are shown as escaped text in quotation marks. It catches verbatim reuse only; what it does not catch is on the list below | 6, 14 |
+| T107 | Whoever can write content the page shows | Plant instructions there and have an agent that is attached act on them | The app can lay tripwires: a decoy action that looks like any other in the manifest, and a canary, a code in text that asks agents to pass it on. An agent that uses one is refused before anything runs, and under `tripwire: stop` (the default) its grant ends, the reason is on record at the hub, the person and the app are told, and its next attach asks. It detects, after the fact and only what falls for the tripwire; what it does not show is on the list below | 14 |
+| T108 | A manipulated agent, or a page that changes while the person reads | Have the person approve one effect and get another, because what the call does depends on something that changed since the card came up | Where the app gave the action a preview, the card shows it, and the driver asks the app again right before the handler. A preview that differs from the one approved is `E_BUSY`: nothing runs, nothing is remembered, and an "Always allow" given with it sets no rule. A preview that fails refuses the request before the person is asked. `act.preview` runs nothing and prompts nobody. It holds the call to what the app says; whether that is true is on the list below | 6, 15 |
 
 ## What Reins does not protect against
 
@@ -310,6 +320,47 @@ app's guardrails hold even behind a misconfigured hub.
   the token file. A process of that account can make passes at will, as it can read the
   token ("A process running as the same OS user", below). A pass lets a page in; it does
   not put script into a page, and it answers no prompt.
+- **A WebMCP tool that is called another way.** Adopting a page's WebMCP tools (T99 to
+  T103) holds the agents that come through Reins. In a browser that has WebMCP, its own
+  agent and any extension with access to the page call the same tool directly, with
+  whatever asking that browser or product does, and nothing here sees the call: no
+  consent card, no entry in the audit log, and Stop does not end it. A tool that every
+  caller has to be held for belongs in `driver.action()` alone.
+- **A WebMCP tool that says the wrong thing about itself.** The tier of an adopted tool
+  comes from its own annotations, or from `options.risk`. A tool that books a flight and
+  says `effectHint: "none"` or `readOnlyHint` runs without a question, like an action the app declared `safe`.
+  Reins holds an agent to what the app declared, and whether the declaration is true stays
+  with the app.
+- **A preview that is not true, or not there.** The card shows what the app says a call would
+  change (T108), and nothing checks that the action does that. A call that runs without a
+  prompt, because the policy, a rule, a level or a remembered approval lets it, computes no
+  preview and is held to none.
+- **An undo that does not undo.** Undo runs a function of the app's on the person's click
+  (T104). Whether that takes back everything the action did, an email already sent among
+  it, is up to the app; Reins knows only that the function ended without an error.
+- **A value from content others wrote that is not found.** The check of T106 finds text that
+  is used again as it was written. It misses what the agent paraphrased, translated,
+  computed or put together from pieces, a short word or name, and an instruction that needs
+  no value at all ("cancel the order"). It misses what the agent has from elsewhere: another
+  agent, another page, an earlier grant. It sees only what the app marked, and that marking
+  is the app's claim: Reins cannot tell a review from the shop's own text. It leaves out
+  attributes used as names, values of form controls, the page's title and state. And it has
+  limits (SPEC section 12): 32 marked parts of an answer, 8192 characters of each, 65 536 for
+  a grant. Whoever writes the content can use them: text placed after enough other text is
+  not kept. All that is kept is searched, whatever characters it is made of. So a card
+  without such a line does not say that the arguments are safe, and what holds without
+  exception is still the prompt itself.
+- **An agent that no tripwire caught.** A trip (T107) shows that this agent acts on text in
+  the page. No trip shows nothing: an agent may ignore the tripwire and follow the next
+  planted instruction, and an instruction that comes before any tripwire is not held up by it.
+  Whoever can read the page's script may learn the names of the decoys and tell agents to
+  leave them alone; canaries are made anew on each page load, but text that looks like one can
+  be warned of as well. A canary comes back only where the agent sends it to this page as it
+  is: not encoded, not split over two requests, and not when it goes somewhere else. And a trip
+  is not proof of a bad agent: one that quotes the text to the person, or warns them of it with
+  the code in the warning, trips too. An app whose agents quote what they read is better
+  served by a decoy, or by `tripwire: 'report'`. The one who plants text can use this as well,
+  by copying a canary they see on the page into their own text, to have agents stopped.
 - **`null` in an allowlist.** Every sandboxed frame on every website sends
   `Origin: null`, and a connection with that origin may state any URL that has no web
   origin. A hub whose socket admits `null` without requiring surface keys admits any of
@@ -872,6 +923,36 @@ have stopped escaping a quotation mark inside an agent's name, with nothing fail
 one was found by piping the code through a shell, not by a test; the three expressions it
 led to are escapes now, and the build refuses a bundle whose code holds such a character. What it cannot run is listed in docs/TAB.md, section 7; the first
 item there is the click that grants the extension its tab.
+
+**WebMCP tools** (`@offensiveadhd/reins/webmcp`; T99 to T103) came after every review
+above and nobody but the author has read the code. Its tests run in a simulated DOM with
+the hub played by a test double, and the example in docs/WEBMCP.md was run in a Chromium
+browser with the `document.modelContext` this package installs, the last time on 24 December
+2026. The shape with `window.toolManager` was run in no browser. The path through a browser's own WebMCP follows the draft of 23 December
+2026, and the one before it, and was never run.
+
+**Preview** (T108) came after every review above too, and nobody but the author has read the
+code. Its tests run in a simulated DOM, with clicks marked as trusted by the tests, and against
+the real hub with a played page.
+
+**Undo** (T104, T105) came after every review above too, and nobody but the author has read
+the code. Its tests run in a simulated DOM, with clicks marked as trusted by the tests.
+
+**Content others wrote** (T106) came after every review above too, and nobody but the author
+has read the code. Its tests run in a simulated DOM, with clicks marked as trusted by the
+tests. One way around the check was found while it was written and is fixed: characters that
+grow many times over when compatibility forms are resolved, such as U+FDFA, could push a
+planted value out of the part that was searched. A character that grows to more than four is
+now read as a space, and a test holds it.
+
+**Tripwires** (T107) came after every review above too, and nobody but the author has read the
+code. Its tests run in a simulated DOM against a played hub, and against the real hub with a
+played page; no model was put in front of a decoy or a canary.
+
+The project itself ran `examples/safeguards` once, on 24 December 2026, in one Chromium with the
+person's clicks played by browser automation: a preview, an undo, a value from a review, and a
+canary passed on in the chat. The decoy, a preview that changes before the call runs, and the
+path through a hub were not part of it (docs/SAFEGUARDS.md, "What was run").
 
 ## Reporting
 

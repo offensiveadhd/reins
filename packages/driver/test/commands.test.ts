@@ -40,7 +40,7 @@ describe('act', () => {
     const r = await h.req('act', { a: 'cart.add', args: { sku: 'latte', qty: 2 } });
     expect(r.result).toEqual({ count: 1 });
     expect(typeof r.rev).toBe('number');
-    expect(calls[0]).toEqual([{ sku: 'latte', qty: 2 }, { agent: { id: 'a1', name: 'Claude' }, scopes: ['observe', 'act'] } satisfies CommandContext]);
+    expect(calls[0]).toEqual([{ sku: 'latte', qty: 2 }, { agent: { id: 'a1', name: 'Claude' }, scopes: ['observe', 'act'], undo: expect.any(Function) } satisfies CommandContext]);
     const err = await h.req('act', { a: 'cart.add', args: { sku: 'tea' } }).catch((e) => e);
     expect(err.code).toBe('E_BAD_ARGS');
     expect(err.message).toContain('$.sku');

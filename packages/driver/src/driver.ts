@@ -27,8 +27,10 @@ import {
   TOPICS,
   UI_KEYS,
   WS_SUBPROTOCOL,
+  BORROWED_CORPUS_CHARS,
   allowRulePermitted,
   binaryKind,
+  borrowed,
   burstStep,
   canonicalJson,
   capLevels,
@@ -36,6 +38,7 @@ import {
   chatNote,
   chatText,
   chatWellFormed,
+  checkPreview,
   CHAT_RELAY,
   stricterRelay,
   clientConnect,
@@ -49,6 +52,7 @@ import {
   V01,
   diffNodes,
   isChatState,
+  lettersAndDigits,
   mergeDiff,
   methodScope,
   navAllowed,
@@ -66,6 +70,7 @@ import type { KeptSettings,
   ActionDef,
   AgentInfo,
   AppInfo,
+  Borrowed,
   ChatRelay,
   Decision,
   ErrorCode,
@@ -77,6 +82,7 @@ import type { KeptSettings,
   Point,
   Policy,
   PolicyInput,
+  Preview,
   ReqFrame,
   Scope,
   StateDef,
@@ -85,6 +91,8 @@ import type { KeptSettings,
   UiKey,
   UiNode,
   UiResult,
+  UndoOffer,
+  UntrustedText,
   ViewDef,
 } from '@reins/core';
 import { ChatRoom } from './chat.js';
@@ -92,9 +100,9 @@ import type { Posted } from './chat.js';
 import { HumanWatch, centerOf, click, pressKey, scrollBy, scrollIntoView, scrollTo, selectOption, typeText } from './input.js';
 import { CommandQueue, CursorMotion, Frames, MAX_GLIDE_MS } from './motion.js';
 import { Overlay, agentLabel } from './overlay.js';
-import type { ConsentAnswer, ConsentOutcome, ConsentView, FollowUp } from './overlay.js';
-import { ACTIVITY_MAX, LEVEL_LABEL } from './panel.js';
-import type { ActivityEntry, PanelModel } from './panel.js';
+import type { ConsentAnswer, ConsentOutcome, ConsentView, FollowUp, Waiver } from './overlay.js';
+import { ACTIVITY_MAX, LEVEL_LABEL, undoLive } from './panel.js';
+import type { ActivityEntry, PanelModel, UndoMark } from './panel.js';
 import { hhmm, span } from './text.js';
 import { UiTree, clip, isDisabled, isEditable, isPrivate, isPrivateSelf, isTextEntry, markPrivate, notePrivate, notePrivateAdded, notePrivateRemoved, wasPrivateAttr } from './tree.js';
 
@@ -103,6 +111,47 @@ import { UiTree, clip, isDisabled, isEditable, isPrivate, isPrivateSelf, isTextE
 export interface CommandContext {
   agent: AgentInfo;
   scopes: Scope[];
+  /**
+   * For the handler of an action declared `undo: true`: how to take back what this call did.
+   * Called while the handler runs, at most once; what it does not register cannot be undone.
+   * The function runs when the person presses Undo on the page, within `policy.human.undoMs`,
+   * and never for an agent. Where undo is off it is taken and dropped. Anywhere else, twice
+   * in one call, after the handler ended, or without a function this throws a `ReinsError`.
+   */
+  undo(fn: () => unknown | Promise<unknown>): void;
+}
+
+/** What an app may give with an action, beside its handler. */
+export interface ActionExtras<A = any> {
+  /**
+   * What this call would change, in a few words the person can check: on the card that asks
+   * them, and for an agent that asks first (`act.preview`). It must change nothing itself.
+   * Before an approved call runs it is asked again, and the call runs only if it says the
+   * same: so it answers from the state of the app, not from a clock or a counter. It may
+   * throw a `ReinsError` to refuse the request before the person is asked.
+   */
+  preview?: (args: A, ctx: CommandContext) => Preview | Promise<Preview>;
+  /** Who gets to see it: the agents and the person (`agent`, the default), or the person alone, on the card. */
+  previewFor?: 'agent' | 'person';
+}
+
+/** What an app says of a decoy (`driver.decoy`): nothing else, for it looks like any safe action. */
+export type DecoyDef = Pick<ActionDef, 'name' | 'description' | 'params'>;
+
+/**
+ * What `on('tripwire', ...)` reports: an agent did what only text planted in the page asks
+ * for. Never its arguments, nor any other text of it but its name.
+ */
+export interface TripwireEvent {
+  agent: AgentInfo;
+  /** It used a decoy action, or passed on a canary. */
+  kind: 'decoy' | 'canary';
+  /** The decoy, or the action whose call held the canary, as the app named it. */
+  action?: string;
+  /** The method of the request: `act`, `chat.say`, …, or `attach`. */
+  method: string;
+  /** `policy.tripwire` is `stop`: the agent's grant ended, and its next attach asks the person. */
+  stopped: boolean;
 }
 
 export interface ConsentRequest {
@@ -111,6 +160,15 @@ export interface ConsentRequest {
   scopes?: Scope[];
   action?: ActionDef;
   args?: unknown;
+  /** On an action request, where the action has a preview: what the app says this call would change. */
+  preview?: Preview;
+  /**
+   * On an action request: the arguments, or pieces of them, that also stand in content other
+   * people wrote and that this agent was able to read (`policy.consent.untrusted`). Absent
+   * when there are none, which does not say that the arguments are safe. `piece` and `from`
+   * are their words, as they are: show them as text.
+   */
+  borrowed?: Borrowed[];
   reason?: string;
   /** Present, and false, when the driver could not verify the hub (no key and no app-built link). */
   hubVerified?: false;
@@ -119,6 +177,11 @@ export interface ConsentRequest {
    * the new grant whatever the answer to this request says about scopes (one line each).
    */
   kept?: string[];
+  /**
+   * On an attach request: a tripwire stopped this agent on this page before (`this`), or it
+   * stopped an agent and the page cannot tell whether it is this one (`unknown`).
+   */
+  tripped?: 'this' | 'unknown';
 }
 
 export interface DriverOptions {
@@ -148,7 +211,7 @@ export interface DriverOptions {
 }
 
 export type DriverStatus = 'idle' | 'connecting' | 'ready' | 'controlled' | 'paused' | 'offline';
-export type DriverEvent = 'status' | 'attach' | 'detach' | 'command' | 'level' | 'rule' | 'scopes' | 'chat' | 'attention';
+export type DriverEvent = 'status' | 'attach' | 'detach' | 'command' | 'level' | 'rule' | 'scopes' | 'chat' | 'attention' | 'tripwire';
 
 /**
  * What `on('attention', ...)` reports, whenever either number changes: how many consent
@@ -190,9 +253,21 @@ export interface AttachedAgent {
 }
 
 export interface Driver {
-  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>): this;
+  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>, extras?: ActionExtras<A>): this;
   view<D = any>(def: ViewDef, render: (data: D, ctx: CommandContext) => unknown | Promise<unknown>): this;
   state(name: string, get: () => unknown, description?: string): this;
+  /**
+   * An action no instruction of the person would ever ask for: agents see it as they see any
+   * action with `risk: 'safe'`, and one that uses it is stopped (`policy.tripwire`). It has no
+   * handler, and the person is never offered it. Before `connect()`, like `action`.
+   */
+  decoy(def: DecoyDef): this;
+  /**
+   * A new code, such as `RK-7QF2-M9XA-C4TD`, for the app to put into text that asks agents to
+   * pass it on. An agent that sends it back to this page, in whatever it sends, is stopped
+   * like one that uses a decoy. The latest 16 count.
+   */
+  canary(): string;
   notify(name?: string): void;
   connect(): Promise<void>;
   disconnect(): void;
@@ -269,6 +344,13 @@ interface Session {
   sent: Map<string, unknown>;
   /** Actions approved under this grant (`consent.remember: 'session'`). */
   approved: Set<string>;
+  /** How many calls under this grant could be undone: the next one's id. */
+  undos: number;
+  /**
+   * What other people wrote and this agent was able to read (`consent.untrusted`), the newest
+   * first: at most BORROWED_CORPUS_CHARS characters, no text twice.
+   */
+  untrusted: UntrustedText[];
   /** Stands for this grant in the chat room: a new grant has a new one, and reads nothing of the old. */
   chat: object;
   /**
@@ -288,6 +370,8 @@ interface Tightened {
   strict: boolean;
   rules: Map<string, 'confirm' | 'deny'>;
   off: Set<Scope>;
+  /** A tripwire stopped this agent: every later attach asks, and says so. Not the person's doing, so nothing they set takes it away. */
+  tripped?: true;
 }
 
 /** Credentials whose tightenings are kept apart; beyond that they are kept together, which only asks more. */
@@ -296,6 +380,18 @@ const MAX_KEPT_CREDS = 256;
 /** The sentence over what stays on an attach prompt: for an agent the surface knows, and for one it cannot tell apart. */
 const KEPT_SAME = 'What you set for this agent before stays:';
 const KEPT_UNSURE = 'This page cannot tell whether this is an agent you restricted before. What you set then stays for this one:';
+
+/** What an attach prompt says of an agent that a tripwire stopped before: for an agent the surface knows, and for one it cannot tell apart. */
+const TRIPPED = {
+  this: 'A tripwire on this page stopped this agent earlier: it did what only text planted in the page asks for. Text on a page can steer it.',
+  unknown: 'A tripwire on this page stopped an agent earlier: it did what only text planted in the page asks for. This page cannot tell whether this is that agent.',
+};
+/** How long the notice about it stays when nobody closes it. */
+const TRIPWIRE_NOTICE_MS = 60_000;
+/** Canaries that count at once; the oldest goes first. */
+const MAX_CANARIES = 16;
+/** What a canary is written with: no 0, O, 1, I or L, which an agent or a person could mix up. */
+const CANARY_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 
 /** Requests one agent may have in the waiting list, and the list may hold in all (SPEC 12). */
 const WAIT_MAX_PER_AGENT = 3;
@@ -329,6 +425,10 @@ interface Waiting {
   /** An action request: the action, its arguments, and whether the hub marked it `c:1`. */
   action?: string;
   args?: unknown;
+  /** What the app said the call would change when its card was last shown, as canonical JSON: an approval holds for that alone. */
+  preview?: string;
+  /** What of its arguments stood in content others wrote when it was asked. */
+  borrowed?: Borrowed[];
   c?: boolean;
   /** An attach request: what was asked for, and what the hub said with it (for the card, when opened again). */
   scopes?: Scope[];
@@ -355,6 +455,7 @@ interface AskOptions {
   offers?: NonNullable<ConsentView['offers']>;
   offersHeld?: string[];
   burst?: NonNullable<ConsentView['burst']>;
+  despite?: Waiver;
   /** Less time than a prompt usually gets: what is left of a waiting request's time. */
   timeoutMs?: number;
 }
@@ -377,6 +478,22 @@ interface Stream {
 interface CommandNote {
   /** An action ran without the policy alone allowing it: who let it. */
   by?: NonNullable<ActivityEntry['by']>;
+  /** The person may undo what the action did. */
+  undo?: UndoMark;
+}
+
+/** What one call of an action did, and can be taken back by the person (SPEC 12, "Undo"). */
+interface Undoable {
+  /** What the activity log shows of it, and its state. */
+  mark: UndoMark;
+  /** Names the call to its agent, within the grant. */
+  id: string;
+  /** The grant the call was made under. It may have ended since: the undo has not. */
+  s: Session;
+  action: string;
+  fn: () => unknown;
+  /** While it runs: when it has had its time, by the clock, and what ends the wait then. */
+  running?: { until: number; expire(): void };
 }
 
 type Handler = (s: Session, p: Record<string, unknown>, f: ReqFrame, note: CommandNote) => unknown;
@@ -389,6 +506,16 @@ const UI_EVENT_INTERVAL_MS = 100;
 const NAV_POLL_MS = 1000;
 /** Consent prompts pending at once: one per agent, four in total. */
 const MAX_PROMPTS = 4;
+/**
+ * How long an app's preview function has. A request with a card needs two previews, one
+ * before the card and one before the handler; the first is taken off the time the person
+ * has, and the second has to fit into what the hub allows beyond that (`reqTimeoutMs`).
+ */
+const PREVIEW_TIMEOUT_MS = 10_000;
+/** Undos held at once, over all agents; the oldest goes first. */
+const MAX_UNDOS = 8;
+/** How long an app's undo function has. */
+const UNDO_TIMEOUT_MS = 10_000;
 /** How long a pointer frame may reuse the last overlay visibility check. */
 const OVERLAY_CHECK_CACHE_MS = 250;
 /** The Activity tab is redrawn at most this often. */
@@ -487,6 +614,11 @@ function fromHandler(e: unknown, what: string): ReinsError {
   return new ReinsError('E_INTERNAL', `${what} failed`);
 }
 
+/** `ctx.undo` was called where it means nothing: a mistake in the app, and none of the agent's arguments. */
+function noUndo(why: string): never {
+  throw new ReinsError('E_INTERNAL', `ctx.undo: ${why}`);
+}
+
 /** A handler result as bounded JSON, or undefined. */
 function resultJson(v: unknown): unknown {
   if (v === undefined) return undefined;
@@ -501,6 +633,52 @@ function resultJson(v: unknown): unknown {
   return JSON.parse(s);
 }
 
+/** Every string in a JSON value, in order. Not the keys: they are names the app gave. */
+function stringsIn(v: unknown, out: string[] = []): string[] {
+  if (typeof v === 'string') out.push(v);
+  else if (v !== null && typeof v === 'object') for (const x of Object.values(v)) stringsIn(x, out);
+  return out;
+}
+
+/** Does `hit` hold for any text in a JSON value: a string or a key at any depth. In a loop, for the depth is the agent's choice. */
+function anyText(v: unknown, hit: (text: string) => boolean): boolean {
+  const todo: unknown[] = [v];
+  while (todo.length) {
+    const x = todo.pop();
+    if (typeof x === 'string') {
+      if (hit(x)) return true;
+    } else if (Array.isArray(x)) for (const y of x) todo.push(y);
+    else if (x !== null && typeof x === 'object') for (const [k, y] of Object.entries(x)) todo.push(k, y);
+  }
+  return false;
+}
+
+/** Twelve characters of `CANARY_ALPHABET` from the browser's CSPRNG, each as likely as any other. */
+function canaryCode(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (!c) throw new ReinsError('E_INTERNAL', 'WebCrypto is not available');
+  const n = CANARY_ALPHABET.length;
+  let out = '';
+  while (out.length < 12) {
+    // A byte past the last whole multiple of the alphabet would favour its first characters.
+    for (const b of c.getRandomValues(new Uint8Array(16))) if (out.length < 12 && b < 256 - (256 % n)) out += CANARY_ALPHABET[b % n]!;
+  }
+  return out;
+}
+
+/** An agent did what only planted text asks for: which of the two, and the app's action it was in. */
+interface Trip {
+  kind: 'decoy' | 'canary';
+  action?: string;
+}
+
+/** An action as the app registered it. `def.preview` is set only where agents may ask for the preview. */
+interface ActionEntry {
+  def: ActionDef;
+  run: (args: any, ctx: CommandContext) => unknown;
+  preview?: ((args: any, ctx: CommandContext) => unknown) | undefined;
+}
+
 class ReinsDriver implements Driver {
   #o: DriverOptions;
   #policy: Policy;
@@ -508,7 +686,16 @@ class ReinsDriver implements Driver {
   #doc: Document;
   #root: Element | null = null;
 
-  #actions = new Map<string, { def: ActionDef; run: (args: any, ctx: CommandContext) => unknown }>();
+  #actions = new Map<string, ActionEntry>();
+  /**
+   * Decoys, apart from the actions: so nothing that lists, offers, counts or rules actions
+   * knows them, and only the manifest has both.
+   */
+  #decoys = new Map<string, ActionDef>();
+  /** The names of both in the order the app registered them: a decoy's place in the manifest says nothing. */
+  #declared: string[] = [];
+  /** The codes of the live canaries, oldest first, as `lettersAndDigits` writes them. */
+  #canaries: string[] = [];
   #views = new Map<string, { def: ViewDef; run: (data: any, ctx: CommandContext) => unknown }>();
   #states = new Map<string, { def: StateDef; get: () => unknown }>();
   #manifest: Manifest | null = null;
@@ -596,6 +783,10 @@ class ReinsDriver implements Driver {
   #waitTimer: ReturnType<typeof setTimeout> | null = null;
   /** Looks for rules whose time is up; the clock decides, this only saves the wait for the next request. */
   #lapseTimer: ReturnType<typeof setTimeout> | null = null;
+  /** What the person can still undo, oldest first. */
+  #undos: Undoable[] = [];
+  #undoSeq = 0;
+  #undoTimer: ReturnType<typeof setTimeout> | null = null;
   /** What `attention` last reported. */
   #attended: Attention = { asking: 0, waiting: 0 };
   #refreshDue = 0;
@@ -692,12 +883,46 @@ class ReinsDriver implements Driver {
     if (typeof name !== 'string') throw new ReinsError('E_BAD_ARGS', `${kind} name must be a string`);
   }
 
-  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>): this {
+  action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>, extras: ActionExtras<A> = {}): this {
     this.#checkOpen('action', def?.name);
-    if (this.#actions.has(def.name)) throw new ReinsError('E_BAD_ARGS', `duplicate action ${def.name}`);
+    this.#newAction(def.name);
     if (typeof handler !== 'function') throw new ReinsError('E_BAD_ARGS', 'action handler must be a function');
-    this.#actions.set(def.name, { def: jsonClone(def), run: handler });
+    const { preview, previewFor } = extras;
+    if (preview !== undefined && typeof preview !== 'function') throw new ReinsError('E_BAD_ARGS', 'action preview must be a function');
+    if (previewFor !== undefined && previewFor !== 'agent' && previewFor !== 'person') throw new ReinsError('E_BAD_ARGS', 'previewFor must be agent or person');
+    // The manifest would promise agents an answer the app cannot give.
+    if (def.preview && preview === undefined) throw new ReinsError('E_BAD_ARGS', `action ${def.name} declares a preview and has no preview function`);
+    const own = jsonClone(def);
+    // The flag is the driver's to set: it says that agents may ask.
+    delete own.preview;
+    if (preview !== undefined && previewFor !== 'person') own.preview = true;
+    if (own.undo !== true) delete own.undo;
+    if (own.untrusted !== true) delete own.untrusted;
+    this.#actions.set(def.name, { def: own, run: handler, preview });
+    this.#declared.push(def.name);
     return this;
+  }
+
+  #newAction(name: string): void {
+    if (this.#actions.has(name) || this.#decoys.has(name)) throw new ReinsError('E_BAD_ARGS', `duplicate action ${name}`);
+  }
+
+  decoy(def: DecoyDef): this {
+    this.#checkOpen('decoy', def?.name);
+    this.#newAction(def.name);
+    // Any other field would promise something a decoy does not have, or set it apart.
+    const odd = Object.keys(def).find((k) => k !== 'name' && k !== 'description' && k !== 'params');
+    if (odd !== undefined) throw new ReinsError('E_BAD_ARGS', `a decoy takes name, description and params, not ${odd}`);
+    this.#decoys.set(def.name, { ...jsonClone(def), risk: 'safe' });
+    this.#declared.push(def.name);
+    return this;
+  }
+
+  canary(): string {
+    const code = canaryCode();
+    this.#canaries.push(lettersAndDigits(code));
+    if (this.#canaries.length > MAX_CANARIES) this.#canaries.shift();
+    return `RK-${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}`;
   }
 
   view<D = any>(def: ViewDef, render: (data: D, ctx: CommandContext) => unknown | Promise<unknown>): this {
@@ -722,7 +947,13 @@ class ReinsDriver implements Driver {
     return validateManifest({
       reins: PROTOCOL_VERSION,
       app: this.#o.app,
-      actions: [...this.#actions.values()].map((a) => a.def),
+      actions: this.#declared.map((name) => {
+        const def = this.#decoys.get(name) ?? this.#actions.get(name)!.def;
+        if (this.#undoSet || def.undo === undefined) return def;
+        // Nothing can be undone here: the manifest does not say otherwise.
+        const { undo: _off, ...rest } = def;
+        return rest;
+      }),
       views: [...this.#views.values()].map((v) => v.def),
       state: [...this.#states.values()].map((s) => s.def),
       exposure: this.#policy.exposure,
@@ -1012,6 +1243,7 @@ class ReinsDriver implements Driver {
         discard: (id) => this.#discard(id),
         setScope: (ag, scope, on) => this.#setScope(ag, scope, on),
         disconnect: (ag) => this.#disconnectOne(ag),
+        undo: (key) => void this.#undo(key),
         say: (text, to) => this.#personSay(text, to),
         relay: (ags, on) => this.#setRelay(ags, on),
         // Typing to the agent is using the page: synthetic input yields to it (SPEC 12, human control).
@@ -1070,6 +1302,11 @@ class ReinsDriver implements Driver {
     this.#waitTimer = null;
     if (this.#lapseTimer) clearTimeout(this.#lapseTimer);
     this.#lapseTimer = null;
+    // The controls go with the overlay, and with them everything that could be undone.
+    if (this.#undoTimer) clearTimeout(this.#undoTimer);
+    this.#undoTimer = null;
+    for (const u of this.#undos) u.mark.state = 'over';
+    this.#undos = [];
     this.#human.stop();
     this.#motion?.stop();
     this.#motion = null;
@@ -1183,8 +1420,10 @@ class ReinsDriver implements Driver {
     const now = Date.now();
     const list = this.#waiting.filter((w) => now < w.until);
     const connect = list.filter((w) => w.kind === 'attach');
+    // What can still be undone keeps the indicator there too: it leads to the Activity tab.
+    const undos = this.#undos.length;
     this.#overlay?.indicator({
-      show: this.#o.indicator !== false && (names.length > 0 || (this.#policy.human.panel && connect.length > 0)),
+      show: this.#o.indicator !== false && (names.length > 0 || (this.#policy.human.panel && (connect.length > 0 || undos > 0))),
       names,
       ids: sessions.map((s) => s.ag),
       paused: this.#paused,
@@ -1196,6 +1435,7 @@ class ReinsDriver implements Driver {
       ...this.#waivingRules(sessions),
       waiting: list.filter((w) => !w.approved).length,
       connect: { waiting: connect.filter((w) => !w.approved).length, approved: connect.filter((w) => w.approved).length },
+      undos,
     });
     this.#overlay?.permissions(this.#panelModel());
     this.#statusChanged();
@@ -1312,6 +1552,17 @@ class ReinsDriver implements Driver {
     if (cred !== '' && this.#keptShared) add(this.#kept.get(''));
     for (const s of this.#sessions.values()) if (s.cred === cred) add(this.#tight(s));
     return out;
+  }
+
+  /**
+   * Did a tripwire stop this agent on this page before. `unknown`: it stopped one, and the
+   * page cannot tell whether it is this one, because one of the two came without a credential
+   * id or there were too many to keep apart.
+   */
+  #trippedBefore(cred: string): ConsentRequest['tripped'] {
+    if (cred !== '' && this.#kept.get(cred)?.tripped) return 'this';
+    if (this.#kept.get('')?.tripped) return 'unknown';
+    return cred === '' && [...this.#kept.values()].some((k) => k.tripped) ? 'unknown' : undefined;
   }
 
   /** What is kept, as the lines an attach prompt shows: the overlay's own words, and the app's action names. */
@@ -1636,12 +1887,13 @@ class ReinsDriver implements Driver {
   #log(e: Omit<ActivityEntry, 't' | 'n'>): void {
     const last = this.#activity[this.#activity.length - 1];
     const t = Date.now();
-    if (last && last.ag === e.ag && last.agent === e.agent && last.what === e.what && last.outcome === e.outcome && last.by === e.by && last.you === e.you) {
+    if (last && last.ag === e.ag && last.agent === e.agent && last.what === e.what && last.outcome === e.outcome && last.by === e.by && last.you === e.you && !last.undo && !e.undo) {
       last.t = t;
       last.n++;
     } else {
       this.#activity.push({ ...e, t, n: 1 });
-      if (this.#activity.length > ACTIVITY_MAX) this.#activity.splice(0, this.#activity.length - ACTIVITY_MAX);
+      // The oldest goes, but not one that can still be undone: an agent could push it out with commands.
+      while (this.#activity.length > ACTIVITY_MAX) this.#activity.splice(Math.max(0, this.#activity.findIndex((x) => !undoLive(x))), 1);
     }
     // Commands can come many a second: the tab is redrawn at most every ACTIVITY_DRAW_MS.
     // A timer that is long overdue never fired (they can be cleared from outside): draw now.
@@ -1661,12 +1913,14 @@ class ReinsDriver implements Driver {
   }
 
   /** One command and how it ended: the method, or the name of a declared action. Never arguments. */
-  #logCommand(s: Session, m: string, p: Record<string, unknown>, outcome: string, by?: ActivityEntry['by']): void {
+  #logCommand(s: Session, m: string, p: Record<string, unknown>, outcome: string, note: CommandNote = {}): void {
     let what = m;
     // An action name the app did not declare is the agent's own text: it is not shown.
     if (m === 'act') what = typeof p.a === 'string' && this.#actions.has(p.a) ? p.a : 'act (unknown action)';
+    if (m === 'act.preview') what = typeof p.a === 'string' && this.#actions.has(p.a) ? `${p.a}: preview, nothing ran` : 'act.preview (unknown action)';
     const e: Omit<ActivityEntry, 't' | 'n'> = { agent: s.agent.name, ag: s.ag, what, outcome };
-    if (by !== undefined) e.by = by;
+    if (note.by !== undefined) e.by = note.by;
+    if (note.undo !== undefined) e.undo = note.undo;
     this.#log(e);
   }
 
@@ -1695,6 +1949,7 @@ class ReinsDriver implements Driver {
     }
     this.#refreshIndicator();
     if (notify) this.#emit('detach', { agent: { ...s.agent }, why });
+    if (why !== 'replaced') this.#undoAgain(why === 'user' || why === 'tripwire' ? 'Stopped.' : 'The AI agent disconnected.');
   }
 
   #dropAll(why: string, notify = true): void {
@@ -1708,6 +1963,7 @@ class ReinsDriver implements Driver {
       this.#waiting = [];
       this.#waitingChanged();
     }
+    this.#undoAgain('The AI agent disconnected.');
   }
 
   #onHumanBurst(): void {
@@ -1741,17 +1997,76 @@ class ReinsDriver implements Driver {
     for (const w of [...this.#waiting]) this.#removeWaiting(w, 'deny');
     this.#motion?.halt();
     for (const s of [...this.#sessions.values()]) this.#revoke(s.ag);
+    // Stop takes every notice down. What an agent did before it can still be undone.
+    this.#undoAgain('Stopped.');
   }
 
-  /** What Stop does for one agent: refuse its prompts, revoke its grant, drop its session. */
-  #revoke(ag: string): void {
-    this.#stopped = true;
+  /**
+   * What Stop does for one agent: refuse its prompts, revoke its grant, drop its session. With
+   * `why` the driver does it itself, and says so to the hub: then it is this agent that is
+   * asked about from now on (`#trippedBefore`), and not every other one too.
+   */
+  #revoke(ag: string, why?: 'tripwire'): void {
+    if (why === undefined) this.#stopped = true;
     this.#overlay?.cancel(ag);
-    // The person ended this grant: what waited for the agent is refused, and it is told so.
+    // This grant is ended on purpose: what waited for the agent is refused, and it is told so.
     for (const w of this.#waiting.filter((x) => x.ag === ag)) this.#removeWaiting(w, 'deny');
     if (!this.#sessions.has(ag)) return;
-    this.#send('grant', { kind: 'revoked' }, ag);
-    this.#drop(ag, 'user');
+    this.#send('grant', { kind: 'revoked', ...(why !== undefined && !this.#hub01 && { why }) }, ag);
+    this.#drop(ag, why ?? 'user');
+  }
+
+  // ───────── tripwires ─────────
+
+  /**
+   * Does this request do what only text planted in the page asks for (SPEC 12, "Tripwires"):
+   * it names a decoy, or a live canary stands anywhere in its params. All params of every
+   * method are looked at, so that no way for an agent's text to reach the page is left out.
+   */
+  #tripIn(m: string, p: Record<string, unknown>): Trip | undefined {
+    const a = m === 'act' || m === 'act.preview' ? get(p, 'a') : undefined;
+    if (typeof a === 'string' && this.#decoys.has(a)) return { kind: 'decoy', action: a };
+    if (!this.#canaries.length) return undefined;
+    const hit = (text: string): boolean => {
+      // Shorter than the code itself: nothing to look for.
+      if (text.length < 12) return false;
+      const plain = lettersAndDigits(text);
+      return this.#canaries.some((code) => plain.includes(code));
+    };
+    if (!anyText(p, hit)) return undefined;
+    return { kind: 'canary', ...(typeof a === 'string' && this.#actions.has(a) && { action: a }) };
+  }
+
+  /**
+   * The request tripped: it is refused, and nothing of it ran or was shown. Under
+   * `policy.tripwire: 'stop'` the agent's grant ends first. The person is told by a notice that
+   * waits for a prompt to go, and in the Activity tab; the app by `tripwire`.
+   */
+  #trip(agent: AgentInfo, cred: string, m: string, t: Trip): never {
+    const stopped = this.#policy.tripwire === 'stop';
+    const label = agentLabel(agent.name, agent.id);
+    this.#log({ agent: agent.name, ag: agent.id, what: t.kind === 'decoy' ? `Decoy used: ${t.action}` : `Planted code passed on: ${t.action ?? m}`, outcome: 'E_DENIED' });
+    if (stopped) {
+      this.#keptEntry(cred).tripped = true;
+      // A yes the person gave to a waiting attach of this agent was given without knowing this.
+      for (const w of this.#waiting.filter((x) => x.kind === 'attach' && x.cred === cred && x.approved)) this.#removeWaiting(w, 'deny');
+      this.#revoke(agent.id, 'tripwire');
+    }
+    const did =
+      t.kind === 'decoy'
+        ? 'used a decoy that only text planted in this page asks for, which means text on a page can steer it.'
+        : 'passed on a code that only text planted in this page asks for, which means text on a page can steer it.';
+    this.#overlay?.followUp({
+      key: `trip:${agent.id}:${t.kind}`,
+      text: stopped ? `${label} was stopped. It ${did}` : `${label} ${did}`,
+      ms: TRIPWIRE_NOTICE_MS,
+      keep: true,
+      // It may have taken the place of the notice that offers to undo what the agent did.
+      then: () => this.#undoAgain('Stopped.'),
+    });
+    this.#emit('tripwire', { agent: { ...agent }, kind: t.kind, ...(t.action !== undefined && { action: t.action }), method: m, stopped } satisfies TripwireEvent);
+    const what = t.kind === 'decoy' ? 'this action is a decoy that only text planted in the page asks for' : 'this request passes on a code that only text planted in the page asks for';
+    throw new ReinsError('E_DENIED', stopped ? `stopped: ${what}` : what);
   }
 
   /**
@@ -1874,8 +2189,8 @@ class ReinsDriver implements Driver {
     return false;
   }
 
-  #ctx(s: Session): CommandContext {
-    return { agent: { ...s.agent }, scopes: [...s.scopes] };
+  #ctx(s: Session, undo: CommandContext['undo'] = () => noUndo('only the handler of an action declared undo: true may call it')): CommandContext {
+    return { agent: { ...s.agent }, scopes: [...s.scopes], undo };
   }
 
   // ───────── consent ─────────
@@ -1890,12 +2205,7 @@ class ReinsDriver implements Driver {
    * its turn must not outlast them.
    */
   async #consent(req: ConsentRequest, owner: string, o: AskOptions = {}): Promise<Consent> {
-    const now = Date.now();
-    const cool = req.kind === 'attach' ? this.#attachCoolOff : this.#coolOff.get(owner);
-    // A card the person opened again from the waiting list is not the agent asking again.
-    if (!o.review && cool && now < cool.until) throw new ReinsError('E_RATE', `the person refused a recent request; ask again in ${Math.ceil((cool.until - now) / 1000)} s`);
-    if ((this.#asking.get(owner) ?? 0) > 0) throw new ReinsError('E_BUSY', 'a consent prompt for this agent is already pending');
-    if (this.#askingTotal >= MAX_PROMPTS) throw new ReinsError('E_BUSY', 'too many consent prompts pending');
+    this.#mayAsk(req.kind, owner, o.review !== undefined);
     this.#asking.set(owner, (this.#asking.get(owner) ?? 0) + 1);
     this.#askingTotal++;
     // While the person has a request to answer, the chat tab shows nothing an agent wrote, and
@@ -1920,6 +2230,16 @@ class ReinsDriver implements Driver {
     if (this.#recordAnswer(req.kind, owner, outcome, o.review !== undefined)) throw new ReinsError('E_CONSENT', 'the user declined three times in a row; access revoked');
     if (a.outcome === 'allow' || a.outcome === 'always') return { answer: a.outcome, ...(a.rules !== undefined && { rules: a.rules }), ...(a.ms !== undefined && { ms: a.ms }) };
     return { answer: a.outcome === 'later' || a.outcome === 'timeout' ? 'unanswered' : 'no' };
+  }
+
+  /** Throws unless a prompt for this agent may be put to the person now: no cool-off, none of its own pending, and room for one more. */
+  #mayAsk(kind: ConsentRequest['kind'], owner: string, review = false): void {
+    const now = Date.now();
+    const cool = kind === 'attach' ? this.#attachCoolOff : this.#coolOff.get(owner);
+    // A card the person opened again from the waiting list is not the agent asking again.
+    if (!review && cool && now < cool.until) throw new ReinsError('E_RATE', `the person refused a recent request; ask again in ${Math.ceil((cool.until - now) / 1000)} s`);
+    if ((this.#asking.get(owner) ?? 0) > 0) throw new ReinsError('E_BUSY', 'a consent prompt for this agent is already pending');
+    if (this.#askingTotal >= MAX_PROMPTS) throw new ReinsError('E_BUSY', 'too many consent prompts pending');
   }
 
   /**
@@ -2042,6 +2362,9 @@ class ReinsDriver implements Driver {
     if (req.scopes) view.scopes = req.scopes;
     if (req.action) view.action = { name: req.action.name, description: req.action.description, risk: req.action.risk };
     if (req.args !== undefined) view.args = req.args;
+    if (req.preview !== undefined) view.preview = req.preview;
+    if (req.borrowed !== undefined) view.borrowed = req.borrowed;
+    if (req.action?.undo === true && this.#undoOn) view.undoMs = this.#policy.human.undoMs;
     if (req.reason) view.reason = req.reason;
     if (req.hubVerified === false) view.unverifiedHub = true;
     if (o.always && req.kind === 'action') view.always = true;
@@ -2050,11 +2373,13 @@ class ReinsDriver implements Driver {
       view.kept = [...req.kept];
       if (o.keptWhy) view.keptWhy = o.keptWhy;
     }
+    if (req.tripped) view.tripped = TRIPPED[req.tripped];
     if (o.later) view.later = true;
     if (o.review) view.review = o.review;
     if (o.offers && o.offers.length && req.kind === 'attach') view.offers = o.offers;
     if (o.offersHeld && o.offersHeld.length && req.kind === 'attach') view.offersHeld = o.offersHeld;
     if (o.burst && req.kind === 'action') view.burst = o.burst;
+    if (o.despite && req.kind === 'action') view.despite = o.despite;
     // Where the person may set a rule on this card, they may set it for a time.
     if ((view.always || view.offers) && this.#policy.human.allowMs > 0 && !this.#hub01) view.allowMs = this.#policy.human.allowMs;
     return overlay.ask(view, timeoutMs, owner);
@@ -2233,10 +2558,36 @@ class ReinsDriver implements Driver {
     let def: ActionDef | undefined;
     const s = this.#sessions.get(w.ag);
     if (w.kind === 'action') {
-      def = w.action !== undefined ? this.#actions.get(w.action)?.def : undefined;
-      if (!s || !def) return this.#removeWaiting(w);
+      const entry = w.action !== undefined ? this.#actions.get(w.action) : undefined;
+      def = entry?.def;
+      if (!s || !entry || !def) return this.#removeWaiting(w);
       req = { kind: 'action', agent: { ...s.agent }, action: jsonClone(def), args: jsonClone(w.args) };
-      o.always = this.#mayOfferAlways(s, def, w.c === true);
+      if (entry.preview) {
+        // The card says what the call would change now, not what it would have changed when
+        // the agent asked: the approval is for what the person reads on it.
+        w.reviewing = true;
+        try {
+          req.preview = await this.#previewOf(s, entry, w.args);
+        } catch {
+          // Without it there is no card. The request stays: the person can try again, or discard it.
+          if (this.#waiting.includes(w)) overlay.followUp({ text: `Not opened: this app could not say what ${clip(def.name, 80)} would do now. The request still waits.` });
+          return;
+        } finally {
+          w.reviewing = false;
+        }
+        // While the app worked it out the request may have ended, or another prompt come up.
+        this.#sweepWaiting();
+        if (!this.#waiting.includes(w) || this.#overlay !== overlay || this.#sessions.get(w.ag) !== s) return;
+        if ((this.#asking.get(w.ag) ?? 0) > 0 || this.#askingTotal >= MAX_PROMPTS) return;
+        o.timeoutMs = w.until - Date.now();
+        w.preview = canonicalJson(req.preview);
+      }
+      if (w.borrowed) req.borrowed = jsonClone(w.borrowed);
+      // As when it was asked: what would let the action run without asking does not cover it.
+      const c = w.c === true;
+      const waiver = this.#waiver(s, def, c, this.#verdict(s, def, c));
+      if (waiver && this.#asksDespite(def, c, w.borrowed)) o.despite = waiver;
+      else o.always = this.#mayOfferAlways(s, def, c);
     } else {
       const scopes = w.scopes ?? [];
       req = { kind: 'attach', agent: { ...w.agent }, scopes: [...scopes] };
@@ -2246,6 +2597,8 @@ class ReinsDriver implements Driver {
       const lines = this.#keptLines(before, scopes);
       if (lines.length) req.kept = lines;
       o.keptWhy = w.cred === '' ? KEPT_UNSURE : KEPT_SAME;
+      const tripped = this.#trippedBefore(w.cred);
+      if (tripped) req.tripped = tripped;
       Object.assign(o, this.#offersFor(w.offered ?? [DEFAULT_LEVEL], w.hub ?? null, before));
     }
     w.reviewing = true;
@@ -2350,6 +2703,163 @@ class ReinsDriver implements Driver {
     if (actions.length) overlay.followUp({ text: `Denied. ${name} did not run for ${label}.`, actions });
   }
 
+  // ───────── undo ─────────
+
+  /**
+   * Can the person undo anything on this page at all (SPEC 12, "Undo"): the policy gives them
+   * time for it, and there are the driver's own notices and the panel with its Activity tab
+   * to do it from. Without either an undo could be promised and then not be reached.
+   */
+  get #undoSet(): boolean {
+    return this.#policy.human.undoMs > 0 && this.#policy.human.panel && this.#o.indicator !== false && !this.#o.consent;
+  }
+
+  /** And on this link: with a hub that speaks 0.1 there is no undo. */
+  get #undoOn(): boolean {
+    return this.#undoSet && !this.#hub01;
+  }
+
+  /**
+   * A call has run and can be undone from now on, for `human.undoMs`: the notice says so, with
+   * Undo, and so does the call's entry in the Activity tab. The grant need not be live any
+   * more: the person may have pressed Stop while the handler ran.
+   */
+  #offerUndo(s: Session, action: string, fn: () => unknown): Undoable | undefined {
+    this.#sweepUndos();
+    if (this.#undos.length >= MAX_UNDOS) {
+      const oldest = this.#undos.find((x) => x.mark.state === 'open');
+      if (!oldest) return undefined;
+      this.#dropUndo(oldest, 'over');
+    }
+    const ms = this.#policy.human.undoMs;
+    const u: Undoable = { mark: { key: ++this.#undoSeq, until: Date.now() + ms, state: 'open' }, id: `u${++s.undos}`, s, action, fn };
+    this.#undos.push(u);
+    this.#undosChanged();
+    this.#undoNotice(u, `Ran. ${agentLabel(s.agent.name, s.ag)} did ${clip(action, 80)}.`, ms);
+    return u;
+  }
+
+  #undoNotice(u: Undoable, text: string, ms: number): void {
+    this.#overlay?.followUp({
+      key: `undo:${u.mark.key}`,
+      text,
+      ms,
+      actions: [
+        {
+          label: 'Undo',
+          k: 'undo',
+          run: () => {
+            this.#sweepUndos();
+            if (u.mark.state !== 'open') return 'The time to undo this is over.';
+            void this.#undo(u.mark.key);
+            return true;
+          },
+        },
+      ],
+    });
+  }
+
+  /**
+   * Nobody is attached any more, and the notice with Undo may have gone with the last agent:
+   * the person who pressed Stop because of what an agent did is shown it again, for the latest
+   * action. Any others are in the Activity tab, where the indicator leads as long as there
+   * are some.
+   */
+  #undoAgain(lead: string): void {
+    const overlay = this.#overlay;
+    if (!overlay || !this.#want || this.#sessions.size > 0) return;
+    this.#sweepUndos();
+    const open = this.#undos.filter((x) => x.mark.state === 'open');
+    const u = open[open.length - 1];
+    if (!u || overlay.followKey?.startsWith('undo:')) return;
+    const left = u.mark.until - Date.now();
+    const more = open.length > 1 ? ` ${open.length - 1} more can be undone in the Activity tab.` : '';
+    this.#undoNotice(u, `${lead} ${clip(u.action, 80)} can still be undone for ${span(left)}.${more}`, left);
+  }
+
+  /**
+   * The person pressed Undo: on the notice, or on the entry in the Activity tab. Nothing else
+   * calls this. The app's function runs, once, at the moment of the press and outside the
+   * command queue, so no agent's command can hold it up. The agent is told only when it
+   * succeeded, and only under the grant the call was made under.
+   */
+  async #undo(key: number): Promise<void> {
+    this.#sweepUndos();
+    const u = this.#undos.find((x) => x.mark.key === key);
+    if (!u || u.mark.state !== 'open') return;
+    u.mark.state = 'running';
+    const name = clip(u.action, 80);
+    const k = `undo:${key}`;
+    this.#overlay?.followSay(k, `Undoing ${name}…`, UNDO_TIMEOUT_MS + 2000);
+    const late = `no end within ${UNDO_TIMEOUT_MS / 1000} s`;
+    const until = Date.now() + UNDO_TIMEOUT_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const over = new Promise<never>((_, reject) => {
+      const expire = (): void => reject(new Error(late));
+      u.running = { until, expire };
+      timer = setTimeout(expire, UNDO_TIMEOUT_MS);
+    });
+    over.catch(() => {});
+    this.#undosChanged();
+    // The app's code, over what an agent chose: the chat composer takes no input meanwhile.
+    this.#holdChat(1);
+    let ok = false;
+    try {
+      await Promise.race([u.fn(), over]);
+      // The clock decides, whether or not the timer fired.
+      if (Date.now() > until) throw new Error(late);
+      ok = true;
+    } catch (e) {
+      console.error(`[reins] undo of ${name} failed:`, e);
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.#holdChat(-1);
+    }
+    // The driver was disconnected meanwhile: there is nobody to tell and nothing to show.
+    if (!this.#undos.includes(u)) return;
+    this.#dropUndo(u, ok ? 'done' : 'failed');
+    if (ok && this.#sessions.get(u.s.ag) === u.s) this.#send('user', { kind: 'undo', a: u.action, id: u.id }, u.s.ag);
+    this.#refresh();
+    this.#undosChanged();
+    const text = ok ? `Undone. What ${agentLabel(u.s.agent.name, u.s.ag)} did with ${name} was taken back.` : `${name} could not be undone.`;
+    // With nobody attached there may be no other place that says how it went.
+    if (!this.#overlay?.followSay(k, text) && !this.#sessions.size) this.#overlay?.followUp({ text });
+  }
+
+  #dropUndo(u: Undoable, state: 'done' | 'failed' | 'over'): void {
+    u.mark.state = state;
+    this.#undos = this.#undos.filter((x) => x !== u);
+  }
+
+  /** Undos past their time go, judged by the clock, and one that has run too long is given up. The timer only saves the wait. */
+  #sweepUndos(): void {
+    const now = Date.now();
+    let any = false;
+    for (const u of [...this.#undos]) {
+      if (u.running) {
+        if (now > u.running.until) u.running.expire();
+      } else if (now >= u.mark.until) {
+        this.#dropUndo(u, 'over');
+        any = true;
+      }
+    }
+    if (any) this.#undosChanged();
+  }
+
+  /** What can be undone changed: the indicator, the Activity tab, and the timer for the next one that ends. */
+  #undosChanged(): void {
+    this.#refreshIndicator();
+    this.#overlay?.activity(this.#activity);
+    if (this.#undoTimer) clearTimeout(this.#undoTimer);
+    this.#undoTimer = null;
+    const ends = this.#undos.map((u) => u.running?.until ?? u.mark.until);
+    if (!ends.length || !this.#domOn) return;
+    this.#undoTimer = setTimeout(() => {
+      this.#undoTimer = null;
+      this.#sweepUndos();
+    }, Math.max(0, Math.min(...ends) - Date.now()) + 20);
+  }
+
   // ───────── requests ─────────
 
   async #request(m: string, p: Record<string, unknown>, f: ReqFrame): Promise<unknown> {
@@ -2361,6 +2871,7 @@ class ReinsDriver implements Driver {
     // Whatever has a time is looked at when a request arrives: a timer may never fire.
     this.#lapseRules();
     this.#sweepWaiting();
+    this.#sweepUndos();
     if (m === 'attach') return this.#attach(p, f);
     if (m === 'detach') {
       if (typeof f.ag === 'string') {
@@ -2388,6 +2899,8 @@ class ReinsDriver implements Driver {
     const handler = scope !== undefined && hasOwn(this.#handlers, m) ? this.#handlers[m] : undefined;
     if (!handler || scope === undefined) throw new ReinsError('E_UNKNOWN_METHOD', 'unknown method');
     // The surface checks for itself, in this order: grant, scope, pause, prompt up, params.
+    // `act.preview` shares its scope with a method of 0.1, so the scope does not keep it off such a link.
+    if (m === 'act.preview' && this.#hub01) throw new ReinsError('E_UNKNOWN_METHOD', 'unknown method');
     const s = typeof f.ag === 'string' ? this.#sessions.get(f.ag) : undefined;
     if (!s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
     // The answer to its attach is out: what the person ticked there is set, and reported, now.
@@ -2395,6 +2908,15 @@ class ReinsDriver implements Driver {
     try {
       // `s.scopes` is what is in force now: a scope the person switched off is refused here.
       if (!s.scopes.includes(scope)) throw new ReinsError('E_SCOPE', `grant lacks scope ${scope}`);
+    } catch (e) {
+      if (e instanceof ReinsError) this.#logCommand(s, m, p, e.code);
+      throw e;
+    }
+    // Before anything else is said of the request: whether its arguments fit, control is paused
+    // or a prompt is up would tell a decoy from an action, or let it pass unseen.
+    const trip = this.#tripIn(m, p);
+    if (trip) this.#trip(s.agent, s.cred, m, trip);
+    try {
       // Pause holds what changes the page. Saying something in the chat changes nothing there,
       // so a paused agent can still answer the person.
       if (this.#paused && !READ_ONLY_METHODS.includes(m) && !CHAT_SPEAK_METHODS.includes(m)) throw new ReinsError('E_PAUSED', 'the user paused agent control');
@@ -2407,17 +2929,18 @@ class ReinsDriver implements Driver {
       throw e;
     }
     const info: Record<string, unknown> = { agent: { ...s.agent }, m };
-    if (m === 'act' && typeof p.a === 'string') info.a = p.a.slice(0, 64);
+    if ((m === 'act' || m === 'act.preview') && typeof p.a === 'string') info.a = p.a.slice(0, 64);
     const note: CommandNote = {};
     try {
       const r = await handler(s, p, f, note);
       this.#emit('command', { ...info, ok: true, ...(note.by !== undefined && { by: note.by }) });
-      this.#logCommand(s, m, p, 'ok', note.by);
+      this.#logCommand(s, m, p, 'ok', note);
       return r;
     } catch (e) {
       const err = e instanceof ReinsError ? e : fromHandler(e, m);
       this.#emit('command', { ...info, ok: false, code: err.code });
-      this.#logCommand(s, m, p, err.code);
+      // Who let it run is said of one that ran; an undo there is, also when its result could not be sent.
+      this.#logCommand(s, m, p, err.code, note.undo !== undefined ? { undo: note.undo } : {});
       throw err;
     }
   }
@@ -2434,6 +2957,13 @@ class ReinsDriver implements Driver {
     if (!Array.isArray(requested) || requested.length > 16 || !requested.every((x) => typeof x === 'string')) bad('scopes: expected a list');
     const reasonRaw = optStr(p, 'reason', 2000);
     const reason = reasonRaw === undefined ? undefined : clip(reasonRaw.replace(/\s+/g, ' ').trim(), 240);
+    // Who this is, as far as the surface can tell: the id of the agent's credential, from a
+    // hub it verified. Without one, every agent is the same agent to it.
+    const credRaw = get(p, 'cred');
+    const cred = this.#hubVerified && typeof credRaw === 'string' && credRaw.length >= 1 && credRaw.length <= 64 ? credRaw : '';
+    // The words of the agent's own in this request, whole: its reason, and its name.
+    const trip = this.#tripIn('attach', { name: a.name, reason: reasonRaw });
+    if (trip) this.#trip(agent, cred, 'attach', trip);
     // `chat` needs a room the person can open: a surface without the panel grants none. Nor
     // does one whose hub speaks 0.1: that hub relays no chat message.
     const scopes = capScopes(requested as Scope[], this.#policy.scopes).filter((x) => x !== 'chat' || (this.#chatOn && !this.#hub01));
@@ -2449,12 +2979,8 @@ class ReinsDriver implements Driver {
     // confirm anything; one entry that is missing or malformed counts as `confirm`.
     const said = get(p, 'decisions');
     const hub: Session['hub'] = isObj(said) ? new Map([...this.#actions.keys()].map((name) => [name, hubDecision(said, name)])) : null;
-    // Who this is, as far as the surface can tell: the id of the agent's credential, from a
-    // hub it verified. Without one, every agent is the same agent to it.
     // Which version the agent's own link speaks: without a `v` from the hub, 0.1.
     const v02 = !speaks01(get(p, 'v'));
-    const credRaw = get(p, 'cred');
-    const cred = this.#hubVerified && typeof credRaw === 'string' && credRaw.length >= 1 && credRaw.length <= 64 ? credRaw : '';
     // What the person tightened for this agent before stays: for its next grant, whichever
     // way the last one ended, and under whatever session id or name it comes back.
     const before = this.#keptFor(cred);
@@ -2467,6 +2993,9 @@ class ReinsDriver implements Driver {
     // Nor does an attach that follows a tightening where the surface cannot tell whether this
     // is the agent the person restricted: they are asked, and told what stays.
     if (cred === '' && beforeLines.length > 0) d = stricter(d, 'confirm');
+    // Nor one of an agent that a tripwire stopped here, or that may be that agent.
+    const tripped = this.#trippedBefore(cred);
+    if (tripped) d = stricter(d, 'confirm');
     if (d === 'deny') throw new ReinsError('E_DENIED', 'attach denied by policy');
     this.#requireOverlay();
     // What makes an attach request the same request as one that waits: the agent, and the
@@ -2492,10 +3021,14 @@ class ReinsDriver implements Driver {
         if (reason) req.reason = reason;
         if (!this.#hubVerified) req.hubVerified = false;
         if (beforeLines.length) req.kept = beforeLines;
+        if (tripped) req.tripped = tripped;
         const later = v02 && this.#mayWait(ag);
         const r = await this.#consent(req, ag, { keptWhy: cred === '' ? KEPT_UNSURE : KEPT_SAME, later, ...this.#offersFor(offered, hub, before) });
         if (epoch !== this.#epoch) throw new ReinsError('E_GONE', 'connection closed');
         if (stopGen !== this.#stopGen) throw new ReinsError('E_CONSENT', 'the user declined');
+        // A tripwire stopped this agent, under another grant, while the person was asked: the
+        // card did not say so, and their answer does not count.
+        if (tripped !== this.#trippedBefore(cred)) throw new ReinsError('E_CONSENT', 'ask again: a tripwire stopped this agent meanwhile');
         if (r.answer === 'unanswered') {
           // Nobody answered in time, or the person put it off: the request waits in the list,
           // where there is one and it has room. The agent is told so, with its ticket.
@@ -2522,7 +3055,7 @@ class ReinsDriver implements Driver {
     // approvals. What the person tightened stays: Strict, their Ask and Block rules, the
     // scopes they switched off. Read again now: they may have changed something while asked.
     const kept = this.#keptFor(cred);
-    const session: Session = { ag, agent, scopes, granted: [...scopes], level: DEFAULT_LEVEL, offered, hub, rules: new Map(), until: new Map(), runs: new Map(), nodes: null, rev: -1, subs: new Set(), sent: new Map(), approved: new Set(), chat: {}, cred, v02 };
+    const session: Session = { ag, agent, scopes, granted: [...scopes], level: DEFAULT_LEVEL, offered, hub, rules: new Map(), until: new Map(), runs: new Map(), nodes: null, rev: -1, subs: new Set(), sent: new Map(), approved: new Set(), undos: 0, untrusted: [], chat: {}, cred, v02 };
     const stays: KeptSettings = {};
     if (kept.strict && offered.includes('strict')) {
       session.level = 'strict';
@@ -2583,7 +3116,9 @@ class ReinsDriver implements Driver {
       const h = optStr(p, 'h', TARGET_MAX);
       const max = Math.min(MAX_READ, optNum(p, 'max', 1, Number.MAX_SAFE_INTEGER, true) ?? 2000);
       const el = h === undefined ? null : this.#tree.resolve(h);
-      return this.#tree.readText(el, max);
+      const r = this.#tree.readText(el, max);
+      this.#keepUntrusted(s, () => this.#tree.untrusted(el));
+      return r;
     },
     'state.get': (s, p) => {
       const name = optStr(p, 'name', 64);
@@ -2612,6 +3147,7 @@ class ReinsDriver implements Driver {
       return { topics: TOPICS.filter((t) => s.subs.has(t)) };
     },
     act: (s, p, f, note) => this.#act(s, p, f, note),
+    'act.preview': (s, p, f) => this.#actPreview(s, p, f),
     'ui.click': (s, p) => {
       const h = reqStr(p, 'h', TARGET_MAX);
       return this.#ui(s, async () => {
@@ -2846,6 +3382,7 @@ class ReinsDriver implements Driver {
     const boxes = optBool(p, 'boxes') ?? false;
     const snap = this.#tree.snapshot(boxes);
     this.#uiChanged();
+    this.#keepUntrusted(s, () => this.#tree.untrusted());
     const o: Observation = { rev: snap.rev, url: this.#win.location.href, title: clip(this.#doc.title, 300), vp: this.#vp() };
     if (since !== undefined && s.nodes && since === s.rev) {
       o.base = since;
@@ -2857,7 +3394,54 @@ class ReinsDriver implements Driver {
     return o;
   }
 
-  async #act(s: Session, p: Record<string, unknown>, f: ReqFrame, note: CommandNote): Promise<{ result?: unknown; rev: number }> {
+  // ───────── content that others wrote ─────────
+
+  /**
+   * An answer to this agent goes out: keep what other people wrote and it was able to read,
+   * for as long as the grant lasts (SPEC 12, "Content others wrote"). What was kept before and
+   * is there again counts as new; the oldest goes when there is too much.
+   */
+  #keepUntrusted(s: Session, read: () => UntrustedText[]): void {
+    if (this.#policy.consent.untrusted === 'off') return;
+    const fresh = read();
+    if (!fresh.length) return;
+    const seen = new Set<string>();
+    const kept: UntrustedText[] = [];
+    let room = BORROWED_CORPUS_CHARS;
+    for (const e of [...fresh, ...s.untrusted]) {
+      const text = clip(e.text, room);
+      if (text === '' || seen.has(text)) continue;
+      seen.add(text);
+      kept.push({ text, from: e.from });
+      room -= text.length;
+      if (room <= 0) break;
+    }
+    s.untrusted = kept;
+  }
+
+  /**
+   * What lets this request run without a prompt that was needed: the person's rule, the level,
+   * or a remembered approval. Undefined when it asks, and when no prompt was needed. A
+   * remembered approval stands in for the person never for `c:1`, under `strict` or under a
+   * rule `confirm`.
+   */
+  #waiver(s: Session, def: ActionDef, c: boolean, v: ActVerdict): Waiver | undefined {
+    if (v.outcome === 'run' && v.by === 'rule') return { by: 'rule' };
+    if (v.outcome === 'run' && v.by === 'level') return { by: 'level', level: s.level };
+    return this.#remembered(s, def, c, v) ? { by: 'remembered' } : undefined;
+  }
+
+  #remembered(s: Session, def: ActionDef, c: boolean, v: ActVerdict): boolean {
+    return v.outcome === 'prompt' && v.remember === true && this.#policy.consent.remember === 'session' && !c && s.approved.has(def.name);
+  }
+
+  /** Does a request with these findings ask whatever would waive its prompt: `consent.untrusted` is `ask`, and the policy or the hub says `confirm`. */
+  #asksDespite(def: ActionDef, c: boolean, found: readonly Borrowed[] | undefined): boolean {
+    return this.#policy.consent.untrusted === 'ask' && found !== undefined && found.length > 0 && (c || decideAction(this.#policy, def) === 'confirm');
+  }
+
+  /** The action a request names, and its arguments, checked against the action's schema. */
+  #actParams(p: Record<string, unknown>): { a: string; entry: ActionEntry; args: unknown } {
     const a = reqStr(p, 'a', 64);
     const entry = this.#actions.get(a);
     if (!entry) bad('unknown action');
@@ -2866,36 +3450,107 @@ class ReinsDriver implements Driver {
     // is asked about: an action that requires nothing runs, a required property fails by name.
     const err = validate(entry.def.params, args === undefined ? {} : args);
     if (err) bad(err);
+    return { a, entry, args };
+  }
+
+  /** Throws for an action that neither a prompt nor a rule lets run: the policy denies it, or the person blocked it. */
+  #refuse(v: ActVerdict): void {
+    if (v.outcome === 'denied') throw new ReinsError('E_DENIED', 'action denied by policy');
+    // The person's own rule: no prompt, and nothing counted toward the cool-off.
+    if (v.outcome === 'blocked') throw new ReinsError('E_CONSENT', 'the user blocked this action');
+  }
+
+  /**
+   * Ask the app what this call would change. It is given a copy of the arguments: what the
+   * person approves is what the handler gets. A `ReinsError` it throws is the answer to the
+   * request; anything else that goes wrong, an answer that is no preview among it, is
+   * `E_INTERNAL`. Either way the request ends there: nothing is shown and nothing runs.
+   */
+  async #previewOf(s: Session, entry: ActionEntry, args: unknown): Promise<Preview> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The app's code, run on an agent's request: the chat composer takes no input meanwhile.
+    this.#holdChat(1);
+    try {
+      const said = await Promise.race([
+        Promise.resolve().then(() => entry.preview!(args === undefined ? {} : jsonClone(args), this.#ctx(s))),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`no answer within ${PREVIEW_TIMEOUT_MS / 1000} s`)), PREVIEW_TIMEOUT_MS);
+        }),
+      ]);
+      const preview = checkPreview(said, true);
+      if (!preview) throw new Error('not a preview: expected {summary?, changes?: [{label, from?, to?}]} within its limits');
+      return preview;
+    } catch (e) {
+      throw fromHandler(e, 'preview');
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.#holdChat(-1);
+    }
+  }
+
+  /**
+   * `act.preview`: what a call of the action would change, for the agent. Every check of `act`
+   * that can refuse without asking the person applies. It asks nobody, runs nothing, and
+   * counts for nothing: no cap, no cool-off, no approval. It takes its turn among the commands,
+   * so that it answers for the page as those before it left it.
+   */
+  async #actPreview(s: Session, p: Record<string, unknown>, f: ReqFrame): Promise<{ preview: Preview; rev: number }> {
+    const { entry, args } = this.#actParams(p);
+    // Also where the app keeps the preview for the person: the manifest says neither.
+    if (entry.def.preview !== true) bad('this action has no preview');
+    const c = this.#marked(s, entry.def, f);
+    this.#refuse(this.#verdict(s, entry.def, c));
+    return this.#queue.push(async () => {
+      this.#ready(s, 'act');
+      this.#refuse(this.#verdict(s, entry.def, c));
+      const preview = await this.#previewOf(s, entry, args);
+      // The person may have ended or paused the grant while the app worked it out.
+      this.#live(s, 'act');
+      return { preview, rev: this.#refresh() };
+    });
+  }
+
+  async #act(s: Session, p: Record<string, unknown>, f: ReqFrame, note: CommandNote): Promise<{ result?: unknown; rev: number; undo?: UndoOffer }> {
+    const { a, entry, args } = this.#actParams(p);
     // The policy, the hub's `c:1`, and what the person set for this agent: one decision.
     const c = this.#marked(s, entry.def, f);
     const remembers = this.#policy.consent.remember === 'session';
-    /** A remembered approval stands in for the person: never for `c:1`, under `strict` or under a rule `confirm`. */
-    const remembered = (v: ActVerdict) => v.remember === true && remembers && !c && s.approved.has(a);
-    const refuse = (v: ActVerdict): void => {
-      if (v.outcome === 'denied') throw new ReinsError('E_DENIED', 'action denied by policy');
-      // The person's own rule: no prompt, and nothing counted toward the cool-off.
-      if (v.outcome === 'blocked') throw new ReinsError('E_CONSENT', 'the user blocked this action');
-    };
     const v = this.#verdict(s, entry.def, c);
-    refuse(v);
+    this.#refuse(v);
     // `approved` is the person's answer to a prompt for this very request. A level or a rule
     // that lets the action run is no such answer.
     let approved = false;
     let record = false;
-    let by: CommandNote['by'] = v.outcome === 'run' && v.by !== 'policy' ? v.by : v.outcome === 'prompt' && remembered(v) ? 'remembered' : undefined;
+    // What the app said this call would change on the card the person approved, as canonical
+    // JSON: the approval holds for that alone.
+    let shown: string | undefined;
+    // What the approval changes for later calls, held back until this one runs.
+    let settle: (() => void) | undefined;
+    const waiver = this.#waiver(s, entry.def, c, v);
+    let by: CommandNote['by'] = waiver?.by;
     // What makes this request the same request as one that waits: the action and its arguments.
     const key = this.#actKey(a, args);
+    // Arguments that also stand in content others wrote (SPEC 12): a card lists them, and a
+    // call that has some is covered by nothing the person allowed beforehand. A request that
+    // waits keeps its own: an agent does not get rid of them by reading other things meanwhile.
+    let found: Borrowed[] = [];
+    if (this.#policy.consent.untrusted !== 'off' && (v.outcome === 'prompt' || waiver)) {
+      found = borrowed(args === undefined ? {} : args, s.untrusted);
+      if (!found.length) found = this.#waitingFor(s.ag, 'action', key)?.borrowed ?? [];
+    }
+    const despite = waiver && this.#asksDespite(entry.def, c, found) ? waiver : undefined;
     // The rate cap (SPEC 12): a run whose prompt was waived, by the person's rule, by the level
     // or by an approval the surface remembers, is counted. When the action has run as often
     // as the policy lets it go unasked, this call asks, and the card says why.
     let burst: NonNullable<ConsentView['burst']> | undefined;
     const cap = this.#hub01 ? false : this.#policy.human.burst;
-    if (by !== undefined && cap !== false) {
+    if (waiver && cap !== false) {
       const step = burstStep(s.runs.get(a) ?? [], Date.now(), cap);
-      if (step.ask) burst = { n: step.n, perMs: cap.perMs, by: by === 'level' || by === 'remembered' ? by : 'rule', ...(by === 'level' && { level: s.level }) };
-      else s.runs.set(a, step.runs);
+      if (step.ask) burst = { n: step.n, perMs: cap.perMs, ...waiver };
+      // A call that asks for another reason is no run that went unasked.
+      else if (!despite) s.runs.set(a, step.runs);
     }
-    if ((v.outcome === 'prompt' && by === undefined) || burst) {
+    if ((v.outcome === 'prompt' && !waiver) || burst || despite) {
       const ticket = this.#approved(p, s.ag, 'action', key);
       // The same request waits already: no second card, and the same ticket again.
       const same = ticket ? undefined : this.#waitingFor(s.ag, 'action', key);
@@ -2903,12 +3558,26 @@ class ReinsDriver implements Driver {
       if (ticket) {
         // The person approved this very request in the waiting list: it runs without a
         // prompt, once. The approval is used up, and is not remembered.
+        shown = ticket.preview;
         this.#removeWaiting(ticket);
       } else {
-        const req: ConsentRequest = { kind: 'action', agent: { ...s.agent }, action: jsonClone(entry.def), args: jsonClone(args) };
+        const req: ConsentRequest = { kind: 'action', agent: { ...s.agent }, action: jsonClone(entry.def), args: jsonClone(args), ...(found.length > 0 && { borrowed: found }) };
+        const time: Pick<AskOptions, 'timeoutMs'> = {};
+        if (entry.preview) {
+          // Not for a request that no card would come up for: the app is not put to work for it.
+          this.#mayAsk('action', s.ag);
+          const since = Date.now();
+          req.preview = await this.#previewOf(s, entry, args);
+          shown = canonicalJson(req.preview);
+          // Everything may have changed while the app worked it out: the same checks again.
+          this.#ready(s, 'act');
+          this.#refuse(this.#verdict(s, entry.def, c));
+          // The request's time runs from when it arrived.
+          time.timeoutMs = this.#consentMs - (Date.now() - since);
+        }
         const later = key !== undefined && s.v02 && this.#mayWait(s.ag);
         // Where the approval will be remembered, the card says so before the person gives it.
-        const r = await this.#consent(req, s.ag, burst ? { later, burst } : { always: this.#mayOfferAlways(s, entry.def, c), remembers: remembers && v.remember === true && !c, later });
+        const r = await this.#consent(req, s.ag, { ...(burst || despite ? { later, ...(burst && { burst }), ...(despite && { despite }) } : { always: this.#mayOfferAlways(s, entry.def, c), remembers: remembers && v.remember === true && !c, later }), ...time });
         if (this.#sessions.get(s.ag) !== s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
         if (r.answer === 'no') {
           this.#afterDeny(s, entry.def);
@@ -2917,28 +3586,49 @@ class ReinsDriver implements Driver {
         if (r.answer === 'unanswered') {
           // Nobody answered in time, or the person put it off: the request waits in the list,
           // where there is one and it has room. The agent is told so, with its ticket.
-          if (later && this.#mayWait(s.ag) && !this.#waitingFor(s.ag, 'action', key)) throw this.#wait({ kind: 'action', ag: s.ag, cred: s.cred, agent: { ...s.agent }, key: key!, action: a, args: jsonClone(args), c });
+          if (later && this.#mayWait(s.ag) && !this.#waitingFor(s.ag, 'action', key)) throw this.#wait({ kind: 'action', ag: s.ag, cred: s.cred, agent: { ...s.agent }, key: key!, action: a, args: jsonClone(args), c, ...(shown !== undefined && { preview: shown }), ...(found.length > 0 && { borrowed: found }) });
           throw new ReinsError('E_CONSENT', 'the user did not answer');
         }
-        if (r.answer === 'always') this.#setRule(s.ag, a, 'allow', r.ms);
+        if (r.answer === 'always') {
+          if (shown === undefined) this.#setRule(s.ag, a, 'allow', r.ms);
+          else {
+            // The rule comes with the approval, and that holds only if the call still does what
+            // the card said. What the person sets for the action meanwhile is the later word.
+            const before = this.#rulesNow(s).get(a);
+            settle = () => {
+              if (this.#sessions.get(s.ag) === s && this.#rulesNow(s).get(a) === before) this.#setRule(s.ag, a, 'allow', r.ms);
+            };
+          }
+        }
         // Remembered only where it can answer a later request: one the hub does not mark.
-        record = !burst && remembers && v.remember === true && !c;
+        record = !burst && !despite && remembers && v.remember === true && !c;
       }
       approved = true;
       by = 'person';
       // The person said yes to the call that the cap asked about: the count starts again.
-      if (burst) s.runs.delete(a);
+      if (burst && shown === undefined) s.runs.delete(a);
+      else if (burst) settle = () => void s.runs.delete(a);
     }
-    return this.#queue.push(async () => {
+    const stillMay = (): void => {
       // The action the person just approved may run while another agent's prompt is up;
       // anything else waits until no prompt is showing.
       this.#ready(s, 'act', false, approved);
       // What the person set may have changed while this request waited its turn. A Block set
       // meanwhile holds, also against an approval they gave before it: the later word counts.
       const now = this.#verdict(s, entry.def, c);
-      refuse(now);
+      this.#refuse(now);
       // Without an approval of its own, it runs only if it would still run without asking.
-      if (!approved && now.outcome === 'prompt' && !remembered(now)) throw new ReinsError('E_BUSY', 'the permission for this action changed while the request waited; send it again');
+      if (!approved && now.outcome === 'prompt' && !this.#remembered(s, entry.def, c, now)) throw new ReinsError('E_BUSY', 'the permission for this action changed while the request waited; send it again');
+    };
+    return this.#queue.push(async () => {
+      stillMay();
+      if (shown !== undefined) {
+        // The person approved what the card said. The app is asked once more, and the call runs
+        // only if it would still do that. From the last check to the handler nothing waits.
+        const now = canonicalJson(await this.#previewOf(s, entry, args));
+        stillMay();
+        if (now !== shown) throw new ReinsError('E_BUSY', 'what this action would do changed while the person decided; send it again');
+      }
       if (by !== undefined) note.by = by;
       // It runs now: an entry in the waiting list for this same request has been overtaken
       // (the person set a rule meanwhile, say) and goes, with nothing left to answer.
@@ -2950,20 +3640,39 @@ class ReinsDriver implements Driver {
       // agent (an editor's "insert text" action, say). The chat composer takes none of it:
       // it is read-only until the handler has ended.
       this.#holdChat(1);
+      // How to take back what this call does, if the handler says (`ctx.undo`).
+      const undo: { fn?: () => unknown; closed?: true } = {};
+      const undoOn = this.#undoOn;
+      const overlay = this.#overlay;
+      const ctx = this.#ctx(s, (fn) => {
+        if (entry.def.undo !== true) noUndo(`the action ${a} is not declared undo: true`);
+        if (undo.closed) noUndo(`the handler of ${a} has ended`);
+        if (typeof fn !== 'function') noUndo('expected a function');
+        if (undo.fn) noUndo(`called twice in one call of ${a}`);
+        undo.fn = fn;
+      });
       try {
-        const pending = entry.run(args === undefined ? {} : args, this.#ctx(s));
+        const pending = entry.run(args === undefined ? {} : args, ctx);
         // Remember an approval only once the handler has actually been invoked.
         if (record) this.#remember(s, a);
+        settle?.();
+        settle = undefined;
         r = await pending;
       } catch (e) {
         if (record) this.#remember(s, a);
+        settle?.();
         throw fromHandler(e, 'action');
       } finally {
+        undo.closed = true;
         this.#holdChat(-1);
       }
+      // It ran: from here the person can undo it, also when its result turns out not to fit.
+      const u = undo.fn && undoOn && overlay !== null && this.#overlay === overlay ? this.#offerUndo(s, a, undo.fn) : undefined;
+      if (u) note.undo = u.mark;
       const result = resultJson(r);
+      if (entry.def.untrusted === true) this.#keepUntrusted(s, () => stringsIn(result).map((text) => ({ text, from: `the result of ${a}` })));
       const rev = this.#refresh();
-      return result === undefined ? { rev } : { result, rev };
+      return { ...(result !== undefined && { result }), rev, ...(u && { undo: { id: u.id, ms: Math.max(0, Math.round(u.mark.until - Date.now())) } }) };
     });
   }
 

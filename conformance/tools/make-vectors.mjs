@@ -352,6 +352,7 @@ const methods = {
     { m: 'sub', scope: 'observe', takesSurface: true, hub: false },
     { m: 'unsub', scope: 'observe', takesSurface: true, hub: false },
     { m: 'act', scope: 'act', takesSurface: true, hub: false },
+    { m: 'act.preview', scope: 'act', takesSurface: true, hub: false },
     { m: 'ui.click', scope: 'ui', takesSurface: true, hub: false },
     { m: 'ui.type', scope: 'ui', takesSurface: true, hub: false },
     { m: 'ui.select', scope: 'ui', takesSurface: true, hub: false },
@@ -387,11 +388,11 @@ const methods = {
 const policy = {
   title: 'Policy profiles and action decisions',
   spec: 'SPEC.md section 12 table and "Action decisions"; strictness allow < confirm < deny (section 12 "Two enforcement points": the stricter decision)',
-  note: '"navigation: same origin" is checked as a non-empty nav prefix list that admits a same-origin path; "off" as an empty list. "user controls" maps to human.pause and human.stop. "levels the person may set" is human.levels as listed (kiosk lists none, and has no panel in which to choose one: its grants stay at ask) and "the indicator opens the panel" is human.panel. "a page inside a frame: refused" is framed == false. "agents hear each other in the chat" is chatRelay: `on` (always), `person` (once the person switches it on in the Chat tab) or `off` (never). The kiosk attach entry "allow, with a provisioned agent" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.',
+  note: '"navigation: same origin" is checked as a non-empty nav prefix list that admits a same-origin path; "off" as an empty list. "user controls" maps to human.pause and human.stop. "levels the person may set" is human.levels as listed (kiosk lists none, and has no panel in which to choose one: its grants stay at ask) and "the indicator opens the panel" is human.panel. "a page inside a frame: refused" is framed == false. "agents hear each other in the chat" is chatRelay: `on` (always), `person` (once the person switches it on in the Chat tab) or `off` (never). `tripwire` is what an agent that trips meets: `stop` (its grant ends) or `report`. The kiosk attach entry "allow, with a provisioned agent" is checked as attach == allow. `defaults` are the remaining rows of the table, in Policy field names and milliseconds.',
   profiles: {
-    open: { attach: 'allow', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'confirm' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true }, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, chatRelay: 'on' },
-    guarded: { attach: 'confirm', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'deny' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true }, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, chatRelay: 'person' },
-    kiosk: { attach: 'allow', risk: { safe: 'allow', sensitive: 'deny', dangerous: 'deny' }, scopes: ['observe', 'act', 'cursor', 'show'], exposure: 'annotated', coordinates: false, framed: false, navigation: 'off', controls: { pause: true, stop: false }, levels: [], panel: false, chatRelay: 'off' },
+    open: { attach: 'allow', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'confirm' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true }, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, chatRelay: 'on', tripwire: 'stop' },
+    guarded: { attach: 'confirm', risk: { safe: 'allow', sensitive: 'confirm', dangerous: 'deny' }, scopes: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'], exposure: 'auto', coordinates: true, framed: false, navigation: 'same origin', controls: { pause: true, stop: true }, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, chatRelay: 'person', tripwire: 'stop' },
+    kiosk: { attach: 'allow', risk: { safe: 'allow', sensitive: 'deny', dangerous: 'deny' }, scopes: ['observe', 'act', 'cursor', 'show'], exposure: 'annotated', coordinates: false, framed: false, navigation: 'off', controls: { pause: true, stop: false }, levels: [], panel: false, chatRelay: 'off', tripwire: 'stop' },
   },
   defaults: {
     open: { remember: 'session', consentTimeoutMs: 60000, yieldMs: 600, ttlMs: 8 * 3600000, idleMs: 30 * 60000, rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2, chat: 10 }, pointerRate: 4000 },
@@ -788,6 +789,7 @@ const limits = {
   cursorLabelMaxChars: 40,
   uiEventMinIntervalMs: 100,
   heartbeatDropFactor: 2.5,
+  preview: { maxChanges: 8, maxSummary: 200, maxLabel: 60, maxValue: 120 },
   consent: { maxEntries: 40, maxDepth: 4, maxCodePoints: 2000, perAgent: 1, total: 4, armMs: 500 },
   panel: { confirmArmMs: 500, settleMs: 500, activityEntries: 50, maxSessions: 32 },
   chat: { maxTextChars: 4000, maxNoteChars: 80, transcriptMessages: 200, readDefault: 20, readMax: 50, readBytes: 128 * KiB, statusTtlMs: 120000, personPerSecondPerAgent: 5, personBurstPerAgent: 10, undeliveredNoticesPerSecond: 20, mcpWaitDefaultMs: 90000, mcpWaitMaxMs: 150000, mcpKeepaliveMs: 45000 },
@@ -836,6 +838,36 @@ const cardManifest = {
   exposure: 'auto',
   profile: 'guarded',
 };
+/** An action that can say what a call would change: the tag on its line, and what the tag means on the fixed line. */
+const previewManifest = {
+  reins: '0.1',
+  app: { id: 'desk', name: 'Desk' },
+  actions: [
+    { name: 'note.add', description: 'Add a note.', risk: 'safe', preview: true },
+    { name: 'flight.book', description: 'Book a flight.', risk: 'sensitive', returns: 'booking', preview: true },
+    { name: 'note.list', description: 'List the notes.', risk: 'safe' },
+  ],
+  views: [],
+  state: [],
+  exposure: 'auto',
+  profile: 'guarded',
+};
+/** An action the person can undo: its tag, alone and after the others, and the fixed line with one and with both tags. */
+const undoManifest = {
+  ...previewManifest,
+  actions: [
+    { name: 'note.add', description: 'Add a note.', risk: 'safe', undo: true },
+    { name: 'flight.book', description: 'Book a flight.', risk: 'sensitive', returns: 'booking', preview: true, undo: true },
+  ],
+};
+/** An action whose result others wrote: its tag after the others, and the fixed line with all three. */
+const untrustedManifest = {
+  ...previewManifest,
+  actions: [
+    { name: 'review.list', description: 'List the reviews.', risk: 'safe', returns: 'reviews', untrusted: true },
+    { name: 'mail.take', description: 'Take the next mail.', risk: 'sensitive', preview: true, undo: true, untrusted: true },
+  ],
+};
 const canonical = canonicalJson(cardManifest);
 const manifest = {
   title: 'Manifest digest and prompt card',
@@ -850,6 +882,43 @@ const manifest = {
     { value: { s: 'tab\there "q" \\ \u0001 é' }, canonical: '{"s":"tab\\there \\"q\\" \\\\ \\u0001 é"}' },
   ],
   digest: b64url(sha256(utf8(canonical))),
+  previewCard: {
+    manifest: previewManifest,
+    text: [
+      '# Reins surface: Desk (desk)',
+      'profile guarded',
+      'Prefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked. [preview] can say what a call would change without running it.',
+      '',
+      '## actions',
+      'note.add() [preview]. Add a note.',
+      'flight.book() -> booking [confirm] [preview]. Book a flight.',
+      'note.list(). List the notes.',
+    ].join('\n'),
+  },
+  undoCard: {
+    manifest: undoManifest,
+    text: [
+      '# Reins surface: Desk (desk)',
+      'profile guarded',
+      'Prefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked. [preview] can say what a call would change without running it. [undo] can be taken back by the user for a short time after it ran.',
+      '',
+      '## actions',
+      'note.add() [undo]. Add a note.',
+      'flight.book() -> booking [confirm] [preview] [undo]. Book a flight.',
+    ].join('\n'),
+  },
+  untrustedCard: {
+    manifest: untrustedManifest,
+    text: [
+      '# Reins surface: Desk (desk)',
+      'profile guarded',
+      'Prefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked. [preview] can say what a call would change without running it. [undo] can be taken back by the user for a short time after it ran. [untrusted] returns content that other people wrote.',
+      '',
+      '## actions',
+      'review.list() -> reviews [untrusted]. List the reviews.',
+      'mail.take() [confirm] [preview] [undo] [untrusted]. Take the next mail.',
+    ].join('\n'),
+  },
   card: {
     surface: { s: 's1', origin: 'http://localhost:5173', url: 'http://localhost:5173/', title: 'Brew Kiosk', app: cardManifest.app, profile: 'guarded', digest: '', attached: true },
     scopes: ['observe', 'act', 'cursor', 'show'],
@@ -1182,11 +1251,12 @@ const consent = {
   spec: 'SPEC.md section 12 ("Requests that wait", "Offers at attach", "Levels and rules": a rule for a time and the rate cap) and the section 12 table',
   note: 'Times are milliseconds. `kept.rules` lists the actions for which the person\'s `confirm` or `deny` rule stays for the agent. In `sameRequest` an absent `args` is written by leaving the key out.',
   defaults: {
-    open: { waitMs: 600000, allowMs: 900000, burst: { max: 60, perMs: 600000 }, offer: [] },
-    guarded: { waitMs: 600000, allowMs: 900000, burst: { max: 20, perMs: 600000 }, offer: [] },
-    kiosk: { waitMs: 0, allowMs: 900000, burst: false, offer: [] },
+    open: { waitMs: 600000, allowMs: 900000, burst: { max: 60, perMs: 600000 }, offer: [], undoMs: 30000, untrusted: 'ask' },
+    guarded: { waitMs: 600000, allowMs: 900000, burst: { max: 20, perMs: 600000 }, offer: [], undoMs: 30000, untrusted: 'ask' },
+    kiosk: { waitMs: 0, allowMs: 900000, burst: false, offer: [], undoMs: 0, untrusted: 'off' },
   },
   list: { perAgent: 3, total: 12 },
+  undo: { maxMs: 600000, held: 8, timeoutMs: 10000, idPattern: '^[A-Za-z0-9_-]{1,32}$' },
   maxOffers: 8,
   ticket: {
     pattern: '^[A-Za-z0-9_-]{1,32}$',
@@ -1265,6 +1335,7 @@ const V01 = {
   attachParams: ['agent', 'scopes', 'reason'],
   attachAnswer: ['scopes', 'ttlMs'],
   attachResult: ['grant', 'surface', 'manifest'],
+  actionFields: ['name', 'description', 'params', 'risk', 'returns'],
   errors: errors.codes.map((c) => c.code).filter((c) => c !== 'E_WAITING'),
 };
 
@@ -1304,11 +1375,13 @@ const versions = {
   v01: V01,
   added: {
     scopes: ['chat'],
-    methods: ['chat.say', 'chat.read', 'chat.status'],
+    methods: ['act.preview', 'chat.say', 'chat.read', 'chat.status'],
+    actionFields: ['preview', 'undo', 'untrusted'],
     surfaceMethods: ['chat.undelivered'],
     topics: ['chat'],
-    userKinds: ['level', 'rule', 'relay'],
+    userKinds: ['level', 'rule', 'relay', 'undo'],
     grantKinds: ['scopes'],
+    grantFields: ['why'],
     attachParams: ['levels', 'decisions', 'chatRelay', 'cred'],
     attachAnswer: ['kept'],
     attachResult: ['kept'],
@@ -1335,10 +1408,11 @@ const versions = {
     eventCase('surface', { kind: 'added' }),
     eventCase('surface', { kind: 'gone' }),
     eventCase('surface', { kind: 'changed' }),
+    eventCase('user', { kind: 'undo', a: 'order.submit', id: 'u1' }),
     eventCase('chat', { id: 1, from: { kind: 'person' }, text: 'add a latte', ts: 1 }),
     eventCase('toString', {}),
   ],
-  methods: [...V01.methods, 'chat.say', 'chat.read', 'chat.status'].map((m) => ({ m, on: { 0.1: V01.methods.includes(m), 0.2: true } })),
+  methods: [...V01.methods, 'act.preview', 'chat.say', 'chat.read', 'chat.status'].map((m) => ({ m, on: { 0.1: V01.methods.includes(m), 0.2: true } })),
   scopes: [
     { asked: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'], on: { 0.1: ['observe', 'act', 'ui', 'cursor', 'show', 'nav'], 0.2: ['observe', 'act', 'ui', 'cursor', 'show', 'nav', 'chat'] } },
     { asked: ['chat', 'observe'], on: { 0.1: ['observe'], 0.2: ['chat', 'observe'] } },

@@ -114,6 +114,7 @@ async function buildBundles() {
     bundle('kit', out('reins.js')),
     bundle('driver', out('reins-driver.js')),
     bundle('driver', out('reins-driver.iife.js'), 'iife', 'Reins'),
+    bundle('webmcp', out('reins-webmcp.js')),
     bundle('agent', out('reins-agent.js')),
     bundle('broker', out('reins-broker.js')),
     bundle('electronRenderer', out('reins-electron.js')),
@@ -179,7 +180,7 @@ for (const name of PACKAGES) await copyPackage(name);
 await buildBundles();
 await asciiCode();
 const files = await verify();
-for (const name of ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js', 'reins-tab.iife.js', 'reins-tab.min.js']) {
+for (const name of ['reins.js', 'reins-driver.js', 'reins-driver.iife.js', 'reins-webmcp.js', 'reins-agent.js', 'reins-broker.js', 'reins-electron.js', 'reins-adopt.iife.js', 'reins-tab.iife.js', 'reins-tab.min.js']) {
   await stat(path.join(dist, 'bundle', name));
 }
 for (const name of ['manifest.json', 'background.js', 'content.js', 'popup.js', 'popup.html', 'popup.css', 'icons/128.png']) {

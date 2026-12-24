@@ -40,6 +40,10 @@ driver.action(
 | `params` | A schema for the arguments. Always an object schema when present. |
 | `risk` | `safe`, `sensitive` or `dangerous`. |
 | `returns` | One line describing the result, for the prompt card. |
+| `undo` | (0.2) `true` when the handler can hand `ctx.undo()` a function that takes the call back. |
+| `untrusted` | (0.2) `true` when the result contains content other people wrote. |
+
+A third argument, `{ preview, previewFor }`, lets the app say what one call would change. [Safeguards](safeguards.md) has the steps for all three.
 
 A manifest holds at most 256 actions and 64 views, in 64 KiB.
 
@@ -83,7 +87,7 @@ driver.action({ name: 'cart.remove', description: 'Take a drink off the order.',
 ```
 
 - **Keep messages short and free of internals.** Error messages are shown to a model. They never contain stack traces, file paths or secrets.
-- **The handler knows who asked.** Its second argument is `{ agent, scopes }`.
+- **The handler knows who asked.** Its second argument is `{ agent, scopes, undo }`.
 
 Commands that change the page run one at a time, in arrival order.
 

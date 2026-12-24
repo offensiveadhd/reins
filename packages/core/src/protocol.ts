@@ -137,6 +137,13 @@ export const MAX_VALUE_CHARS = 200;
 export const MAX_SURFACE_SESSIONS = 32;
 /** Action, view and state names: dot-separated lowercase identifiers, at most 64 chars. */
 export const NAME_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
+/** What a preview may hold (`Preview`): changes at most, and the longest summary, label and value, in code points. */
+export const PREVIEW_MAX_CHANGES = 8;
+export const PREVIEW_MAX_SUMMARY = 200;
+export const PREVIEW_MAX_LABEL = 60;
+export const PREVIEW_MAX_VALUE = 120;
+/** The longest time a person may have to undo an action (`Policy.human.undoMs`). */
+export const UNDO_MAX_MS = 600_000;
 /** The only colour syntax an agent may send (cursor colour). */
 export const COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
@@ -169,6 +176,35 @@ export interface ActionDef {
   risk: Risk;
   /** One line describing the result, for the prompt card. */
   returns?: string;
+  /** An agent may ask with `act.preview` what a call would change. Any other value than `true` reads as absent. */
+  preview?: true;
+  /** The person may be able to take a call back for a short time after it ran. Any other value than `true` reads as absent. */
+  undo?: true;
+  /** The result contains content that other people wrote. Any other value than `true` reads as absent. */
+  untrusted?: true;
+}
+
+/** What the app says one call of an action would change. Data wherever it is shown or handed to a model. */
+export interface Preview {
+  /** At most PREVIEW_MAX_SUMMARY code points. */
+  summary?: string;
+  /** At most PREVIEW_MAX_CHANGES. A preview has a summary, or at least one change. */
+  changes?: PreviewChange[];
+}
+
+/** One thing that changes: what it is, what it is now, and what it would be. */
+export interface PreviewChange {
+  /** At most PREVIEW_MAX_LABEL code points, as `from` and `to` are at most PREVIEW_MAX_VALUE. */
+  label: string;
+  from?: string;
+  to?: string;
+}
+
+/** The `undo` of an `act` result: the person may take this call back within `ms`. */
+export interface UndoOffer {
+  /** Names the call within the grant: 1 to 32 characters of `[A-Za-z0-9_-]`. */
+  id: string;
+  ms: number;
 }
 
 export interface ViewDef {
@@ -235,6 +271,12 @@ export interface Policy {
    * `person` before `on`). In a policy file `true` reads as `on` and `false` as `off`.
    */
   chatRelay: ChatRelay;
+  /**
+   * What the surface does when an agent does what only text planted in the page asks for: it
+   * uses a decoy action, or passes on a canary (0.2). The request is refused either way.
+   * `stop`: its grant ends too. `report`: the grant stays, and the person is told.
+   */
+  tripwire: TripwireMode;
   /** Max requests per second, per agent per surface, by scope. Enforced by the hub. */
   rates: Record<Scope, number>;
   /** Max pointer-stream points per second. Enforced by the hub. */
@@ -272,6 +314,11 @@ export interface Policy {
      * `perMs` (0.2, `burstStep`). `false`: no cap.
      */
     burst: BurstCap | false;
+    /**
+     * How long the person may undo an action that offers it, from when it ran (0.2). At most
+     * `UNDO_MAX_MS`. 0: nothing can be undone.
+     */
+    undoMs: number;
   };
   consent: {
     /**
@@ -287,8 +334,21 @@ export interface Policy {
      * is refused.
      */
     waitMs: number;
+    /**
+     * What happens when an argument of a call also stands in content that other people wrote
+     * and that the agent was able to read (0.2, `borrowed`). `mark`: the card says so. `ask`:
+     * also, a call that needs a prompt gets one whatever rule, level or remembered approval
+     * would waive it. `off`: nothing is kept and nothing is said.
+     */
+    untrusted: UntrustedCheck;
   };
 }
+
+/** `Policy.tripwire`. */
+export type TripwireMode = 'stop' | 'report';
+
+/** `Policy.consent.untrusted`. */
+export type UntrustedCheck = 'ask' | 'mark' | 'off';
 
 /** A cap on runs whose prompt was waived: at most `max` within `perMs` (`Policy.human.burst`). */
 export interface BurstCap {
@@ -329,12 +389,13 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     framed: false,
     nav: ['/'],
     chatRelay: 'on',
+    tripwire: 'stop',
     rates: { observe: 30, act: 30, ui: 60, cursor: 120, show: 30, nav: 2, chat: 10 },
     pointerRate: 4000,
     ttlMs: 8 * HOUR,
     idleMs: 30 * MIN,
-    human: { yieldMs: 600, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, offer: [], allowMs: 15 * MIN, burst: { max: 60, perMs: 10 * MIN } },
-    consent: { timeoutMs: 60_000, remember: 'session', waitMs: 10 * MIN },
+    human: { yieldMs: 600, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, offer: [], allowMs: 15 * MIN, burst: { max: 60, perMs: 10 * MIN }, undoMs: 30_000 },
+    consent: { timeoutMs: 60_000, remember: 'session', waitMs: 10 * MIN, untrusted: 'ask' },
   },
   // Default for a person's own browser: the user approves every attach and every sensitive action.
   guarded: {
@@ -350,12 +411,13 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     nav: ['/'],
     // Who hears whom is the person's choice: agents hear each other once the person says so.
     chatRelay: 'person',
+    tripwire: 'stop',
     rates: { observe: 20, act: 20, ui: 40, cursor: 60, show: 20, nav: 1, chat: 5 },
     pointerRate: 2000,
     ttlMs: 2 * HOUR,
     idleMs: 15 * MIN,
-    human: { yieldMs: 800, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, offer: [], allowMs: 15 * MIN, burst: { max: 20, perMs: 10 * MIN } },
-    consent: { timeoutMs: 60_000, remember: 'never', waitMs: 10 * MIN },
+    human: { yieldMs: 800, pause: true, stop: true, levels: ['strict', 'ask', 'auto', 'bypass'], panel: true, offer: [], allowMs: 15 * MIN, burst: { max: 20, perMs: 10 * MIN }, undoMs: 30_000 },
+    consent: { timeoutMs: 60_000, remember: 'never', waitMs: 10 * MIN, untrusted: 'ask' },
   },
   // Unattended station: a fixed allowlist, no synthetic input, no navigation, nobody to ask.
   kiosk: {
@@ -371,14 +433,15 @@ export const POLICY_PRESETS: Record<PolicyProfile, Policy> = {
     nav: [],
     // A kiosk grants no `chat` scope: its allowlist stays what it was, and nothing is relayed.
     chatRelay: 'off',
+    tripwire: 'stop',
     rates: { observe: 20, act: 10, ui: 0, cursor: 60, show: 10, nav: 0, chat: 0 },
     pointerRate: 2000,
     ttlMs: 8 * HOUR,
     idleMs: 5 * MIN,
     // A kiosk visitor is not the owner: no level to switch, no panel to open, nobody to come
     // back to a request that waits, and no prompt that a rule or a level could waive.
-    human: { yieldMs: 400, pause: true, stop: false, levels: [], panel: false, offer: [], allowMs: 15 * MIN, burst: false },
-    consent: { timeoutMs: 30_000, remember: 'never', waitMs: 0 },
+    human: { yieldMs: 400, pause: true, stop: false, levels: [], panel: false, offer: [], allowMs: 15 * MIN, burst: false, undoMs: 0 },
+    consent: { timeoutMs: 30_000, remember: 'never', waitMs: 0, untrusted: 'off' },
   },
 };
 
@@ -574,8 +637,17 @@ export interface AgentMethods {
   sub: { p: OnSurface<{ topics: Topic[] }>; r: { topics: Topic[] } };
   unsub: { p: OnSurface<{ topics: Topic[] }>; r: { topics: Topic[] } };
   // scope `act`
-  /** `tk`: the ticket of a waiting request the person allowed (0.2): the same action with the same args runs without a prompt. */
-  act: { p: OnSurface<{ a: string; args?: Record<string, unknown>; tk?: string }>; r: { result?: unknown; rev: number } };
+  /**
+   * `tk`: the ticket of a waiting request the person allowed (0.2): the same action with the same
+   * args runs without a prompt. `undo`: the person may take this call back for that long (0.2).
+   */
+  act: { p: OnSurface<{ a: string; args?: Record<string, unknown>; tk?: string }>; r: { result?: unknown; rev: number; undo?: UndoOffer } };
+  /**
+   * What this call of the action would change; nothing runs. A method of its own and no flag
+   * on `act`: a peer that does not know a method refuses it, and one that does not know a
+   * flag ignores it, and the action would run.
+   */
+  'act.preview': { p: OnSurface<{ a: string; args?: Record<string, unknown> }>; r: { preview: Preview; rev: number } };
   // scope `ui`
   'ui.click': { p: OnSurface<{ h: Target }>; r: UiResult };
   'ui.type': { p: OnSurface<{ h: Target; text: string; clear?: boolean; enter?: boolean }>; r: UiResult };
@@ -633,6 +705,7 @@ export const METHOD_SCOPE: Readonly<Record<string, Scope>> = {
   sub: 'observe',
   unsub: 'observe',
   act: 'act',
+  'act.preview': 'act',
   'ui.click': 'ui',
   'ui.type': 'ui',
   'ui.select': 'ui',
@@ -718,14 +791,18 @@ export interface EventPayloads {
     | { kind: 'rule'; a: string; d: Decision | null; ms?: number }
     | { kind: 'relay'; on: boolean }
     /** The person answered a waiting request, or it ran out of time (0.2): `tk` its ticket, `a` the action of an `act` request. Sent with `ag`, also for an attach request, before any grant exists. */
-    | { kind: 'answer'; tk: string; answer: 'allow' | 'deny' | 'expired'; a?: string };
+    | { kind: 'answer'; tk: string; answer: 'allow' | 'deny' | 'expired'; a?: string }
+    /** The person took back what a call of the action `a` did, and it worked (0.2): `id` is that of the `undo` in the call's result. Always sent with `ag`. */
+    | { kind: 'undo'; a: string; id: string };
   nav: { url: string; title: string };
   /**
    * Surface to hub: the human pressed Stop (`revoked`), or switched scopes of one grant off
    * or back on (`scopes`, with `ag`, the scopes now in force). Hub to agent: `revoked`,
-   * `expired`, or `scopes` with the scopes the grant now carries.
+   * `expired`, or `scopes` with the scopes the grant now carries. `why: 'tripwire'` on
+   * `revoked`, both ways: the surface ended the grant itself, because the agent did what only
+   * text planted in the page asks for (0.2).
    */
-  grant: { kind: 'revoked' | 'expired' } | { kind: 'scopes'; scopes: Scope[] };
+  grant: { kind: 'revoked'; why?: 'tripwire' } | { kind: 'expired' } | { kind: 'scopes'; scopes: Scope[] };
   /** Hub to every agent. */
   surface: { kind: 'added' | 'gone' | 'changed'; surface: SurfaceInfo };
   /**

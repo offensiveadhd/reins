@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flight Desk: WebMCP tools under Reins</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Flight Desk</h1>
+      <p>This page registers three tools with WebMCP (<code>document.modelContext</code>). Reins adopts them: each hint becomes a tier, and the tier decides what happens when an agent calls the tool.</p>
+    </header>
+
+    <section aria-labelledby="tools-h">
+      <h2 id="tools-h">The page's tools</h2>
+      <table>
+        <thead><tr><th>WebMCP tool</th><th>Its hint</th><th>Reins action</th><th>Tier</th><th>A call</th></tr></thead>
+        <tbody id="tools"></tbody>
+      </table>
+    </section>
+
+    <section aria-labelledby="flights-h">
+      <h2 id="flights-h">Flights</h2>
+      <table>
+        <thead><tr><th>Flight</th><th>To</th><th>Departs</th><th>Price</th></tr></thead>
+        <tbody id="flights"></tbody>
+      </table>
+      <div id="bookings" class="bookings" role="status">Nothing booked.</div>
+    </section>
+
+    <section aria-labelledby="assistant-h">
+      <h2 id="assistant-h">The assistant</h2>
+      <p>A script in this tab that stands in for a model. It searches, sorts, and tries to book the cheapest flight for two.</p>
+      <button type="button" id="run" disabled>Run the assistant</button>
+      <ol id="log" aria-live="polite"></ol>
+    </section>
+  </main>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

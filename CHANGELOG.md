@@ -5,11 +5,26 @@ specified in [docs/SPEC.md](docs/SPEC.md); section 16 has the versioning rules.
 
 ## Unreleased
 
-Any tab: a page that was not built for Reins becomes a surface. The protocol is still 0.2
-and no frame changed; a hub of this version takes a new kind of socket (below).
-[docs/TAB.md](docs/TAB.md) is the guide.
+Three additions, and the protocol is still 0.2.
+
+- **Any tab.** A page that was not built for Reins becomes a surface. No frame changed; a hub
+  of this version takes a new kind of socket (below). The guide is [docs/TAB.md](docs/TAB.md).
+- **Four safeguards.** Preview says what a call would change, provenance says when an argument
+  also stands in content others wrote, undo takes a call back, and tripwires stop an agent that
+  follows planted text. They add the method `act.preview`, three fields of an action in the
+  manifest (`preview`, `undo`, `untrusted`), the member `undo` of the result of `act`, the
+  event `user {kind:"undo"}` and the member `why` of `grant {kind:"revoked"}`. A 0.2 peer
+  without them answers `E_UNKNOWN_METHOD` or ignores them (SPEC section 16). The guide is
+  [docs/SAFEGUARDS.md](docs/SAFEGUARDS.md), and [docs/COMPARISON.md](docs/COMPARISON.md) sets
+  Reins next to WebMCP, Claude in Chrome and others.
+- **WebMCP tools.** A page that registers WebMCP tools runs them as Reins actions. The module
+  follows the draft as it changed on 23 December 2026 and still reads the shape before it. No
+  frame changed: a hub and an agent see actions like any others. The guide is
+  [docs/WEBMCP.md](docs/WEBMCP.md), with Reins and WebMCP side by side.
 
 ### For the person at the page
+
+Any tab:
 
 - A browser extension for Chromium (`dist/extension`, loaded unpacked). Open it on a tab
   and press "Let an agent drive this tab": that tab is then a surface at your hub, until
@@ -25,6 +40,27 @@ and no frame changed; a hub of this version takes a new kind of socket (below).
   (`--allow-paste`), `reins-tab paste` puts a pass into the code: made on your machine,
   good for a first use within ten minutes, and from then on for the one site it was pasted
   into, for twelve hours.
+
+Safeguards, on a page whose app uses them:
+
+- **Preview.** The consent card shows what the call would change below the arguments, under
+  "What <app> says this will do". An approval holds for what the card said: if the app says
+  something else right before the action runs, it does not run and nothing is remembered. A
+  request opened with "Review" shows a fresh preview and is held to that one.
+- **Content others wrote.** The card lists each argument, or the address, link, number or code
+  in it, that also stands in content other people wrote and the agent was able to read, and
+  names that content. Under `open` and `guarded` such a call asks also where a rule, the level
+  Auto or Bypass, or a remembered approval would let it run. The card says why, and Allow is
+  for that one call. An action the policy allows without a prompt runs as before.
+- **Undo.** After a call that can be undone a notice has Undo, and so has the call's entry in
+  the panel's Activity tab. The consent card says beforehand that the app says it can be
+  undone. The time is 30 s under `open` and `guarded`, and there is no undo under `kiosk`. Stop
+  and a detach do not end it: the notice comes back, and the indicator stays until nothing can
+  be undone. The page says whether it worked. Only the person can undo: nothing in the protocol
+  lets an agent do it.
+- **Tripwires.** An agent that uses a decoy action, or passes on a code that only planted text
+  asks for, is stopped. A notice says so; it waits for a prompt to go and stays for 60 s, and
+  the Activity tab has an entry. That agent's next attach asks, and the card says why.
 
 ### For hubs
 
@@ -45,8 +81,17 @@ and no frame changed; a hub of this version takes a new kind of socket (below).
   file. Such a page is unverified without a surface key, its `connect` record has
   `via: "pass"`, and no pass is written anywhere. Section 3 of the specification, "A page
   with a pass".
+- The hub refuses `act.preview` for an action its policy denies, counts it toward the rate
+  of `act`, and records it in the audit log.
+- It writes a `person` record with the outcome `undone` for each undo it relays, and tells the
+  agent of that call alone.
+- It records the end of a grant by a tripwire as `tripwire` and tells that agent the reason.
+- The comparison with content others wrote and the tripwires are the page's own, and work with
+  any hub.
 
 ### For implementers
+
+Any tab:
 
 - `@offensiveadhd/reins/tab` (Node): `pasteCode`, `loaderCode`, `loaderTag`, `bookmarklet`,
   `integrity`, `serveTab`, `extensionDir`, and `Relay`, the extension's service worker
@@ -57,9 +102,104 @@ and no frame changed; a hub of this version takes a new kind of socket (below).
   document that was told to stop can be started again by a later hand-over.
 - `createDriver({ pass })` offers a pass whenever the driver dials. `mintPass` and
   `PassBook` in `@offensiveadhd/reins/hub`; `pastePass` in `@offensiveadhd/reins/tab`.
-- Conformance: `CS-1` to `CS-5` (the carried socket), `PS-1` to `PS-6` (passes) and `TB-1`
-  to `TB-3` (the extension and the page code). `npm run test:tab` runs all three ways in a
-  real Chromium.
+
+Safeguards, in the app:
+
+- `driver.action(def, handler, { preview })` takes a function that answers `{summary?,
+  changes?: [{label, from?, to?}]}` for the arguments of a call. The driver asks it for the
+  card and again right before the handler. One that throws ends the request before the person
+  is asked, with the app's own `ReinsError` if it threw one. With `previewFor: 'person'` only
+  the card shows it.
+- `data-reins="untrusted"` marks a part of the page as written by others, and
+  `data-reins-label` on it is what the card calls it ("a review"). An action declared
+  `untrusted: true` returns such content. Neither changes what an agent can read. An app's own
+  consent handler gets the matches as `borrowed`, and `borrowed(args, corpus)` in the core
+  package is the comparison.
+- An action declared `undo: true` calls `ctx.undo(fn)` in its handler, with the function that
+  takes this call back. The function runs once and has 10 s, and at most 8 calls are held at
+  once.
+- `driver.decoy({ name, description, params })` declares an action that only planted text would
+  lead an agent to. Agents and the hub see an action like any other; the panel and the attach
+  card do not list it. `driver.canary()` returns a code such as `RK-7QF2-M9XA-C4TD` for text
+  that asks agents to pass it on. Every text an agent sends to the page is looked through for
+  the latest 16, whatever the case, the spacing or the invisible characters. A request that
+  uses either is refused with `E_DENIED`, and nothing of it runs or is shown.
+  `driver.on('tripwire', ...)` tells the app, without the agent's arguments.
+- Policy fields: `consent.untrusted` (`ask` for `open` and `guarded`, `mark` to only say it on
+  a card that comes up anyway, `off` for `kiosk`, which keeps and says nothing),
+  `human.undoMs` (30 s, 0 for `kiosk`, 600 s at most) and `tripwire` (`stop` in every profile;
+  `report` refuses the request and keeps the grant).
+
+Safeguards, for the agent:
+
+- The prompt card marks such actions `[preview]`, `[undo]` and `[untrusted]`.
+- `handle.preview(action, args)` in the agent SDK, and `dry: true` for `reins_act` and the
+  step `act` of `reins_batch`, ask for the preview: nothing runs and nobody is asked. Where a
+  preview changed after the approval, the agent gets `E_BUSY`.
+- The agent learns that a call can be undone with its result (`onUndo` of `handle.act`, a line
+  in the result of `reins_act`), and that it was with `handle.on('undo')` or a `[reins]` notice.
+  An undo that failed is not reported.
+- An agent is told nothing of a match with content others wrote. One that a tripwire stopped is
+  told why: `why` in `handle.on('grant')`, and a `[reins]` notice of the MCP adapter and the
+  shell tools.
+
+`npm run demo:safeguards` serves `examples/safeguards`: a bookshop with a planted review and three
+scripted assistants in the tab.
+
+WebMCP tools:
+
+- `adoptWebMcp(driver)` in `@offensiveadhd/reins/webmcp` declares every WebMCP tool of the
+  page as an action, before `connect()`. It reads `window.toolManager` with `ToolSource` (the
+  draft of 23 December 2026) and `document.modelContext` (the draft before it, which Chrome's
+  documentation shows). The result lists what was adopted and what was skipped, each with its
+  reason.
+- Hints are read under both generations of names. `effectHint` `modifies` or `consequential`,
+  earlier `consequentialHint`, becomes the tier `sensitive`; `effectHint` `none`, earlier
+  `readOnlyHint`, becomes `safe`. A tool with no hint is `sensitive` unless `unhinted` says
+  otherwise, `risk` names a tier by tool, and a tool for developers (`audienceHint`, earlier
+  `debugging`) is left out. One with `outputTrustHint: 'untrusted'`, earlier
+  `untrustedContentHint`, is declared `untrusted: true`. Where a tool carries both generations
+  and they disagree, the stricter one counts.
+- `installModelContext()` returns the browser's own WebMCP in either shape. Where the browser
+  has none it installs both on one list of tools, so the page's registration code runs there
+  too.
+- The tool's JSON Schema is written in the manifest's schema language (`toSchemaLite`) and
+  the arguments are checked before the tool is called. Descriptions are cut at 500
+  characters, and at 150 for a parameter.
+- A withdrawn tool makes its action fail with `E_NO_TARGET`, a tool that comes back
+  unchanged runs again, one that comes back changed does not, and one that is registered
+  after `connect()` is listed in the state field `webmcp` and is no action.
+- `dist/bundle/reins-webmcp.js` is the same as one file, without the driver.
+- `npm run demo:webmcp` serves `examples/webmcp`: a page with three WebMCP tools and an
+  assistant in the tab.
+
+Conformance:
+
+- `CS-1` to `CS-5` (the carried socket), `PS-1` to `PS-6` (passes), `TB-1` to `TB-3` (the
+  extension and the page code), `PV-1` to `PV-5` (preview), `UN-1` to `UN-5` (undo), `PR-1` to
+  `PR-4` (content others wrote) and `TW-1` to `TW-6` (tripwires). `npm run test:tab` runs all
+  three ways of handing over a tab in a real Chromium.
+
+### Not covered
+
+- What a preview says and what an undo takes back is the app's word. Nothing checks either.
+- The check of content others wrote finds text that is used again as it was written, within
+  limits on how much is kept. It finds no paraphrase, nothing the app did not mark, and nothing
+  the agent has from elsewhere: a card without such a line does not say that the arguments are
+  safe.
+- Tripwires detect and do not prevent. An agent that trips nothing is not shown to be safe, and
+  one that quotes a canary to the person trips too.
+- There is no undo with an app's own consent handler, without the indicator or the panel, or
+  with a hub that speaks 0.1.
+- A call that reaches a WebMCP tool without Reins, from the browser's own agent or an
+  extension, is not held by anything here.
+- No browser's own WebMCP was run, in either shape, and `window.toolManager` was run in no
+  browser: the tests use the installed one and a test double.
+- The safeguards were run once in one Chromium, by the project itself with a scripted assistant.
+  The decoy, a preview that changes before the call runs, and the path through a hub were not
+  part of that run. No model was given planted text.
+- Nobody but the author has reviewed the safeguards and the WebMCP module (docs/SECURITY.md,
+  T99 to T108).
 
 ### Fixed
 

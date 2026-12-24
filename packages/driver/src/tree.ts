@@ -6,13 +6,19 @@
  * selector from page or agent strings: lookups compare attribute values directly.
  */
 import { MAX_NAME_CHARS, MAX_VALUE_CHARS, ReinsError } from '@reins/core';
-import type { Exposure, UiNode, UiState } from '@reins/core';
+import type { Exposure, UiNode, UiState, UntrustedText } from '@reins/core';
 
 /** Upper bounds that keep one observation well inside a 256 KiB frame (SPEC rule 12). */
 export const MAX_NODES = 1500;
 const MAX_TREE_BYTES = 180_000;
 const MAX_DEPTH = 256;
 const MAX_ID_CHARS = 120;
+/** What one answer adds to the untrusted text an agent was able to read: subtrees at most, and characters of each. */
+const MAX_UNTRUSTED = 32;
+const MAX_UNTRUSTED_CHARS = 8192;
+const UNTRUSTED = '[data-reins="untrusted"]';
+/** What the person is told of marked content that the app gave no `data-reins-label`. */
+const UNTRUSTED_LABEL = 'content on this page that others wrote';
 
 const SKIP_TAGS = new Set(['script', 'style', 'template', 'noscript', 'head', 'meta', 'link', 'title', 'base', 'iframe', 'object', 'embed', 'frame', 'frameset', 'datalist']);
 const PRIVATE_AUTOCOMPLETE = new Set(['cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year', 'one-time-code', 'current-password', 'new-password']);
@@ -776,5 +782,44 @@ export class UiTree {
     }
     const truncated = cut || text.length > max;
     return { text: truncated ? clip(text, max) : text, truncated };
+  }
+
+  /**
+   * The text of each subtree the app marked `data-reins="untrusted"`, as far as `read` gives
+   * it to an agent: private, ignored and hidden parts are left out, and so is what the
+   * exposure mode keeps back. The most relevant comes first: what holds `target` or lies in
+   * it, then the order of the document, a marked subtree before the one around it, because
+   * its label says more.
+   */
+  untrusted(target: Element | null = null): UntrustedText[] {
+    const mode = this.#o.exposure;
+    const root = this.#o.root();
+    if (!root || mode === 'none' || isPrivate(root)) return [];
+    const labelOf = (e: Element): string => clip(collapse(e.getAttribute('data-reins-label') || ''), MAX_NAME_CHARS) || UNTRUSTED_LABEL;
+    const around = root.parentElement?.closest(UNTRUSTED);
+    // Most pages mark nothing, and are not walked for it.
+    if (!around && !root.matches(UNTRUSTED) && !root.querySelector(UNTRUSTED)) return [];
+    const found: { el: Element; from: string }[] = [];
+    const visit = (e: Element, outer: string | undefined, outerReadable: boolean, depth: number): void => {
+      if (depth > MAX_DEPTH) return;
+      const skip = depth === 0 ? false : this.#skip(e);
+      if (skip === 'subtree' || isPrivateSelf(e)) return;
+      const marked = e.matches(UNTRUSTED);
+      const from = marked ? labelOf(e) : outer;
+      // Under `annotated` an agent reads the text of annotated elements and of nothing else.
+      const readable = outerReadable || (skip !== 'self' && isAnnotated(e));
+      if ((from !== undefined && !readable) || e.querySelector(UNTRUSTED)) for (const c of Array.from(e.children)) visit(c, from, readable, depth + 1);
+      if (from !== undefined && readable && (marked || !outerReadable)) found.push({ el: e, from });
+    };
+    visit(root, around ? labelOf(around) : undefined, mode === 'auto', 0);
+    const near = (e: Element): boolean => target !== null && (e.contains(target) || target.contains(e));
+    const ordered = target ? [...found.filter((f) => near(f.el)), ...found.filter((f) => !near(f.el))] : found;
+    const out: UntrustedText[] = [];
+    for (const f of ordered) {
+      if (out.length >= MAX_UNTRUSTED) break;
+      const text = clip(this.text(f.el, MAX_UNTRUSTED_CHARS, false), MAX_UNTRUSTED_CHARS);
+      if (text !== '') out.push({ text, from: f.from });
+    }
+    return out;
   }
 }

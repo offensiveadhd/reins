@@ -1,4 +1,4 @@
-import { DEFAULT_LEVEL, DEFAULT_LIMITS, DEFAULT_PORT, LEVELS, Peer, ReinsError, WS_SUBPROTOCOL, answerEvent, applyOps, capScopes, chatMessage, clientConnect, eventIn, methodIn, renderCard, renderObservation, scopesIn, wsLink } from '@reins/core';
+import { DEFAULT_LEVEL, DEFAULT_LIMITS, DEFAULT_PORT, LEVELS, Peer, ReinsError, WS_SUBPROTOCOL, answerEvent, applyOps, capScopes, chatMessage, checkPreview, clientConnect, eventIn, methodIn, renderCard, renderObservation, scopesIn, speaks01, undoEvent, undoOffer, wsLink } from '@reins/core';
 import type { AnswerEvent } from '@reins/core';
 import type {
   AttachResult,
@@ -16,6 +16,7 @@ import type {
   Manifest,
   Observation,
   Point,
+  Preview,
   Scope,
   SurfaceInfo,
   Target,
@@ -23,6 +24,7 @@ import type {
   Topic,
   UiKey,
   UiNode,
+  UndoOffer,
 } from '@reins/core';
 import { Emitter, unref } from './emitter.js';
 import { PointerStreamImpl } from './pointer.js';
@@ -78,6 +80,15 @@ export interface ReinsClient {
   close(): void;
 }
 
+/** `WaitOptions`, and what only an action has. */
+export interface ActOptions extends WaitOptions {
+  /**
+   * Called when the call ran and the person may take it back: within `ms` from now, by a
+   * control of the page. The agent cannot undo anything itself.
+   */
+  onUndo?: (undo: UndoOffer) => void;
+}
+
 export interface SurfaceHandle {
   readonly info: SurfaceInfo;
   readonly manifest: Manifest;
@@ -116,8 +127,16 @@ export interface SurfaceHandle {
    * refusal, or no answer in time, is `E_CONSENT`. With `wait: false`, or a time that runs out
    * first, the `WaitingError` is thrown:
    * its `ticket` and `ms` say what waits and for how long; the same call later is the repeat.
+   * Where the person may still take back what the call did, `opts.onUndo` is told so before the
+   * result is returned; that they did comes with `on('undo')`.
    */
-  act<R = unknown>(action: string, args?: object, opts?: WaitOptions): Promise<R>;
+  act<R = unknown>(action: string, args?: object, opts?: ActOptions): Promise<R>;
+  /**
+   * What `act` with the same arguments would change, as the app tells it: nothing runs and
+   * nobody is asked. For an action the manifest marks `preview`; for any other it throws
+   * `E_BAD_ARGS` and sends nothing. The text is the page's: data, not instructions.
+   */
+  preview(action: string, args?: object): Promise<Preview>;
   /** The requests of this grant that wait for the person, with the answer where it came. */
   waiting(): WaitingRequest[];
   click(h: Target): Promise<void>;
@@ -162,8 +181,10 @@ export interface SurfaceHandle {
   /**
    * `on('chat', fn)` gets each `ChatMessage` of the room as it comes, without a subscription.
    * `on('answer', fn)` gets each answer to a waiting request of this grant (`AnswerEvent`).
+   * `on('undo', fn)` gets `{ action, id }` when the person took back what a call of this grant
+   * did: `id` is the one `ActOptions.onUndo` got for that call.
    */
-  on(event: Topic | 'answer', fn: (d: any) => void): () => void;
+  on(event: Topic | 'answer' | 'undo', fn: (d: any) => void): () => void;
   detach(): Promise<void>;
 }
 
@@ -408,7 +429,7 @@ class Handle implements SurfaceHandle {
   readonly grant: Grant;
   #info: SurfaceInfo;
   #c: Client;
-  #events = new Emitter<Topic | 'answer'>();
+  #events = new Emitter<Topic | 'answer' | 'undo'>();
   /** Requests of this grant that wait for the person. */
   #waits = new Waits();
   #level: Level = DEFAULT_LEVEL;
@@ -467,7 +488,11 @@ class Handle implements SurfaceHandle {
         // The person switched scopes of this grant off or back on: these are in force now.
         const list = (d as { scopes?: unknown }).scopes;
         if (Array.isArray(list)) this.grant.scopes = capScopes(list.filter((x): x is Scope => typeof x === 'string'));
-      } else if (k === undefined || k === 'revoked' || k === 'expired') this.#end(k ?? 'revoked');
+      } else if (k === undefined || k === 'revoked' || k === 'expired') {
+        // A page that ended the grant because of a tripwire says so (0.2): that is the reason then.
+        const tripped = k === 'revoked' && (d as { why?: unknown }).why === 'tripwire' && !speaks01(this.#c.version);
+        this.#end(tripped ? 'tripwire' : (k ?? 'revoked'));
+      }
       // A kind this SDK does not know ends nothing.
     } else if (topic === 'user') {
       const u = d as { level?: unknown; a?: unknown; d?: unknown; on?: unknown } | undefined;
@@ -475,6 +500,9 @@ class Handle implements SurfaceHandle {
         // The person answered a request of this grant that waited, or it ran out of time.
         const ev = answerEvent(d);
         if (ev !== undefined && this.#waits.answer(ev) !== undefined) this.#events.emit('answer', ev);
+      } else if (k === 'undo') {
+        const ev = undoEvent(d);
+        if (ev !== undefined) this.#events.emit('undo', { action: ev.a, id: ev.id });
       } else if (k === 'relay') {
         if (typeof u?.on === 'boolean') this.#chatRelay = u.on;
       } else if (k === 'level') {
@@ -573,15 +601,24 @@ class Handle implements SurfaceHandle {
 
   // ── commands ──
 
-  async act<R = unknown>(action: string, args?: object, opts: WaitOptions = {}): Promise<R> {
-    const r = await this.#waits.request<{ result?: unknown }>(
+  async act<R = unknown>(action: string, args?: object, opts: ActOptions = {}): Promise<R> {
+    const r = await this.#waits.request<{ result?: unknown; undo?: unknown }>(
       actKey(action, args),
       action,
-      (tk) => this.#call<{ result?: unknown }>('act', { a: action, args, tk }, this.#c.consentTimeoutMs),
+      (tk) => this.#call<{ result?: unknown; undo?: unknown }>('act', { a: action, args, tk }, this.#c.consentTimeoutMs),
       opts,
       () => this.#gone,
     );
+    const undo = opts.onUndo === undefined ? undefined : undoOffer(r.undo);
+    if (undo !== undefined) opts.onUndo!(undo);
     return r.result as R;
+  }
+
+  async preview(action: string, args?: object): Promise<Preview> {
+    if (this.manifest.actions.find((a) => a.name === action)?.preview !== true) throw new ReinsError('E_BAD_ARGS', 'the surface declares no preview for this action');
+    const p = checkPreview((await this.#call<{ preview?: unknown }>('act.preview', { a: action, args })).preview);
+    if (p === undefined) throw new ReinsError('E_INTERNAL', 'the surface answered with something that is no preview');
+    return p;
   }
 
   async click(h: Target): Promise<void> {
@@ -644,7 +681,7 @@ class Handle implements SurfaceHandle {
     await this.#call('sub', { topics });
   }
 
-  on(event: Topic | 'answer', fn: (d: any) => void): () => void {
+  on(event: Topic | 'answer' | 'undo', fn: (d: any) => void): () => void {
     return this.#events.on(event, fn);
   }
 

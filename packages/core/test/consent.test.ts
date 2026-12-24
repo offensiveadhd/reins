@@ -32,7 +32,12 @@ describe('policy keys: consent.waitMs, human.offer, human.allowMs, human.burst',
     expect(POLICY_PRESETS.guarded.human.burst).toEqual({ max: 20, perMs: 10 * MIN });
     expect(resolvePolicy({ human: { burst: false } }).human.burst).toBe(false);
     // The other keys of the same object keep the preset's value.
-    expect(resolvePolicy({ consent: { waitMs: 5 } }).consent).toEqual({ timeoutMs: 60_000, remember: 'never', waitMs: 5 });
+    expect(resolvePolicy({ consent: { waitMs: 5 } }).consent).toEqual({ timeoutMs: 60_000, remember: 'never', waitMs: 5, untrusted: 'ask' });
+  });
+
+  it('consent.untrusted: a call with a value from content others wrote asks where there is a person to ask, and a kiosk keeps nothing', () => {
+    expect((['open', 'guarded', 'kiosk'] as const).map((p) => resolvePolicy(p).consent.untrusted)).toEqual(['ask', 'ask', 'off']);
+    for (const untrusted of ['ask', 'mark', 'off'] as const) expect(resolvePolicy({ profile: 'kiosk', consent: { untrusted } }).consent).toMatchObject({ untrusted, waitMs: 0 });
   });
 
   it('malformed values are refused, and a mistyped key never means "off"', () => {
@@ -47,6 +52,11 @@ describe('policy keys: consent.waitMs, human.offer, human.allowMs, human.burst',
       { human: { offer: Array.from({ length: MAX_OFFERS + 1 }, (_, i) => `a.b${i}`) } },
       { human: { allowMs: -5 } },
       { human: { allowMs: Infinity } },
+      { human: { undoMs: -1 } },
+      { consent: { untrusted: 'yes' } },
+      { consent: { untrusted: true } },
+      { human: { undoMs: '30' } },
+      { human: { undoMs: 600_001 } },
       { human: { burst: true } },
       { human: { burst: {} } },
       { human: { burst: { max: 0, perMs: 1000 } } },

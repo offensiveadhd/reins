@@ -17,6 +17,10 @@
       "types": "./dist/driver/index.d.ts",
       "default": "./dist/driver/index.js"
     },
+    "./webmcp": {
+      "types": "./dist/driver/webmcp.d.ts",
+      "default": "./dist/driver/webmcp.js"
+    },
     "./agent": {
       "types": "./dist/agent/index.d.ts",
       "default": "./dist/agent/index.js"
@@ -83,6 +87,9 @@
     "docs/CHAT.md",
     "docs/ELECTRON.md",
     "docs/TAB.md",
+    "docs/WEBMCP.md",
+    "docs/SAFEGUARDS.md",
+    "docs/COMPARISON.md",
     "integrations/claude-code",
     "integrations/chat-serve",
     "integrations/hermes-desktop/README.md",
@@ -110,7 +117,9 @@
     "reins": "node packages/agent/dist/cli.js",
     "demo": "node examples/kiosk/serve.mjs",
     "demo:hub": "node packages/hub/dist/cli.js --profile open --surface-key brew-kiosk=.reins/surface-key --audit .reins/audit.jsonl --audit-key-file .reins/audit-key",
-    "demo:agent": "node examples/kiosk/agent-demo.mjs"
+    "demo:agent": "node examples/kiosk/agent-demo.mjs",
+    "demo:webmcp": "node examples/webmcp/serve.mjs",
+    "demo:safeguards": "node examples/safeguards/serve.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.17.0",

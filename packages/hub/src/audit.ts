@@ -7,7 +7,8 @@ import type { Role } from '@reins/core';
 /**
  * `audit` records are about the log itself (`outcome: "lost"`). `person` records are what
  * the person did for one agent on the page: set its level, a rule for one action or its
- * scopes, let it hear the other agents in the chat, or sent it a chat message. `chat` records
+ * scopes, let it hear the other agents in the chat, sent it a chat message, or undid one of
+ * its actions. `chat` records
  * are relays of one agent's words to another that the hub dropped.
  */
 export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.end' | 'request' | 'stream' | 'audit' | 'person' | 'chat';
@@ -35,7 +36,8 @@ export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.
  * name in `action`), or the scopes now in force separated by spaces (`none` for no scope).
  * Its `outcome` is `ok`, or `refused` when the hub's policy does not offer what was reported
  * and the hub ended the grant. More than 20 a second per surface are summarised as
- * `suppressed`.
+ * `suppressed`. One with `method` `undo` and `outcome` `undone` says that the person took back
+ * what a call of `action` did, as the surface reports it.
  *
  * Chat is recorded without its text. A `chat.say` request is an audited request like `act`:
  * `args` is the digest of the canonical JSON of `{text}` (with `to` when it has one), the
@@ -77,13 +79,13 @@ export interface AuditRecord {
   /** Connection records of an admitted peer: the protocol version its link speaks. */
   v?: string;
   method?: string;
-  /** `act`, and `person` records of a rule: the action name. */
+  /** `act`, and `person` records of a rule or an undo: the action name. */
   action?: string;
   /** `person` records: the level, the rule's decision, or the scopes in force. */
   value?: string;
   /** `chat.say` requests and `person` records of a chat message: the length of the text in characters. */
   chars?: number;
-  /** `ok`, an error code, or for `grant.end` the reason the grant ended. */
+  /** `ok`, an error code, `undone` for a `person` record of an undo, or for `grant.end` the reason the grant ended (`tripwire`: the page ended it because the agent did what only text planted in the page asks for). */
   outcome: string;
   /** base64url HMAC-SHA256 under the audit key (SHA-256 without one) of the canonical JSON of the request params (without `s`). */
   args?: string;

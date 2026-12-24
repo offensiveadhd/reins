@@ -23,7 +23,7 @@ An agent asks for a grant with `surface.attach {s, scopes, reason, tk?}`. Three 
 
 So an agent never gets more than its credential, the hub's policy and the page's policy allow, and the scopes it ends up with may be fewer than it asked for. The `reason` is shown to the person in the prompt.
 
-The surface asks the person even when its policy says `allow` if the hub is unverified, or if the user has pressed Stop, or a revocation after refusals has happened, since the page loaded, or if the person has tightened something for an agent that the surface cannot tell this one from (below).
+The surface asks the person even when its policy says `allow` if the hub is unverified, or if the user has pressed Stop, or a revocation after refusals has happened, since the page loaded, or if the person has tightened something for an agent that the surface cannot tell this one from (below), or (0.2) if a [tripwire](../guides/safeguards.md#set-a-tripwire) stopped this agent or one it cannot tell this one from.
 
 ## Attach is bounded
 

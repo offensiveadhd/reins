@@ -10,6 +10,7 @@
  * version adds is left out the same way, without a change here.
  */
 import { ReinsError, SUPPORTED_VERSIONS } from './protocol.js';
+import type { ActionDef, Manifest } from './protocol.js';
 import { hasOwn, isPlainObject } from './util.js';
 
 /**
@@ -57,6 +58,8 @@ export const V01: {
   readonly attachAnswer: readonly string[];
   /** The fields of the answer an agent gets to `surface.attach`. */
   readonly attachResult: readonly string[];
+  /** The fields of an action in a manifest. */
+  readonly actionFields: readonly string[];
   /** The error codes. */
   readonly errors: readonly string[];
 } = Object.freeze({
@@ -99,6 +102,7 @@ export const V01: {
   attachParams: Object.freeze(['agent', 'scopes', 'reason']),
   attachAnswer: Object.freeze(['scopes', 'ttlMs']),
   attachResult: Object.freeze(['grant', 'surface', 'manifest']),
+  actionFields: Object.freeze(['name', 'description', 'params', 'risk', 'returns']),
   errors: Object.freeze([
     'E_BAD_FRAME',
     'E_VERSION',
@@ -157,6 +161,17 @@ export function errorIn(v: unknown, e: ReinsError): ReinsError {
   if (!speaks01(v) || V01.errors.includes(e.code)) return e;
   if (e.code === 'E_WAITING') return new ReinsError('E_CONSENT', 'the user did not answer');
   return new ReinsError('E_INTERNAL', e.message);
+}
+
+/**
+ * The manifest as a link of version `v` has it: on 0.1, its actions without the fields 0.1
+ * does not have. The same object where nothing has to go.
+ */
+export function manifestIn(v: unknown, m: Manifest): Manifest {
+  if (!speaks01(v) || !Array.isArray(m?.actions)) return m;
+  const extra = (a: unknown): boolean => isPlainObject(a) && Object.keys(a).some((k) => !V01.actionFields.includes(k));
+  if (!m.actions.some(extra)) return m;
+  return { ...m, actions: m.actions.map((a) => (extra(a) ? (fieldsIn(a as unknown as Record<string, unknown>, V01.actionFields) as unknown as ActionDef) : a)) };
 }
 
 /** `o` with only the fields named in `keep`: what a link of an earlier version is sent of an object. */

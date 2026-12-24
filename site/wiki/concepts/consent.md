@@ -36,6 +36,15 @@ The prompt lists every argument in full and shortens nothing: indented JSON, two
 - **A tall card has to be read.** A card taller than the window scrolls and says "Scroll to the end to review everything before allowing." Allow, "Always allow" and its second step stay inactive until the person has scrolled the card to its end.
 - **The page cannot change under the prompt.** While a consent prompt is showing or queued, every method that is not read-only, from every agent, fails with `E_BUSY`.
 
+## What else the card can say
+
+- **What the call would change.** (0.2) Where the app gave the action a `preview`, the card shows it below the arguments, under `What <app name> says this will do`. The approval holds for that: if the preview is different when the call is about to run, nothing runs and the agent gets `E_BUSY`. When the app cannot give the preview, the request fails and no card opens.
+- **Where a value also stands.** (0.2) Where an argument also stands in content that other people wrote and the agent was able to read, the card names the argument and the content. Under `consent.untrusted: 'ask'`, the value for `open` and `guarded`, such a call asks even where a rule, a level or a remembered approval would waive the prompt. There is then no "Always allow", and Allow is for that one call. Only text reused as it was written is found.
+- **Whether it can be undone.** (0.2) The card says for how long, where the app declared the action so.
+- **That a tripwire was used before.** (0.2) After a [tripwire](../guides/safeguards.md#set-a-tripwire) stopped an agent, the card of its next attach says so. Where the page cannot tell agents apart, the card says that it may be the same one.
+
+The preview and the undo are the app's word. See [Safeguards](../guides/safeguards.md).
+
 ## What keeps prompts honest
 
 - **Bounded.** One pending prompt per agent and four in total. More fail with `E_BUSY`.
@@ -65,7 +74,9 @@ With `remember: session` an approved action is remembered once its handler has r
 
 ## When the page asks even though policy says allow
 
-The surface asks before an attach even when its policy says `allow` if the hub is unverified, or if the person has pressed Stop, or a revocation after refusals has happened, since the page loaded, or if the person has tightened something for an agent that the page cannot tell this one from. In the last case the card lists what was set and says that it stays. See [Permission levels](permission-levels.md#what-the-person-tightened-stays).
+The surface asks before an attach even when its policy says `allow` if the hub is unverified, or if the person has pressed Stop, or a revocation after refusals has happened, since the page loaded, or if the person has tightened something for an agent that the page cannot tell this one from. In that case the card lists what was set and says that it stays. See [Permission levels](permission-levels.md#what-the-person-tightened-stays).
+
+It also asks (0.2) if a tripwire stopped this agent, or one the page cannot tell it from, since the page loaded.
 
 ## Your own consent handler
 
@@ -78,7 +89,7 @@ An app may supply its own consent handler, for example an attendant PIN on a kio
 | `E_CONSENT` | The person refused or blocked the action, or the prompt timed out. | Do not ask again at once. Tell the person what you wanted and why. |
 | `E_WAITING` | (0.2) The person has not answered yet: the request waits in their window with a ticket (`data: {tk, ms}`). Nothing ran. | Wait for the answer (the SDK does by default) and repeat the request with the ticket once it is allowed. Do not ask for the approval in the chat. See [Requests that wait](waiting-requests.md). |
 | `E_RATE` | A cool-off after a refusal. | Wait. The cool-off doubles each time. |
-| `E_BUSY` | A prompt is up or queued, yours or another agent's, or a permission changed while the request waited. | Wait for the prompt to be answered, then send the request again. |
+| `E_BUSY` | A prompt is up or queued, yours or another agent's, or a permission, or what the action would do, changed while the request waited. | Wait for the prompt to be answered, then send the request again. |
 | `E_TOO_LARGE` | The arguments cannot be shown in full. | Send smaller arguments. Bulk data belongs in a view, not in an action. |
 | `E_TIMEOUT` | The page did not answer within the hub's wait. | Treat it as a prompt nobody answered. Ask the person to bring the page to the front, then ask again. |
 

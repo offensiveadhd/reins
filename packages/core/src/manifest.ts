@@ -139,6 +139,10 @@ export function validateManifest(m: unknown): Manifest {
     if (p !== undefined) def.params = p;
     const returns = optStr(x, 'returns', path);
     if (returns !== undefined) def.returns = returns;
+    // These flags came later than the rest of 0.2: anything but `true` is no reason to refuse a surface.
+    if (hasOwn(x, 'preview') && x.preview === true) def.preview = true;
+    if (hasOwn(x, 'undo') && x.undo === true) def.undo = true;
+    if (hasOwn(x, 'untrusted') && x.untrusted === true) def.untrusted = true;
     return def;
   });
 
@@ -203,7 +207,11 @@ export function renderCard(m: Manifest, ctx: { surface?: SurfaceInfo; scopes?: S
   meta.push(`profile ${policy.profile}`);
   if (ctx.scopes) meta.push(`scopes ${capScopes(ctx.scopes).join(' ')}`);
   out.push(meta.join(' | '));
-  out.push('Prefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked.');
+  // What [preview], [undo] and [untrusted] mean is said only where an action has them: every other card is as it was.
+  const previews = m.actions.some((a) => a.preview === true);
+  const undos = m.actions.some((a) => a.undo === true);
+  const untrusted = m.actions.some((a) => a.untrusted === true);
+  out.push(`Prefer actions over ui ops. [confirm] asks the user on screen. [deny] is blocked.${previews ? ' [preview] can say what a call would change without running it.' : ''}${undos ? ' [undo] can be taken back by the user for a short time after it ran.' : ''}${untrusted ? ' [untrusted] returns content that other people wrote.' : ''}`);
 
   if (m.actions.length) {
     out.push('', '## actions');
@@ -212,6 +220,9 @@ export function renderCard(m: Manifest, ctx: { surface?: SurfaceInfo; scopes?: S
       if (a.returns && line(a.returns)) s += ` -> ${line(a.returns)}`;
       const d = decideAction(policy, a);
       if (d !== 'allow') s += ` [${d}]`;
+      if (a.preview === true) s += ' [preview]';
+      if (a.undo === true) s += ' [undo]';
+      if (a.untrusted === true) s += ' [untrusted]';
       if (line(a.description)) s += `. ${line(a.description)}`;
       out.push(s);
     }
