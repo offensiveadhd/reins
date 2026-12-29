@@ -17,6 +17,8 @@ A tool is named in full or without `reins_`: `attach` and `reins_attach` are the
 
 The person is still asked on the page before an agent may attach: this removes the setup, not the consent.
 
+The answer to `reins_act` and to `reins_ui` ends with [what changed on the page](mcp.md#what-an-action-changed). The adapter's options `--no-changes` and `--tools` do not exist here.
+
 ## The session
 
 A grant lasts as long as the agent's connection to the hub, and a shell command ends when it has printed its answer. The first tool call therefore starts a small process in the background that holds the connection, and the grant the person approved, for the calls that follow.

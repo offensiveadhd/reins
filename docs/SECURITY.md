@@ -542,7 +542,9 @@ The MCP adapter follows the MCP security guidance for local servers:
   the page or obtains scopes.
 - Text from a page or the hub in tool results is marked as data, by one rule for every
   tool (T44): what a page supplied sits on lines of its own behind `| `, alone or in a
-  batch, with no control character left raw, and the shell tools print the same text
+  batch, with no control character left raw. The changes that follow an action or a UI step
+  are page data too: the line `changed on the page:` is the adapter's, the lines behind `| `
+  under it are the page's. And the shell tools print the same text
   character for character. The surface listing and the answer of `reins_attach` put the
   hub's own facts first and say `unverified` where a page proved no key. An error from an
   unfinished handshake is marked `[unverified hub data]`. The MCP
@@ -551,6 +553,11 @@ The MCP adapter follows the MCP security guidance for local servers:
   ask.
 - The scopes the adapter is started with are a ceiling. A model cannot ask for more
   in a tool call.
+- A step of `reins_batch` can take a value from an earlier step's result (`$step`). That
+  value is the page's, and it goes into the next call without the model reading it first.
+  It goes back to the same page only, the call passes the same policy and consent as any
+  other, a value over 4,000 characters of JSON is refused, and a value that itself reads
+  like a reference is passed on as it is.
 - What the person sets on the page (the level, a rule, the scopes) reaches the model as
   a notice: a line starting `[reins] ` at the start of the next tool result, before any
   page-data marker (T44). A notice holds no word the page chose: which actions the

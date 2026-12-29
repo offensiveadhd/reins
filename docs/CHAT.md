@@ -252,8 +252,9 @@ only shows the messages, and they are taken when the caller, with the answer in 
 says so (`reins-tools` and `chat-serve` do that themselves). A caller that died took
 nothing.
 
-`reins_attach` asks for `chat` by default. Start the adapter with `--scopes` to leave
-it out.
+`reins_attach` asks for `chat` by default, and when it is granted the answer says how to
+read the chat. Start the adapter with `--scopes` to leave it out, or with `--tools` and a
+choice without `chat` (`--tools core`): then `reins_chat` is not offered either.
 
 ## Serving the chat from Claude Code
 

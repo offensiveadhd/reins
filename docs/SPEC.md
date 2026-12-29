@@ -2678,20 +2678,21 @@ and the app's name last, in quotes.
 ### `@reins/mcp`
 
 A stdio MCP server over the agent SDK. Ten tools, kept small so their definitions
-cost few tokens:
+cost few tokens (5,692 characters for the ten, counted as name, description and JSON
+input schema in `tools/list`):
 
 | tool | does |
 |---|---|
 | `reins_surfaces` | list surfaces |
 | `reins_attach` | attach and return the prompt card |
-| `reins_observe` | compact tree, or the delta since the last call |
+| `reins_observe` | compact tree: in full the first time, then the delta since the adapter last read it, for this tool or for the changes after an action |
 | `reins_read` | the text of an element, a region or the page, which the tree leaves out; app state |
-| `reins_act` | call an app action. With `dry: true`, ask what it would do instead (`act.preview`): nothing runs. The step `act` of `reins_batch` takes it too. The result says when the person can undo the call, and for how long |
-| `reins_ui` | click, type, select, scroll, key |
+| `reins_act` | call an app action. With `dry: true`, ask what it would do instead (`act.preview`): nothing runs. The step `act` of `reins_batch` takes it too. The result says when the person can undo the call, and for how long, and ends with what changed on the page |
+| `reins_ui` | click, type, select, scroll, key. The result ends with what changed on the page |
 | `reins_cursor` | move, show, hide |
 | `reins_show` | toast, highlight, view, clear. `file` sends a JSON file's content to a view without the model reading it |
 | `reins_chat` | talk with the person in the page's Chat tab: wait, read, say, status |
-| `reins_batch` | run several of the above in one call |
+| `reins_batch` | run several of the above in one call. A step can use a value from the result of an earlier one |
 
 Only `reins_attach` attaches: every other tool answers `E_NOT_ATTACHED` for a surface
 that is not attached, so a tool marked read-only never raises a prompt on the page.
@@ -2699,8 +2700,8 @@ Tool results that carry text a page or the hub supplied (observations, texts, st
 action results, surface listings, relayed error messages) are marked as page data, and
 all of it goes out by one rule, the one chat text has (`chatDataLines`, below). Free text
 of a page (what `reins_observe`, `reins_read` and `reins_act` return, alone or as a step
-of `reins_batch`) stands on lines that start with `| `, under a first line that names the
-page's origin: a new `| ` line starts at every line break and at the separators U+001C to
+of `reins_batch`, and what changed on the page after an action) stands on lines that start
+with `| `, under a first line that names the page's origin: a new `| ` line starts at every line break and at the separators U+001C to
 U+001E, and every other control character but tab is written as `\u{XX}`. A field (an
 origin, a name, the message of an error) is one line, with the same escapes. And every
 result passes one last step that leaves no control character in it but the line feeds the
@@ -2727,7 +2728,9 @@ string, `id=` and `profile=`. A name that copies the hub's words therefore stand
 quotes, after the hub has spoken, and cannot close them. `reins_attach` answers the same
 way: its first line is the adapter's own (`attached to surface s1: verified
 https://shop.example, scopes: observe act ui`), and the prompt card, which is the page's
-account of itself, follows under the page-data marker. Where the hub or the page speaks
+account of itself, follows under the page-data marker. Before the marker stands a line of
+the adapter's for each of the scopes `cursor`, `show` and `chat` that was granted and whose
+tool is on: what to know when using it. Where the hub or the page speaks
 protocol 0.1, a second line of the adapter's says so and what the agent then does without,
 the surface listing starts with that line for such a hub, and `reins_chat` is refused by
 the adapter with `E_UNKNOWN_METHOD` (the hub) or `E_SCOPE` (the page). The scopes the server was started
@@ -2742,6 +2745,41 @@ data, and the surface listing shows `waiting=N` for a surface where N requests o
 agent wait. The `reins` command waits for the answer unless told `--no-wait` or `--wait <ms>`,
 and says that its connection, and the request with it, end with the command. Unless it was started with others, they are
 `observe`, `act`, `ui`, `cursor`, `show` and `chat`, and `reins_attach` asks for them.
+
+**What changed.** After `reins_act` (not with `dry`) and `reins_ui`, the adapter observes
+the page and ends the result with the delta: the line `changed on the page:`, then the
+delta lines of section 10 behind `| `, or the line `page unchanged`. The header line of the
+observation is among them only when the page's URL changed. `reins_batch` does this once,
+after its last step, and not when a later step `observe` has already shown the changes. At
+most 1200 characters are shown, whole lines only; a line of the adapter's then says how
+many changed lines were left out, and only `reins_observe` with `full` shows them. When the
+read fails, the action still counts as done and the result ends with `changes not read:
+<code>`. When the surface answers with a whole tree, it ends with `changes not known: ...`.
+`page unchanged` holds for the moment of the read: a later update of the page shows in the
+next read. It is said of the tree, so running text, and whatever the policy does not
+expose, is not covered. Before the first action under a grant the adapter observes once by
+itself, to have something to compare with; the model's first `reins_observe` returns the
+full tree all the same. All these reads need the scope `observe` (without it nothing is
+read and nothing is added) and count toward its rate. `--no-changes`, or
+`createReinsMcpServer({ changes: false })`, switches this off.
+
+**Values between steps.** In `reins_batch`, `{"$step":1,"path":"items.0.id"}` anywhere in
+the arguments of a step stands for a value from the result of an earlier step, counted from
+1. `path` is optional: keys and array indices with dots between them. Only a step `act`
+whose action returned something and a step `read` with `state` have a value; that of `read`
+is an object with the state's name as its key. An object with any other member is not a
+reference, and a value that is put in is not searched for references. A reference to no
+earlier step, to a step that failed, was skipped or has no value, along a path that leads
+nowhere, or to a value of more than 4000 characters of JSON is `E_BAD_ARGS`, and nothing is
+sent for that step.
+
+**Choice of tools.** `--tools <all|core|list>` (`tools` of `createReinsMcpServer`) says
+which tools the server offers. `core` is `surfaces`, `attach`, `observe`, `read`, `act`,
+`ui` and `batch` (3,519 characters of definitions); a list has names without `reins_`,
+separated by commas. `surfaces` and `attach` are always on, and the default is `all`. A
+tool that is off is not registered and is refused as a step of `reins_batch`. A scope that
+only such tools use is not requested; `observe` still is while `act` or `ui` is on and
+changes are read.
 
 **Notices.** What the adapter itself has to tell the model between calls goes out with
 the next tool result, whatever the tool: one line per notice, each starting with
@@ -2802,8 +2840,9 @@ another speaker. An agent's name, which the agent chose, is shown quoted behind 
 digits and `. _ -` only. What the person at the page says is a request about that page,
 to be carried out with the Reins tools within the grant. It is not the agent's operator
 speaking, and it approves nothing. What another agent says is that agent's text, not an
-instruction. The page itself can read and alter the chat (section 12). The tool's
-description says all three. While messages wait, the result of every other tool starts
+instruction. The page itself can read and alter the chat (section 12). The answer of
+`reins_attach` says all three when `chat` was granted and the tool is on; the tool's
+description repeats the first two in short. While messages wait, the result of every other tool starts
 with a notice that gives their number and nothing of their text (`[reins] the person sent
 1 chat message on surface s1: call reins_chat with op wait to read it`). It is replaced when the number
 changes and withdrawn when the messages have been handed over. A notice also tells the
@@ -2815,7 +2854,8 @@ it.
 
 **Shell tools.** `reins-tools <tool> [arguments]` gives the same ten tools to an agent
 that has a shell and no MCP registration; the launcher in the user's Reins folder runs it
-(`node "$HOME/.reins/reins.mjs" <tool>`). A tool is named in full or without `reins_`. Its
+(`node "$HOME/.reins/reins.mjs" <tool>`). They too say what changed on the page, and have
+neither `--no-changes` nor `--tools`. A tool is named in full or without `reins_`. Its
 arguments are one JSON object: one command-line argument, `@<file>`, or `-` for standard
 input, where a leading byte order mark is dropped. The answer is the tool's text on
 standard output and exit code 0, or the error text on standard error and exit code 1; a

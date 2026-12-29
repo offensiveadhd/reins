@@ -5,7 +5,7 @@ specified in [docs/SPEC.md](docs/SPEC.md); section 16 has the versioning rules.
 
 ## Unreleased
 
-Three additions, and the protocol is still 0.2.
+Four additions, and the protocol is still 0.2.
 
 - **Any tab.** A page that was not built for Reins becomes a surface. No frame changed; a hub
   of this version takes a new kind of socket (below). The guide is [docs/TAB.md](docs/TAB.md).
@@ -21,6 +21,10 @@ Three additions, and the protocol is still 0.2.
   follows the draft as it changed on 23 December 2026 and still reads the shape before it. No
   frame changed: a hub and an agent see actions like any others. The guide is
   [docs/WEBMCP.md](docs/WEBMCP.md), with Reins and WebMCP side by side.
+- **Fewer calls for a model.** The reply to an action or a UI step says what changed on the
+  page, a step of `reins_batch` can use a value from an earlier one, and the tool definitions
+  are shorter. Only the MCP adapter and the shell tools changed. How to use it is in the
+  [README](README.md#what-an-action-changed).
 
 ### For the person at the page
 
@@ -173,6 +177,24 @@ WebMCP tools:
 - `npm run demo:webmcp` serves `examples/webmcp`: a page with three WebMCP tools and an
   assistant in the tab.
 
+MCP adapter and shell tools:
+
+- The result of `reins_act` (not with `dry`) and `reins_ui` ends with `changed on the page:`
+  and the changed lines of the tree as page data, or with `page unchanged`; `reins_batch` says
+  it once, at the end. At most 1,200 characters are shown, then the number of lines left out.
+  An action whose changes could not be read still counts as done (`changes not read: <code>`).
+  It takes the scope `observe` and counts toward its rate. `reins-mcp --no-changes`, or
+  `changes: false` in `createReinsMcpServer`, switches it off; the shell tools have no switch.
+- An argument of a step of `reins_batch` can be a value from an earlier step:
+  `{"$step":1,"path":"items.0.id"}`. Results of `act` and of `read` with `state` have a value.
+- `reins-mcp --tools <all|core|list>`, or `tools` in `createReinsMcpServer`, chooses the tools
+  to offer. A tool that is off is not registered, and its scope is not asked for (`observe`
+  still is while `act` or `ui` is on and changes are read).
+- The definitions of the ten tools are 5,692 characters, 6,854 before (name, description and
+  JSON input schema from `tools/list`); those of `core` are 3,519. What a model has to know
+  about `chat`, `cursor` and `show` is now in the answer of `reins_attach`, when the scope was
+  granted and its tool is on.
+
 Conformance:
 
 - `CS-1` to `CS-5` (the carried socket), `PS-1` to `PS-6` (passes), `TB-1` to `TB-3` (the
@@ -182,6 +204,9 @@ Conformance:
 
 ### Not covered
 
+- `page unchanged` is true of the moment the adapter read the page. An update that comes later
+  shows in the next read. Lines left out of a long reply are shown only by `reins_observe`
+  with `full`.
 - What a preview says and what an undo takes back is the app's word. Nothing checks either.
 - The check of content others wrote finds text that is used again as it was written, within
   limits on how much is kept. It finds no paraphrase, nothing the app did not mark, and nothing

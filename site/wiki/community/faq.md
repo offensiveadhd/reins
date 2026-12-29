@@ -58,7 +58,7 @@ A compact tree of the elements that matter: one line per element, with a handle,
 
 ### What does it cost in tokens?
 
-By the README's account: a model learns an app from a prompt card of about a thousand characters, reads the screen as a tree of similar size, and afterwards gets deltas of a few hundred. Bulk data goes to the screen without passing through the model.
+By the README's account: a model learns an app from a prompt card of about a thousand characters, reads the screen as a tree of similar size, and afterwards gets deltas of a few hundred. Bulk data goes to the screen without passing through the model. With the MCP adapter and the shell tools, the reply to an action or a click says what it changed on the page.
 
 ### Can several agents attach to the same page?
 
