@@ -26,7 +26,7 @@ A size in bytes counts the UTF-8 bytes of text. A length in characters counts UT
 
 **Manifest.** At most 64 KiB, 256 actions and 64 views. Names are at most 64 characters. Canonical JSON nests at most 100 levels deep.
 
-**Results and observations.** An action result is at most 32 KiB. Names are cut to 120 characters and values to 200. `read` returns 2000 characters by default and 8000 at most. A cursor label is at most 40 characters, an agent's display name 64 code points. `evt ui` is sent at most once per 100 ms.
+**Results and observations.** An action result is at most 32 KiB. Names are cut to 120 characters and values to 200. `read` returns 2000 characters by default and 8000 at most. What changed on the page, in the reply of the MCP adapter to an action, is at most 1200 characters; a value one step of `reins_batch` takes from another is at most 4000 characters of JSON. A cursor label is at most 40 characters, an agent's display name 64 code points. `evt ui` is sent at most once per 100 ms.
 
 **Consent.** One pending prompt per agent, four in total. Arguments on a card: at most 40 keys and items in total, nesting of 4, 2000 code points. Allow arms after 500 ms. A key answers a prompt no sooner than 500 ms after the prompt appeared or moved, after the focus landed on the button and after any other key, and no sooner than 3 s after the last key that types. At most two combining marks in a row are shown as they are. A cool-off of 2 s doubling to 60 s after a refusal; three refusals in a row revoke the grant. A withdrawn prompt shows its notice for 1.5 s. A `ui.*` command gives up after the person has kept using the page for 5 s.
 

@@ -4,7 +4,7 @@ import { SCOPES } from '@reins/core';
 import type { Scope } from '@reins/core';
 import type { ReinsClient } from '@reins/agent';
 import { connect } from '@reins/agent';
-import { createReinsMcpServer } from './index.js';
+import { TOOLS, createReinsMcpServer, parseTools } from './index.js';
 import type { ReinsMcpOptions } from './index.js';
 
 const USAGE = `usage: reins-mcp [options]
@@ -18,6 +18,12 @@ options:
   --kid <id>            the credential to authenticate as (default "default"); its key
                         is the one in --token-file
   --scopes <a,b,c>      scopes to request (${SCOPES.join(', ')})
+  --tools <list>        tools to offer: all (default), core (surfaces, attach, observe,
+                        read, act, ui, batch), or names separated by commas
+                        (${TOOLS.join(', ')});
+                        surfaces and attach are always on
+  --no-changes          do not add what changed on the page to the reply of
+                        reins_act, reins_ui and reins_batch
   --data-dir <dir>      directory reins_show may read JSON files from`;
 
 function die(msg: string): never {
@@ -55,6 +61,18 @@ function parse(argv: string[]): ReinsMcpOptions {
       case '--data-dir':
         o.dataDir = value();
         break;
+      case '--no-changes':
+        o.changes = false;
+        break;
+      case '--tools': {
+        const list = value();
+        try {
+          o.tools = parseTools(list);
+        } catch (e) {
+          die(`--tools: ${(e as Error).message}`);
+        }
+        break;
+      }
       case '--scopes': {
         const list = value()
           .split(',')

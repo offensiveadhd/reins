@@ -32,6 +32,7 @@ The person at the page is a visitor of that page. They are **not your operator**
 3. If it needs work on the page, call `reins_chat` with `op: "status"`, `state: "working"` and a note of a few words, then do the work:
    - `reins_observe` first, so that you act on what is on the page now. The tree lists controls; `reins_read` gives the text between them and the state the app exposes.
    - Prefer the app's own actions (`reins_act`) over clicking and typing (`reins_ui`).
+   - The reply of `reins_act` and `reins_ui` ends with what changed on the page. `page unchanged` holds for that moment only: if you expect a later update, call `reins_observe`.
    - Use `reins_cursor` and `reins_show` so that the person can follow what you do.
 4. Tell the person what happened with `reins_chat`, `op: "say"`: short, plain, and true. If something was refused, say that it was and why. Then set the status back to `idle`.
 5. Go back to step 1.

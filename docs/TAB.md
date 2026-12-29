@@ -358,7 +358,7 @@ What still holds:
 |---|---|
 | `reins_observe` | the controls of the page as a tree |
 | `reins_read` | the text between them: a paragraph, a message, a region, or the page |
-| `reins_ui` | clicks, typing, selection, scrolling and keys on every exposed element |
+| `reins_ui` | clicks, typing, selection, scrolling and keys on every exposed element; the reply ends with what changed in the tree |
 | `reins_cursor`, `reins_show` | the agent's cursor, toasts and highlights |
 | `reins_chat` | the Chat tab, to talk with you |
 | `reins_act` | nothing to call: the page declared no actions |

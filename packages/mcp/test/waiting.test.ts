@@ -117,11 +117,13 @@ describe('undo, in the MCP tools', () => {
     await call('reins_attach', { surface: 's1' });
     const h = hub.handles.get('s1')!;
     const note = 'the person at the page can undo this for 30 seconds; you are told if they do';
-    expect((await call('reins_act', { action: 'order.place' })).text).toBe(`${BATCH_HEADER}\n| {"ok":true}\n${note}`);
+    // The stand-in page sends its tree, never what changed.
+    const after = 'changes not known: the page sent its whole tree instead; reins_observe with full gives the whole tree';
+    expect((await call('reins_act', { action: 'order.place' })).text).toBe(`${BATCH_HEADER}\n| {"ok":true}\n${note}\n${after}`);
     h.result = undefined;
-    expect((await call('reins_act', { action: 'order.place' })).text).toBe(`ok; ${note}`);
+    expect((await call('reins_act', { action: 'order.place' })).text).toBe(`ok; ${note}\n${after}`);
     h.undo = undefined;
-    expect((await call('reins_act', { action: 'order.place' })).text).toBe('ok');
+    expect((await call('reins_act', { action: 'order.place' })).text).toBe(`ok\n${after}`);
     // An action the manifest does not mark is called as it always was.
     await call('reins_act', { action: 'cart.add' });
     expect(h.calls.at(-1)).toEqual(['cart.add', undefined, { wait: false }]);

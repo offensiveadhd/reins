@@ -76,6 +76,8 @@ createReinsMcpServer(options?: {
   dataDir?: string        // directory reins_show may read files from; unset disables `file`
   notices?: Notices       // post notices of your own into the same tool results
   chatMeta?: boolean      // also give the messages of a reins_chat result as data, in the result's _meta
+  changes?: boolean       // add what changed on the page to the result of an action or a UI step, default true
+  tools?: ToolName[]      // the tools to offer, names without "reins_", default all; surfaces and attach are always on
 }): McpServer
 ```
 
