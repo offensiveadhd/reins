@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ReinsError, canonicalJson, manifestDigest, renderCard, resolvePolicy, sha256, validateManifest } from '../src/index.js';
+import { ReinsError, actionDigest, applyManifestChange, canonicalJson, manifestDigest, renderCard, resolvePolicy, sha256, validateManifest } from '../src/index.js';
 import type { Manifest, SurfaceInfo } from '../src/index.js';
 
 export const brew: Manifest = {
@@ -194,5 +194,67 @@ describe('manifestDigest', () => {
     expect(d).toBe(await sha256(canonicalJson(brew)));
     const reordered = JSON.parse(JSON.stringify({ profile: brew.profile, ...brew }));
     expect(await manifestDigest(reordered)).toBe(d);
+  });
+});
+
+describe('applyManifestChange', () => {
+  const late = { name: 'late.one', description: 'Late', risk: 'safe' as const };
+  const code = (change: unknown): string => {
+    try {
+      applyManifestChange(brew, change as never);
+    } catch (e) {
+      return (e as ReinsError).code;
+    }
+    return 'ok';
+  };
+
+  it('takes the removed actions out, appends the added ones in their order, and leaves its arguments alone', () => {
+    const before = canonicalJson(brew);
+    const r = applyManifestChange(brew, { add: [late, { ...late, name: 'late.two' }], remove: ['order.submit'] });
+    expect(r.manifest.actions.map((a) => a.name)).toEqual(['cart.add', 'admin.refund', 'late.one', 'late.two']);
+    expect(r.added.map((a) => a.name)).toEqual(['late.one', 'late.two']);
+    expect(r.removed).toEqual(['order.submit']);
+    expect({ ...r.manifest, actions: [] }).toEqual({ ...brew, actions: [] });
+    expect(canonicalJson(brew)).toBe(before);
+  });
+
+  it('reduces an added definition to its defined fields', () => {
+    expect(applyManifestChange(brew, { add: [{ ...late, preview: false, more: 1 } as never] }).added).toEqual([late]);
+  });
+
+  it('refuses a malformed or empty change, and one that contradicts the manifest or itself', () => {
+    for (const c of [null, [], {}, { add: [], remove: [] }, { add: {} }, { remove: 'cart.add' }, { remove: [1] }, { add: [null] }, { add: [{ name: 'x' }] }]) expect(code(c), JSON.stringify(c)).toBe('E_BAD_ARGS');
+    expect(code({ add: [brew.actions[0]] })).toBe('E_BAD_ARGS');
+    expect(code({ add: [late, late] })).toBe('E_BAD_ARGS');
+    expect(code({ remove: ['no.such'] })).toBe('E_BAD_ARGS');
+    expect(code({ remove: ['cart.add', 'cart.add'] })).toBe('E_BAD_ARGS');
+    expect(code({ add: [brew.actions[0]], remove: ['cart.add'] })).toBe('E_BAD_ARGS');
+  });
+
+  it('holds the result to the limits of a manifest, count and size', () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ ...late, name: `n${i}` }));
+    expect(code({ add: many(253) })).toBe('ok');
+    expect(code({ add: many(254) })).toBe('E_TOO_LARGE');
+    expect(code({ add: many(254), remove: ['cart.add'] })).toBe('ok');
+    expect(code({ add: [{ ...late, description: 'x'.repeat(65_536) }] })).toBe('E_TOO_LARGE');
+  });
+});
+
+describe('actionDigest', () => {
+  const def = { name: 'a.b', description: 'Does it', risk: 'safe' as const, params: { type: 'object' as const, properties: { n: { type: 'integer' as const } } } };
+
+  it('is the digest of the canonical JSON of the definition, the same whatever the key order and what is not part of it', async () => {
+    const d = await actionDigest(def);
+    expect(d).toBe(await sha256(canonicalJson(def)));
+    expect(await actionDigest({ params: def.params, risk: 'safe', description: 'Does it', name: 'a.b' })).toBe(d);
+    expect(await actionDigest({ ...def, undo: undefined, preview: false, extra: 1 } as never)).toBe(d);
+  });
+
+  it('differs for every field that differs, and refuses what is no definition', async () => {
+    const others = [{ name: 'a.c' }, { description: 'Does it.' }, { risk: 'sensitive' }, { returns: 'x' }, { preview: true }, { undo: true }, { untrusted: true }, { params: undefined }, { params: { type: 'object', properties: { n: { type: 'integer', minimum: 1 } } } }];
+    const all = await Promise.all([def, ...others.map((o) => ({ ...def, ...o }))].map((d) => actionDigest(d as never)));
+    expect(new Set(all).size).toBe(others.length + 1);
+    await expect(actionDigest({ ...def, risk: 'none' } as never)).rejects.toMatchObject({ code: 'E_BAD_ARGS' });
+    await expect(actionDigest(null as never)).rejects.toMatchObject({ code: 'E_BAD_ARGS' });
   });
 });

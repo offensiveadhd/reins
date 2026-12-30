@@ -112,7 +112,7 @@ While messages wait, the result of any other tool starts with a notice that has 
 
 <!-- @code file="docs/CHAT.md" under="For a model (MCP and shell tools)" n="3" has="[reins]" -->
 
-`reins_attach` asks for `chat` by default. Start the adapter with `--scopes` to leave it out. See [Use it from Claude Code and other MCP harnesses](../start/mcp.md).
+`reins_attach` asks for `chat` by default, and when it is granted the answer says how to read the chat. Start the adapter with `--scopes` to leave it out, or with `--tools` and a choice without `chat`. See [Use it from Claude Code and other MCP harnesses](../start/mcp.md).
 
 ## Serving the chat
 

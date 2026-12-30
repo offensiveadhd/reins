@@ -1,5 +1,5 @@
 import { MAX_ACTIONS, MAX_MANIFEST_BYTES, MAX_VIEWS, NAME_PATTERN, POLICY_PRESETS, ReinsError } from './protocol.js';
-import type { ActionDef, AppInfo, Exposure, Manifest, Policy, PolicyProfile, Risk, Schema, Scope, StateDef, SurfaceInfo, ViewDef } from './protocol.js';
+import type { ActionDef, AppInfo, Exposure, Manifest, ManifestChange, Policy, PolicyProfile, Risk, Schema, Scope, StateDef, SurfaceInfo, ViewDef } from './protocol.js';
 import { utf8Length } from './codec.js';
 import { sha256 } from './crypto.js';
 import { capScopes, decideAction } from './policy.js';
@@ -103,6 +103,21 @@ function params(o: Record<string, unknown>, path: string, mustBeObject: boolean)
   return s as Schema;
 }
 
+/** One action definition, checked, as a copy that holds only the defined fields. */
+function actionDef(x: Record<string, unknown>, path: string, seen: Set<string>): ActionDef {
+  const def: ActionDef = { name: name(x, path, seen), description: reqStr(x, 'description', path), risk: x.risk as Risk };
+  if (!RISKS.includes(def.risk)) bad(`${path}.risk`, 'must be safe, sensitive or dangerous');
+  const p = params(x, path, true);
+  if (p !== undefined) def.params = p;
+  const returns = optStr(x, 'returns', path);
+  if (returns !== undefined) def.returns = returns;
+  // These flags came later than the rest of 0.2: anything but `true` is no reason to refuse a surface.
+  if (hasOwn(x, 'preview') && x.preview === true) def.preview = true;
+  if (hasOwn(x, 'undo') && x.undo === true) def.undo = true;
+  if (hasOwn(x, 'untrusted') && x.untrusted === true) def.untrusted = true;
+  return def;
+}
+
 /**
  * Validate a manifest and return a clean copy holding only the defined fields.
  * Throws `E_TOO_LARGE` over 64 KiB, 256 actions or 64 views, `E_BAD_ARGS` otherwise.
@@ -131,20 +146,7 @@ export function validateManifest(m: unknown): Manifest {
   if (description !== undefined) app.description = description;
 
   const seenA = new Set<string>();
-  const actions: ActionDef[] = list(m, 'actions', MAX_ACTIONS).map((x, i) => {
-    const path = `.actions[${i}]`;
-    const def: ActionDef = { name: name(x, path, seenA), description: reqStr(x, 'description', path), risk: x.risk as Risk };
-    if (!RISKS.includes(def.risk)) bad(`${path}.risk`, 'must be safe, sensitive or dangerous');
-    const p = params(x, path, true);
-    if (p !== undefined) def.params = p;
-    const returns = optStr(x, 'returns', path);
-    if (returns !== undefined) def.returns = returns;
-    // These flags came later than the rest of 0.2: anything but `true` is no reason to refuse a surface.
-    if (hasOwn(x, 'preview') && x.preview === true) def.preview = true;
-    if (hasOwn(x, 'undo') && x.undo === true) def.undo = true;
-    if (hasOwn(x, 'untrusted') && x.untrusted === true) def.untrusted = true;
-    return def;
-  });
+  const actions: ActionDef[] = list(m, 'actions', MAX_ACTIONS).map((x, i) => actionDef(x, `.actions[${i}]`, seenA));
 
   const seenV = new Set<string>();
   const views: ViewDef[] = list(m, 'views', MAX_VIEWS).map((x, i) => {
@@ -176,6 +178,44 @@ export function validateManifest(m: unknown): Manifest {
 /** base64url SHA-256 of the manifest's canonical JSON. */
 export function manifestDigest(m: Manifest): Promise<string> {
   return sha256(canonicalJson(m));
+}
+
+/**
+ * base64url SHA-256 of the canonical JSON of one whole action definition, its schema and flags
+ * included: two definitions are the same when their digests are. The definition is checked and
+ * reduced to its defined fields first, so both ends get one digest whatever else the app wrote
+ * into it. Throws `E_BAD_ARGS` for a malformed definition.
+ */
+export async function actionDigest(def: ActionDef): Promise<string> {
+  if (!isPlainObject(def)) bad('.action', 'must be an object');
+  return sha256(canonicalJson(actionDef(def, '.action', new Set())));
+}
+
+/**
+ * The manifest `m` after a change of its actions (SPEC section 7): without those named in
+ * `remove`, and with `add` appended in its order. The result is validated whole, as the
+ * manifest of a `hello` is. Neither argument is changed. `added` and `removed` are what the
+ * change holds, checked. Throws `E_TOO_LARGE` over a limit of the manifest, and `E_BAD_ARGS`
+ * for a malformed or empty change, a name to remove that `m` does not have or that is there
+ * twice, a name in both lists, and an added name that `m` has.
+ */
+export function applyManifestChange(m: Manifest, change: ManifestChange): { manifest: Manifest; added: ActionDef[]; removed: string[] } {
+  if (!isPlainObject(change)) throw new ReinsError('E_BAD_ARGS', 'the change must be an object');
+  const add: unknown = hasOwn(change, 'add') ? (change as ManifestChange).add : undefined;
+  const remove: unknown = hasOwn(change, 'remove') ? (change as ManifestChange).remove : undefined;
+  if (add !== undefined && !Array.isArray(add)) throw new ReinsError('E_BAD_ARGS', 'add must be a list of actions');
+  if (remove !== undefined && !(Array.isArray(remove) && remove.every((x) => typeof x === 'string'))) throw new ReinsError('E_BAD_ARGS', 'remove must be a list of action names');
+  const defs: unknown[] = add ?? [];
+  const removed: string[] = [...((remove as string[] | undefined) ?? [])];
+  if (defs.length === 0 && removed.length === 0) throw new ReinsError('E_BAD_ARGS', 'nothing to add or remove');
+  const gone = new Set(removed);
+  if (gone.size !== removed.length) throw new ReinsError('E_BAD_ARGS', 'remove names an action twice');
+  const have = new Set(m.actions.map((a) => a.name));
+  if (removed.some((n) => !have.has(n))) throw new ReinsError('E_BAD_ARGS', 'remove names an action the manifest does not have');
+  if (defs.some((d) => isPlainObject(d) && hasOwn(d, 'name') && gone.has(d.name as string))) throw new ReinsError('E_BAD_ARGS', 'an action is in both add and remove');
+  const kept = m.actions.filter((a) => !gone.has(a.name));
+  const manifest = validateManifest({ ...m, actions: [...kept, ...defs] });
+  return { manifest, added: manifest.actions.slice(kept.length), removed };
 }
 
 // ───────────────────────────── prompt card ─────────────────────────────

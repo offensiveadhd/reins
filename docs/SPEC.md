@@ -209,12 +209,16 @@ Decoding validates shape: field presence and primitive types.
 ```
 hub  → peer   challenge { v:["0.2","0.1"], nonce, hub }
 peer → hub    hello     { v, role, name, cnonce, auth?, surface? }
-hub  → peer   welcome   { v, session, role, limits, proof? }      or   bye { code }
+hub  → peer   welcome   { v, session, role, limits, proof?, caps? } or bye { code }
 ```
 
 - `challenge.v` lists the versions the hub speaks, newest first. `hello.v` names the first
   of them that the peer speaks, and `welcome.v` repeats it: the version of this link
   (section 16).
+- `welcome.caps` (0.2) is a list of strings: what the hub takes from this peer that a hub of
+  the same version may lack. The one entry is `manifest.update`, for a surface on 0.2
+  (section 7). A peer ignores entries it does not know, and reads a missing or malformed list
+  as an empty one.
 - `nonce` and `cnonce` are 32 random bytes, base64url, fresh per connection.
 - `auth.proof = b64url(HMAC-SHA256(key, "reins.v1.auth\n" + role + "\n" + kid + "\n" + nonce + "\n" + cnonce))`.
   The key is the UTF-8 bytes of the shared secret and the message the UTF-8 bytes of
@@ -287,7 +291,9 @@ without a key, and kiosk deployments SHOULD set it, because a local non-browser 
 can forge an `Origin` header. `SurfaceInfo.verified` is true only for a surface that
 proved a key, or whose link the embedding code built itself and vouches for (section 3).
 A hub MAY pin an app id to a manifest digest and refuse a surface whose
-manifest differs (`E_DENIED`). Pinning catches a modified build of the app. It does not
+manifest differs (`E_DENIED`). The pin is compared with the manifest in `hello`. After it, a
+pinned app can only remove those actions and bring them back (section 7, "Actions that come
+and go"). Pinning catches a modified build of the app. It does not
 stop a forger, who can copy the manifest.
 
 A surface that holds no key cannot check the hub's proof, so it cannot tell the hub
@@ -374,7 +380,7 @@ file paths or secrets. The codes (`ERROR_CODES`):
 | `E_WAITING` | 0.2: the request waits for the person's answer and nothing ran; `data` is `{tk, ms}`, the ticket of the request and how long it stays. An agent on 0.1 gets `E_CONSENT` (section 16) |
 | `E_PAUSED` | control is paused, the indicator cannot be shown, or the person is using the page |
 | `E_RATE` | a rate or admission limit, or a consent cool-off |
-| `E_NO_TARGET` | the target is not a live, exposed, enabled element, or is read-only |
+| `E_NO_TARGET` | the target is not a live, exposed, enabled element, or is read-only; the action was removed by the page (section 7) |
 | `E_TIMEOUT` | the other side did not answer in time |
 | `E_GONE` | the other side disconnected |
 | `E_BUSY` | a capacity, a pending attach or consent prompt, a permission that changed while the request waited, or a peer that does not read |
@@ -395,6 +401,9 @@ exist, and one naming a surface the credential may not attach to, get the same a
 every method that takes `s`: `E_NO_SURFACE`, with the same message. Params that cannot be
 put in canonical JSON (section 7), because they are nested more than 100 levels deep, are
 refused with `E_BAD_ARGS` and not forwarded.
+
+A surface sends the hub one request, `manifest.update` (0.2, section 7). The hub answers any
+other method from a surface with `E_UNKNOWN_METHOD`.
 
 A request waits `reqTimeoutMs` for its answer. Where a consent prompt may be involved
 the wait is longer: the hub gives the surface `consentTimeoutMs` more (`attach`,
@@ -453,6 +462,9 @@ A surface describes itself in `hello.surface.manifest`:
 - `views`: named renderers the app offers for showing data;
 - `state`: named pieces of app state an agent may read;
 - `exposure` and `profile`: what the UI tree exposes and which policy profile runs.
+
+The actions can change while the surface is connected ("Actions that come and go", below).
+Everything else in the manifest holds until the connection closes.
 
 Three fields of an action say what else holds for it (0.2). Each is `true` or left out, and
 any other value reads as absent:
@@ -537,6 +549,107 @@ permissive than what happens: the refusal (`E_DENIED`, `E_CONSENT`) is the truth
 level and the rules the person sets (section 12) are not on the card either: under `auto`
 or `bypass` a `[confirm]` action may run unasked, and a rule may block an action that
 has no tag.
+
+**Actions that come and go.** (0.2) A surface adds and removes actions while it is connected
+with the request `manifest.update`. It sends the request only to a hub whose `welcome.caps`
+lists `manifest.update`. Without that entry the actions of `hello` hold for the connection,
+and nothing is sent.
+
+| param | value |
+|---|---|
+| `add?` | a list of action definitions, each with every field it has in a manifest |
+| `remove?` | a list of names of actions that are in the manifest now |
+| `rules?` | `{"<ag>": {"<action>": "confirm" \| "deny"}}`: for each session the surface holds, by its session id, the rules the person set before for names in `add` |
+
+The answer is `{digest, decisions}`. `digest` is that of the manifest as it is now.
+`decisions` is `{"<ag>": {"<action>": "allow" | "confirm" | "deny"}}`: for each agent with a
+live grant on the surface, and for each whose `attach` the surface has not answered yet, the
+hub's decision for each name in `add`, as `decisions` of `attach` gives it (section 8). It has
+an empty object for an agent when `add` is empty.
+
+- *The result.* The new list of actions is the old one without the names in `remove`, with
+  the definitions in `add` after it in their order. An action that comes back so stands at the
+  end, and the digest differs from the one before it went. `applyManifestChange` gives the
+  result at every end.
+- *All or nothing.* The hub makes the whole change or none of it. It MUST validate the
+  manifest that would result as it validates the one in `hello`, limits included.
+- *One name, one definition.* The hub keeps every action name the connection has had, from
+  `hello` on, with the digest of its definition: the base64url SHA-256 of the canonical JSON of
+  the whole definition, reduced to the fields this section defines (`actionDigest`). It MUST
+  refuse to add a name it has seen with another digest. So a grant, a rule or an approval for a
+  name never comes to cover another action. A surface makes the same check itself, and tells
+  the app.
+- *Fixed lists.* For an app id that the hub pins (section 5), and for a surface whose manifest
+  has the profile `kiosk`, the hub MUST refuse to add a name that was not in `hello`. Such a
+  surface can remove an action of `hello` and bring it back.
+- *One at a time.* The hub handles the updates of a surface in the order they came, each one
+  after the one before it is done.
+- *Limits.* For each surface connection: 2 requests a second after a burst of 20, refused ones
+  included, and a budget of 64 names never seen on it, which refills at 64 a minute. A name
+  that comes back takes nothing from the second. A connection has at most 1024 names in all,
+  those of `hello` and removed ones included; a request that would go beyond is refused with
+  `E_TOO_LARGE`. An answer that would not fit a frame
+  (`maxText`) refuses the request.
+- *On record first.* The change takes effect once its audit record is written (section 13).
+
+A refused request changes nothing. Its code:
+
+| code | the request is refused because |
+|---|---|
+| `E_UNKNOWN_METHOD` | the hub has no such method, or the surface's link speaks 0.1 |
+| `E_BAD_ARGS` | it is malformed, or `add` and `remove` are both empty or missing; a definition is malformed; a name in `add` is in the manifest now, or is there twice; a name in `remove` is not in the manifest now, or is there twice; a name is in both; `rules` names an action that is not in `add`, or holds anything but `confirm` and `deny` |
+| `E_TOO_LARGE` | the manifest that would result is over 64 KiB or 256 actions; the answer would not fit a frame |
+| `E_DENIED` | a name in `add` had another definition on this connection; the list is fixed and a name in `add` was not in `hello` |
+| `E_RATE` | the requests or the new names are over their limit |
+| `E_INTERNAL` | the audit log cannot be written |
+
+*What the person tightened.* The rules `confirm` and `deny` survive the removal of their
+action, and hold when it comes back. A surface MUST put the rules it keeps for an agent
+(section 8) on that agent's session for each added action before the action can run, and MUST
+send them in `rules`. The hub takes them with the change, for each live grant named: they do
+not count toward the bound on what a surface reports (section 13). Where the hub still holds
+such a rule from before the action went, the stricter of the two holds. From that moment the
+hub itself holds the agent to the rule for that action: `deny` is `E_CONSENT` for `act` and
+`act.preview`, and `confirm` puts `c:1` on `act`, until the surface reports that the person
+changed the rule. The rule `allow` ends with the removal, at the surface, at the hub and for
+the agent.
+
+*What agents are told.* The hub tells every agent with a live grant on the surface, whatever
+its scopes, with `evt surface {kind:"manifest", surface, add, remove}`. `surface` is the
+`SurfaceInfo` with the new digest, `add` holds the added definitions and `remove` the removed
+names; both lists are always there. An agent that applies the change to the manifest it has
+gets the manifest whose digest is `surface.digest`. Where the two differ, the agent has missed
+a change, and attaches again for the whole manifest. The event is followed by
+`evt user {kind:"rule"}` for each rule of `rules` that the hub did not hold yet. An agent
+without a live grant is told nothing, and the digest it is given (`surfaces.list`, `evt
+surface`) stays that of the manifest in `hello`. `surface.attach` answers with the manifest
+and the digest as they are now.
+
+*A removed action.* `act` and `act.preview` answer `E_NO_TARGET` for a name that the connection
+has had and that is not in the manifest now, at the hub and at the surface. A name it never
+had is `E_BAD_ARGS`. An undo of a run that happened before the removal is still reported and
+told (section 13).
+
+What a surface does on its side:
+
+- It gathers what the app adds and removes within one task into one request, as the net
+  change: a name that was removed and added again with the same definition is in neither list.
+- On removal it closes the open prompts for the action, drops its waiting requests, and ends
+  the rules `allow` and the remembered approvals for it. It keeps the rules `confirm` and
+  `deny` and the counts of the rate cap (section 12). A request for the action that is queued
+  or waits for its prompt MUST NOT run, also where the action has come back meanwhile: it fails
+  with `E_NO_TARGET`. The person can still undo a run that already happened.
+- It answers the waiting requests it drops (`evt user {kind:"answer"}`) before it sends the
+  update: with the change, the hub forgets the tickets for a removed action.
+- It has an added action ready, rules included, when it sends the request. A forwarded `act`
+  for it can arrive before the answer to the update does.
+- It keeps the decisions in the answer with those of `attach`. Until then the hub's decision
+  for an added action counts as `confirm`.
+- It asks the person nothing. It tells them in the activity list what the page added or
+  removed, and marks in the panel the actions that were added after an agent attached. An added
+  action then follows its risk, the policy, and the level and the rules of the person, like any
+  other. What the person ticked at attach covers the names they were shown.
+- It never removes a decoy (section 12, "Tripwires").
 
 ## 8. Grants and scopes
 
@@ -711,7 +824,8 @@ Agent side. All but the first two and `stream.close` take `s`.
 
 Surface behaviour:
 
-- **act.** Unknown action: `E_BAD_ARGS`. Args are validated against the action's
+- **act.** Unknown action: `E_BAD_ARGS`; one the page has removed: `E_NO_TARGET` (section 7).
+  Args are validated against the action's
   schema (`E_BAD_ARGS` with the failing path). A request without `args` carries no
   arguments: it is validated as `{}`, which is also what the handler is given, so an
   action that requires no property runs and a missing required property is reported
@@ -1012,9 +1126,17 @@ its `stream.close` for that channel answers `E_RATE`, and until it sends that th
 counts toward its open streams. An agent that gives up on a stream, for example because
 no credit arrived in time, MUST still send `stream.close` for it.
 
-**Command batching.** The driver runs queued commands at the start of each animation
-frame and stops when the frame has used 6 ms, so a burst of commands never blocks
-rendering. Cursor targets that arrive within the same frame collapse to the newest.
+**Command batching.** The driver runs queued commands in arrival order, in windows. It
+starts no further command in a window once 6 ms have passed since the window opened, so a
+burst of commands leaves the page time to render. Commands that arrive one at a time share
+the same budget. A window opens at the start of an animation frame. It opens at once when
+the previous window opened at least 16 ms ago, or there was none, and either the next
+command is `act` or `act.preview` or no frame is coming. After a window that opened that
+way, a frame that starts less than 16 ms after it is passed over. No frame is coming while the page
+is hidden, or when the last wait for a frame ended after 50 ms without one and none has
+fired since. When no frame is coming and the 16 ms are not over, a hidden page yields for
+one task and a visible page waits for the rest of the 16 ms, and then the next window
+opens. Cursor targets that arrive within the same frame collapse to the newest.
 
 ## 12. Policy
 
@@ -1875,7 +1997,9 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
 - **Rate limits.** One token bucket per credential, surface and scope, sized by
   `policy.rates`, with a burst of one second, shared by all of that credential's
   sessions. `hub.info` and `surfaces.list` share one bucket per credential: 10 a
-  second, burst 20. Over a limit: `E_RATE`.
+  second, burst 20. For each surface, `manifest.update` has a bucket of 2 a second, burst 20,
+  and the action names it brings for the first time one of 64 a minute, burst 64 (section 7).
+  Over a limit: `E_RATE`.
 - **Capacity.** At most 64 surfaces, 32 agents, 4 sessions per credential and 8 open
   streams per agent by default. Beyond that: `E_BUSY`. A peer whose send buffer at the
   hub holds more than max(8 MiB, 4 × `maxText`) after a send is not reading: it is sent
@@ -1895,12 +2019,14 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
   `SurfaceInfo` it gets is reduced: `url` is the origin and `title` is the app's name.
   `SurfaceInfo.v` is the protocol version the surface speaks with the hub (section 16).
   The full URL and title go only to agents holding such a grant. `evt surface` with
-  kind `added` or `gone` goes to every agent that may attach; `changed` goes only to
-  agents holding a grant on that surface. For an agent, `hub.info` counts only the
+  kind `added` or `gone` goes to every agent that may attach; `changed` and `manifest` go
+  only to agents holding a grant on that surface. `SurfaceInfo.digest` is that of the
+  manifest as it is now for an agent holding a live grant, and that of the manifest in
+  `hello` for any other (section 7). For an agent, `hub.info` counts only the
   surfaces it may attach to and only its own credential's sessions.
 - **What the person set.** A surface reports the level, the rules and the scopes the
   person set for one grant (section 12). The hub drops a report that is malformed, that
-  names no live grant, or that names an action the surface did not declare. What it
+  names no live grant, or that names an action that is not in the surface's manifest now. What it
   does with the rest depends on what the report would change.
   - *A level beyond the policy.* The hub MUST end the grant when the surface reports the
     level `auto` or `bypass` and the hub policy's `human.levels` does not list it. The
@@ -2022,7 +2148,8 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
   nothing to approve. It forwards `a` and `args`, and no other param.
 - **Undo.** (0.2) The hub rebuilds `undo` in the result of `act` from its checked fields and
   leaves out one that is malformed. It takes `evt user {kind:"undo", a, id}` with `ag` for a
-  live grant and an action whose manifest entry has `undo: true`; any other is dropped. It
+  live grant and an action whose definition has `undo: true`, also one that was removed since
+  (section 7); any other is dropped. It
   tells that agent alone, in an event built from the checked fields. The hub MUST write an
   audit record for an undo it relays: kind `person`, `method` `undo`, the action name and
   the outcome `undone`. Undos beyond 20 a second for one surface, and any while the audit
@@ -2032,6 +2159,15 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
   the agent with `ag`. The hub MUST record `tripwire` as the outcome of that `grant.end`, and
   tells the agent `evt grant {kind:"revoked", why:"tripwire"}`, built anew. Any other `why`,
   and one without `ag`, is ignored: the event ends the grant, or all of them, as Stop does.
+- **Actions that come and go.** (0.2) The hub handles `manifest.update` as section 7 says. It
+  writes a record of kind `manifest` with `method` `manifest.update`, the outcome `accepted`,
+  the new `digest` and the names `added` and `removed`, and makes the change once that record is
+  written. A record with the outcome and `ref` follows. A refusal is one record with its code.
+  While the log cannot be written the request fails with `E_INTERNAL`. Each rule the hub takes
+  from `rules` is a `person` record with the outcome `kept`, like one in an attach answer. With
+  the change the hub forgets the tickets it keeps for `act` requests that name a removed
+  action, and the rules `allow` for it. It checks an `act` once more after the `accepted` record
+  of that request is written, so that none is forwarded for an action that went meanwhile.
 - **Audit.** The hub appends one record for each connection, attach, detach, grant
   end, every refused request, and every `act`, `act.preview`, `ui.*`, `nav.*`, `show.view`,
   `show.toast`, `show.highlight`, `chat.say`, `stream.open` and `surface.attach` request.
@@ -2058,7 +2194,7 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
   each other), and the agent that spoke. The
   text of a chat message MUST NOT be written to the audit log: a message is on record by
   its length and its digest. A `connect` record has `v`, the protocol version the
-  connection speaks (section 16), and for a carried socket (section 3) `via`, the origin
+  connection speaks (section 16), for a surface `digest`, that of the manifest in `hello`, and for a carried socket (section 3) `via`, the origin
   of the carrier: `origin` is then what that carrier stated. For a page that was admitted
   by a pass, `via` is the word `pass`. A request that waited (`E_WAITING`), one repeated with
   its ticket, and the `person` record of its answer carry `ticket`. A record has `seq`
@@ -2087,7 +2223,8 @@ must match `COLOR_PATTERN`. URLs are restricted as in section 9.
   - *Bounded.* At most 20 refusal records per second per connection, 20
     failed-connection records per second overall, and 20 `person` records per second
     per surface for reports that change nothing (a repeat, a rule the hub does not take),
-    with as many again for dropped relays of agents' chat messages (kind `chat`). A change
+    with as many again for dropped relays of agents' chat messages (kind `chat`) and for
+    refused manifest updates (kind `manifest`). A change
     of what the person set is always recorded, and so is a message of the person that is
     relayed. The excess is counted and written
     as one `suppressed` record.
@@ -2167,6 +2304,8 @@ schemaSignature(schema: Schema | undefined): string                   // "(sku: 
 validateManifest(m: unknown): Manifest                         // throws E_BAD_ARGS / E_TOO_LARGE
 canonicalJson(v: unknown): string                              // section 7; throws E_BAD_ARGS when nested deeper than 100, cyclic or BigInt
 manifestDigest(m: Manifest): Promise<string>
+actionDigest(def: ActionDef): Promise<string>                  // section 7: the digest of one whole definition, reduced to its defined fields; throws E_BAD_ARGS
+applyManifestChange(m: Manifest, change: { add?: ActionDef[]; remove?: string[] }): { manifest: Manifest; added: ActionDef[]; removed: string[] }   // section 7: a new manifest, validated whole; throws E_BAD_ARGS / E_TOO_LARGE
 renderCard(m: Manifest, ctx?: { surface?: SurfaceInfo; scopes?: Scope[]; policy?: Policy }): string
 borrowed(args: unknown, corpus: readonly UntrustedText[]): Borrowed[]   // section 12, content others wrote: which arguments also stand in it
 lettersAndDigits(raw: string): string                          // section 12, tripwires: how a canary is looked for in a text
@@ -2409,6 +2548,7 @@ createDriver(options: {
 
 interface Driver {
   action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>, extras?: ActionExtras<A>): this
+  removeAction(name: string): this
   view<D = any>(def: ViewDef, render: (data: D, ctx: CommandContext) => unknown | Promise<unknown>): this
   state(name: string, get: () => unknown, description?: string): this
   decoy(def: { name: string; description: string; params?: Schema }): this   // an action only planted text asks for (section 12, "Tripwires")
@@ -2418,7 +2558,7 @@ interface Driver {
   disconnect(): void
   on(event: 'status' | 'attach' | 'detach' | 'command' | 'level' | 'rule' | 'scopes' | 'chat' | 'attention' | 'tripwire', fn: (e: any) => void): () => void
   readonly status: 'idle' | 'connecting' | 'ready' | 'controlled' | 'paused' | 'offline'
-  readonly manifest: Manifest
+  readonly manifest: Manifest        // what the page declares now
   readonly policy: Policy
   readonly hubVerified: boolean      // the session is sealed, or the app supplied the link
   readonly hubProtocol: string | undefined   // the protocol version spoken with the hub while connected (section 16)
@@ -2457,7 +2597,7 @@ declared with `untrusted: true`, and its strings are named `the result of <actio
 others wrote"); it is absent when there are none. `piece` and `from` are to be shown as text.
 
 `decoy` takes a name, a description and `params`; any other field is `E_BAD_ARGS`. It is
-declared before `connect()` like an action, and shares its names with the actions. `canary`
+declared before `connect()`, cannot be removed, and shares its names with the actions. `canary`
 may be called at any time. The event `tripwire` (`TripwireEvent`) fires when an agent used a
 decoy or passed on a canary (section 12, "Tripwires"), so that an app can alert its own
 backend. When the agent was stopped, `detach` fires with `why: 'tripwire'` before it.
@@ -2489,7 +2629,32 @@ the transcript. `id` is the room's own number for the message, not an agent's. A
 wants the text can take it from its own page all the same (section 12): the API is no wall
 against the app.
 
-Actions, views and state are registered before `connect()`. `createDriver` throws
+Views, state and decoys are registered before `connect()`. Actions are too, and on a hub that
+takes `manifest.update` they can also come and go afterwards (section 7, "Actions that come and
+go"): `action` adds one and `removeAction` takes one away.
+
+- With a hub that does not take it, and before the first `welcome`, both throw and nothing is
+  sent. While the driver reconnects, what the last hub took decides, and the next `hello` has
+  the change.
+- `action` throws `E_DENIED` for a name that had another definition on this page, and under the
+  profile `kiosk` for a name that was not declared before `connect()`. It throws
+  `E_TOO_LARGE` or `E_BAD_ARGS` where the manifest would no longer be valid.
+- What the app adds and removes in one task goes to the hub as one request. Changes made while a
+  request is on its way go together in the next one. A request holds at most 64 names the
+  connection never had; the rest follows in further requests.
+- An added action runs once the hub has taken the update. A forwarded `act` or `act.preview`
+  that arrives before the hub's answer waits for it, at most 5 s.
+- A removed action does not run from the moment of the call. `removeAction` ignores a name that
+  is no action, and throws `E_BAD_ARGS` for a decoy.
+- An update refused with `E_RATE` is sent again up to 8 times, after 1 s and then at growing
+  intervals of up to 15 s. After any other refusal, or the last of these, the added actions are
+  dropped, and an error on the console names them. Removed actions stay removed in the
+  page. Where the refused update also had additions, the removals are sent once more without them.
+- When the driver connects again, `hello` has the actions of the first `connect()` in their first
+  order, also those that are away, and then the later ones. An update takes away what is away.
+  A hub that pins the app, or a `kiosk` manifest, so finds the list it knows.
+
+`createDriver` throws
 when the profile is `kiosk` and the driver would dial a hub without a `key`.
 `connect()` rejects with `E_DENIED`, and connects to nothing, in a page inside a frame
 whose policy does not set `framed` (section 12).
@@ -2527,7 +2692,9 @@ interface WebMcpBridge {
 }
 ```
 
-Tools are adopted before `connect()`, since the manifest is fixed from then on (section 7).
+Tools are adopted before `connect()`, so that they are in the manifest of `hello` (section 7).
+Afterwards the actions follow the tools of the page, on a hub that takes `manifest.update`. The
+state field is declared when at least one tool is adopted before `connect()`.
 
 The WebMCP draft changed its interface and the names of its hints on 23 December 2026, and
 the module reads both. The *current* shape is `window.toolManager` with `ToolSource` and
@@ -2566,11 +2733,13 @@ current one lists nothing.
   earlier one. Its value, or its JSON text, is the result of the action. A rejected call is
   `E_INTERNAL` with a fixed message, also where a `ToolExecutionError` carries the tool's own.
 - **Changes.** On `change` of the `ToolSource`, or `toolchange` of `document.modelContext`,
-  the tools are read again. An adopted tool that is gone
-  makes its action fail with `E_NO_TARGET`. It is bound again when a tool of its name is
-  registered whose description, schemas and annotations equal those adopted, and stays
-  unbound otherwise. Tools registered for the first time after adoption are listed as
-  `late`. The state field (default `webmcp`) is `{withdrawn, late}`, at most 32 names
+  the tools are read again. A new tool becomes an action by the rules above, and the action of
+  a tool that is gone is removed. It comes back when a tool of its name is registered whose
+  description, schemas and annotations equal those adopted. Otherwise it stays away: the action
+  is listed as `withdrawn`, and the tool in `skipped` with the reason. A call for it fails with
+  `E_NO_TARGET` and never reaches the tool. On a hub without `manifest.update` the action of a
+  tool that is gone stays in the manifest and fails with `E_NO_TARGET`, and new tools are
+  listed as `late`. So is a tool whose action the hub refused. The state field (default `webmcp`) is `{withdrawn, late}`, at most 32 names
   each, and `notify` is called for it after every reading.
 
 `installModelContext` changes nothing in a browser that has either shape. Elsewhere it installs
@@ -2678,20 +2847,21 @@ and the app's name last, in quotes.
 ### `@reins/mcp`
 
 A stdio MCP server over the agent SDK. Ten tools, kept small so their definitions
-cost few tokens:
+cost few tokens (5,692 characters for the ten, counted as name, description and JSON
+input schema in `tools/list`):
 
 | tool | does |
 |---|---|
 | `reins_surfaces` | list surfaces |
 | `reins_attach` | attach and return the prompt card |
-| `reins_observe` | compact tree, or the delta since the last call |
+| `reins_observe` | compact tree: in full the first time, then the delta since the adapter last read it, for this tool or for the changes after an action |
 | `reins_read` | the text of an element, a region or the page, which the tree leaves out; app state |
-| `reins_act` | call an app action. With `dry: true`, ask what it would do instead (`act.preview`): nothing runs. The step `act` of `reins_batch` takes it too. The result says when the person can undo the call, and for how long |
-| `reins_ui` | click, type, select, scroll, key |
+| `reins_act` | call an app action. With `dry: true`, ask what it would do instead (`act.preview`): nothing runs. The step `act` of `reins_batch` takes it too. The result says when the person can undo the call, and for how long, and ends with what changed on the page |
+| `reins_ui` | click, type, select, scroll, key. The result ends with what changed on the page |
 | `reins_cursor` | move, show, hide |
 | `reins_show` | toast, highlight, view, clear. `file` sends a JSON file's content to a view without the model reading it |
 | `reins_chat` | talk with the person in the page's Chat tab: wait, read, say, status |
-| `reins_batch` | run several of the above in one call |
+| `reins_batch` | run several of the above in one call. A step can use a value from the result of an earlier one |
 
 Only `reins_attach` attaches: every other tool answers `E_NOT_ATTACHED` for a surface
 that is not attached, so a tool marked read-only never raises a prompt on the page.
@@ -2699,8 +2869,8 @@ Tool results that carry text a page or the hub supplied (observations, texts, st
 action results, surface listings, relayed error messages) are marked as page data, and
 all of it goes out by one rule, the one chat text has (`chatDataLines`, below). Free text
 of a page (what `reins_observe`, `reins_read` and `reins_act` return, alone or as a step
-of `reins_batch`) stands on lines that start with `| `, under a first line that names the
-page's origin: a new `| ` line starts at every line break and at the separators U+001C to
+of `reins_batch`, and what changed on the page after an action) stands on lines that start
+with `| `, under a first line that names the page's origin: a new `| ` line starts at every line break and at the separators U+001C to
 U+001E, and every other control character but tab is written as `\u{XX}`. A field (an
 origin, a name, the message of an error) is one line, with the same escapes. And every
 result passes one last step that leaves no control character in it but the line feeds the
@@ -2727,7 +2897,9 @@ string, `id=` and `profile=`. A name that copies the hub's words therefore stand
 quotes, after the hub has spoken, and cannot close them. `reins_attach` answers the same
 way: its first line is the adapter's own (`attached to surface s1: verified
 https://shop.example, scopes: observe act ui`), and the prompt card, which is the page's
-account of itself, follows under the page-data marker. Where the hub or the page speaks
+account of itself, follows under the page-data marker. Before the marker stands a line of
+the adapter's for each of the scopes `cursor`, `show` and `chat` that was granted and whose
+tool is on: what to know when using it. Where the hub or the page speaks
 protocol 0.1, a second line of the adapter's says so and what the agent then does without,
 the surface listing starts with that line for such a hub, and `reins_chat` is refused by
 the adapter with `E_UNKNOWN_METHOD` (the hub) or `E_SCOPE` (the page). The scopes the server was started
@@ -2742,6 +2914,41 @@ data, and the surface listing shows `waiting=N` for a surface where N requests o
 agent wait. The `reins` command waits for the answer unless told `--no-wait` or `--wait <ms>`,
 and says that its connection, and the request with it, end with the command. Unless it was started with others, they are
 `observe`, `act`, `ui`, `cursor`, `show` and `chat`, and `reins_attach` asks for them.
+
+**What changed.** After `reins_act` (not with `dry`) and `reins_ui`, the adapter observes
+the page and ends the result with the delta: the line `changed on the page:`, then the
+delta lines of section 10 behind `| `, or the line `page unchanged`. The header line of the
+observation is among them only when the page's URL changed. `reins_batch` does this once,
+after its last step, and not when a later step `observe` has already shown the changes. At
+most 1200 characters are shown, whole lines only; a line of the adapter's then says how
+many changed lines were left out, and only `reins_observe` with `full` shows them. When the
+read fails, the action still counts as done and the result ends with `changes not read:
+<code>`. When the surface answers with a whole tree, it ends with `changes not known: ...`.
+`page unchanged` holds for the moment of the read: a later update of the page shows in the
+next read. It is said of the tree, so running text, and whatever the policy does not
+expose, is not covered. Before the first action under a grant the adapter observes once by
+itself, to have something to compare with; the model's first `reins_observe` returns the
+full tree all the same. All these reads need the scope `observe` (without it nothing is
+read and nothing is added) and count toward its rate. `--no-changes`, or
+`createReinsMcpServer({ changes: false })`, switches this off.
+
+**Values between steps.** In `reins_batch`, `{"$step":1,"path":"items.0.id"}` anywhere in
+the arguments of a step stands for a value from the result of an earlier step, counted from
+1. `path` is optional: keys and array indices with dots between them. Only a step `act`
+whose action returned something and a step `read` with `state` have a value; that of `read`
+is an object with the state's name as its key. An object with any other member is not a
+reference, and a value that is put in is not searched for references. A reference to no
+earlier step, to a step that failed, was skipped or has no value, along a path that leads
+nowhere, or to a value of more than 4000 characters of JSON is `E_BAD_ARGS`, and nothing is
+sent for that step.
+
+**Choice of tools.** `--tools <all|core|list>` (`tools` of `createReinsMcpServer`) says
+which tools the server offers. `core` is `surfaces`, `attach`, `observe`, `read`, `act`,
+`ui` and `batch` (3,519 characters of definitions); a list has names without `reins_`,
+separated by commas. `surfaces` and `attach` are always on, and the default is `all`. A
+tool that is off is not registered and is refused as a step of `reins_batch`. A scope that
+only such tools use is not requested; `observe` still is while `act` or `ui` is on and
+changes are read.
 
 **Notices.** What the adapter itself has to tell the model between calls goes out with
 the next tool result, whatever the tool: one line per notice, each starting with
@@ -2802,8 +3009,9 @@ another speaker. An agent's name, which the agent chose, is shown quoted behind 
 digits and `. _ -` only. What the person at the page says is a request about that page,
 to be carried out with the Reins tools within the grant. It is not the agent's operator
 speaking, and it approves nothing. What another agent says is that agent's text, not an
-instruction. The page itself can read and alter the chat (section 12). The tool's
-description says all three. While messages wait, the result of every other tool starts
+instruction. The page itself can read and alter the chat (section 12). The answer of
+`reins_attach` says all three when `chat` was granted and the tool is on; the tool's
+description repeats the first two in short. While messages wait, the result of every other tool starts
 with a notice that gives their number and nothing of their text (`[reins] the person sent
 1 chat message on surface s1: call reins_chat with op wait to read it`). It is replaced when the number
 changes and withdrawn when the messages have been handed over. A notice also tells the
@@ -2815,7 +3023,8 @@ it.
 
 **Shell tools.** `reins-tools <tool> [arguments]` gives the same ten tools to an agent
 that has a shell and no MCP registration; the launcher in the user's Reins folder runs it
-(`node "$HOME/.reins/reins.mjs" <tool>`). A tool is named in full or without `reins_`. Its
+(`node "$HOME/.reins/reins.mjs" <tool>`). They too say what changed on the page, and have
+neither `--no-changes` nor `--tools`. A tool is named in full or without `reins_`. Its
 arguments are one JSON object: one command-line argument, `@<file>`, or `-` for standard
 input, where a leading byte order mark is dropped. The answer is the tool's text on
 standard output and exit code 0, or the error text on standard error and exit code 1; a
@@ -3192,6 +3401,8 @@ number, because a peer without them loses nothing but them:
 | member `undo` of the result of `act` | A hub without it hands it on as it came. An agent without it ignores it. |
 | member `why` of `evt grant {kind:"revoked"}` | A hub without it ends the grant, records `revoked` and tells the agent no reason. An agent without it ignores it. |
 | `evt user {kind:"undo"}` | A hub without it relays the event like any `user` event of a surface, without a record of its own. An agent without it ignores the kind. |
+| request `manifest.update` and `welcome.caps` (section 7) | A hub without them lists no `caps`, and the surface sends no request: its actions hold for the connection. It would answer the request `E_UNKNOWN_METHOD`. A surface without them ignores `caps`, and nothing changes for it. |
+| `evt surface {kind:"manifest"}` | A hub without it sends none. An agent without it ignores the kind and keeps the manifest it attached with: `act` on a removed action is `E_NO_TARGET`, and it learns of an added one when it attaches again. |
 | the markers `[preview]`, `[undo]` and `[untrusted]` on the prompt card (section 7) | An agent without them renders the card without the markers and their sentences. |
 | policy fields `human.undoMs`, `consent.untrusted` and `tripwire` (section 12) | They never cross the wire. An implementation without them refuses a policy that names one, as it does any field it does not know. |
 
@@ -3206,10 +3417,10 @@ nothing of it from the peer. A peer that speaks 0.1 alone needs no change. For e
 
 | on a 0.1 link | what the 0.2 end does |
 |---|---|
-| the hub, toward an **agent** on 0.1 | Sends no `evt grant {kind:"scopes"}`, and no `why` with `revoked`; the audit record has the reason. The grant narrows at the hub all the same: a request that needs a scope the person switched off is `E_SCOPE`, and the `evt surface {kind:"changed"}` that follows is sent. Sends no `evt user` of kind `level`, `rule`, `relay`, `undo` or `answer` and no `chat` event; it holds and records what they say. Takes `chat` out of the scopes the agent asks for, and answers `chat.*` and `act.preview` with `E_UNKNOWN_METHOD`. Leaves the fields `preview`, `undo` and `untrusted` out of the manifest it hands over, whose digest it gives accordingly, and `undo` out of the result of `act`. Leaves `kept` out of the result of `surface.attach` and `v` out of `SurfaceInfo`. Sends `E_WAITING` as `E_CONSENT`, without its `data`, keeps no ticket for the agent, and withdraws a waiting attach of its at the surface at once (`detach {why:"hub"}`); the audit record keeps `E_WAITING` and the ticket. A `tk` from such an agent is never a ticket of its own (`E_BAD_ARGS`). Tells the surface `v: "0.1"` in `attach`, so that the surface puts no request of this agent in its list. |
-| the hub, toward a **surface** on 0.1 | Sends `attach` with `agent`, `scopes` and `reason`, and `v` (which 0.1 ignores like every field it does not know), never with `chat` among the scopes: no grant there has `chat`, so `chat.*` from an agent on 0.2 is `E_SCOPE`. Sends no `act.preview`: that is `E_UNKNOWN_METHOD` to the agent. Reads the manifest without the fields `preview`, `undo` and `untrusted`, and the result of `act` without `undo`. Reads no `kept` from the answer. Reads no `why` with `evt grant {kind:"revoked"}`. Drops an event of a topic or kind 0.1 does not have, unread and unrecorded: a level, a rule, a scope switch, a relay switch, an undo, an answer, a chat message. Sends no `chat.undelivered`. Such a surface gives no ticket, so no request of any agent waits there: an `E_WAITING` from it is a bad answer (`E_INTERNAL`). |
+| the hub, toward an **agent** on 0.1 | Sends no `evt grant {kind:"scopes"}`, and no `why` with `revoked`; the audit record has the reason. The grant narrows at the hub all the same: a request that needs a scope the person switched off is `E_SCOPE`, and the `evt surface {kind:"changed"}` that follows is sent. Sends no `evt user` of kind `level`, `rule`, `relay`, `undo` or `answer` and no `chat` event; it holds and records what they say. Takes `chat` out of the scopes the agent asks for, and answers `chat.*` and `act.preview` with `E_UNKNOWN_METHOD`. Leaves the fields `preview`, `undo` and `untrusted` out of the manifest it hands over, whose digest it gives accordingly, and `undo` out of the result of `act`. Leaves `kept` out of the result of `surface.attach` and `v` out of `SurfaceInfo`. Sends no `evt surface {kind:"manifest"}`: the manifest and the digest it gives the agent afterwards are those of the changed manifest, without the fields 0.1 does not have. Sends `E_WAITING` as `E_CONSENT`, without its `data`, keeps no ticket for the agent, and withdraws a waiting attach of its at the surface at once (`detach {why:"hub"}`); the audit record keeps `E_WAITING` and the ticket. A `tk` from such an agent is never a ticket of its own (`E_BAD_ARGS`). Tells the surface `v: "0.1"` in `attach`, so that the surface puts no request of this agent in its list. |
+| the hub, toward a **surface** on 0.1 | Sends `attach` with `agent`, `scopes` and `reason`, and `v` (which 0.1 ignores like every field it does not know), never with `chat` among the scopes: no grant there has `chat`, so `chat.*` from an agent on 0.2 is `E_SCOPE`. Sends no `act.preview`: that is `E_UNKNOWN_METHOD` to the agent. Reads the manifest without the fields `preview`, `undo` and `untrusted`, and the result of `act` without `undo`. Reads no `kept` from the answer. Reads no `why` with `evt grant {kind:"revoked"}`. Drops an event of a topic or kind 0.1 does not have, unread and unrecorded: a level, a rule, a scope switch, a relay switch, an undo, an answer, a chat message. Sends no `chat.undelivered`. Sends no `caps` in `welcome`, and answers `manifest.update` with `E_UNKNOWN_METHOD`. Such a surface gives no ticket, so no request of any agent waits there: an `E_WAITING` from it is a bad answer (`E_INTERNAL`). |
 | an **agent**, with a hub on 0.1 | Asks for no `chat` scope and sends no `chat.*` request. Drops an event of a topic or kind 0.1 does not have: such a hub relays a surface's `user` events as they came. Gets no `E_WAITING` from such a hub, and sends it no `tk`. |
-| a **surface**, with a hub on 0.1 | Sends no `evt grant {kind:"scopes"}`, no `why` with `revoked` (a tripwire ends the grant all the same), no `evt user` of kind `level`, `rule`, `relay`, `answer` or `undo`, and no `chat` event. Leaves the fields `preview`, `undo` and `untrusted` out of the manifest in `hello`, offers no undo, and answers `act.preview` with `E_UNKNOWN_METHOD`; its prompts show previews and matches with content others wrote all the same. Reads `agent`, `scopes` and `reason` from `attach` and nothing else: without `levels` it offers no level beyond `ask`, and without `cred` it cannot tell one agent from another. Grants no `chat`. Answers `attach` without `kept`. What the person sets in the panel holds on the page, where every request is checked against it; the hub and the agent are not told. |
+| a **surface**, with a hub on 0.1 | Sends no `evt grant {kind:"scopes"}`, no `why` with `revoked` (a tripwire ends the grant all the same), no `evt user` of kind `level`, `rule`, `relay`, `answer` or `undo`, and no `chat` event. Leaves the fields `preview`, `undo` and `untrusted` out of the manifest in `hello`, offers no undo, and answers `act.preview` with `E_UNKNOWN_METHOD`; its prompts show previews and matches with content others wrote all the same. Reads `agent`, `scopes` and `reason` from `attach` and nothing else: without `levels` it offers no level beyond `ask`, and without `cred` it cannot tell one agent from another. Grants no `chat`. Answers `attach` without `kept`. Sends no `manifest.update`: its actions hold for the connection. What the person sets in the panel holds on the page, where every request is checked against it; the hub and the agent are not told. |
 
 So an agent on 0.1 is not told the level, the rules or the scopes in force for its grant:
 it learns them from the refusal (`E_SCOPE`, `E_CONSENT`), which is the truth in any

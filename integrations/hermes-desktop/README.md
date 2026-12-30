@@ -44,6 +44,8 @@ What it does not get:
 - **No view of the page.** Nothing of Hermes's interface is exposed (`exposure: 'none'`):
   `reins_observe` returns an empty tree and `reins_read` no text. What an agent learns of
   Hermes is what `reply.read` gives it and what the state `conversation` says.
+  For the same reason a `reins_act` that worked ends with `page unchanged`: that line is
+  about the exposed page, not about Hermes.
 - **No reply that is another agent's.** The reply is held to the agent whose prompt it
   answers: `reply.read` gives it to that agent and an empty one to any other, and it is
   not a state, because a state is the same for every agent that was allowed to look. It

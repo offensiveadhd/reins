@@ -17,8 +17,8 @@ needs a change in the agent.
 - [What was run](#what-was-run)
 
 The samples assume a driver made with `createDriver()`, as in
-[Make an app drivable](../README.md#make-an-app-drivable). Actions are declared before
-`driver.connect()`.
+[Make an app drivable](../README.md#make-an-app-drivable). The samples declare their
+actions before `driver.connect()`.
 
 **An agent or a hub on protocol 0.1.** An agent on 0.1 sees no `[preview]`, `[undo]` or
 `[untrusted]`, gets `E_UNKNOWN_METHOD` for `act.preview`, hears nothing of an undo, and is told of

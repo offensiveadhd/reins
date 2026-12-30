@@ -130,6 +130,16 @@ export const DEFAULT_LIMITS: Limits = {
 export const MAX_MANIFEST_BYTES = 65_536;
 export const MAX_ACTIONS = 256;
 export const MAX_VIEWS = 64;
+/** `manifest.update` requests a hub takes from one surface: this many a second, after a burst (SPEC 7). */
+export const MANIFEST_UPDATE_RATE = 2;
+export const MANIFEST_UPDATE_BURST = 20;
+/**
+ * Action names one surface connection may bring that it never had before: a budget of this many
+ * that refills at as many a minute. A name that comes back does not count.
+ */
+export const MANIFEST_NEW_NAMES_PER_MIN = 64;
+/** Action names one surface connection may have had in all, those of `hello` included. */
+export const MANIFEST_SEEN_MAX = 1024;
 export const MAX_RESULT_BYTES = 32_768;
 export const MAX_NAME_CHARS = 120;
 export const MAX_VALUE_CHARS = 200;
@@ -222,7 +232,10 @@ export type PolicyProfile = 'open' | 'guarded' | 'kiosk';
 /** Which elements the UI tree exposes. Strictness order: auto < annotated < none. */
 export type Exposure = 'auto' | 'annotated' | 'none';
 
-/** What a surface tells the hub and agents about itself. Sent in `hello`. */
+/**
+ * What a surface tells the hub and agents about itself. Sent in `hello`; its actions can change
+ * afterwards (`manifest.update`), everything else in it holds for the connection.
+ */
 export interface Manifest {
   /** Protocol version the manifest was written for. */
   reins: string;
@@ -462,7 +475,10 @@ export interface SurfaceInfo {
   title: string;
   app: AppInfo;
   profile: PolicyProfile;
-  /** base64url SHA-256 of the canonical manifest JSON. */
+  /**
+   * base64url SHA-256 of the canonical manifest JSON: of the manifest as it is now for an agent
+   * with a live grant, and of the one in the surface's `hello` for any other.
+   */
   digest: string;
   /** Whether the asking agent holds a live grant on this surface. */
   attached: boolean;
@@ -765,6 +781,34 @@ export interface SurfaceMethods {
   'stream.close': { p: { ch: number }; r: Record<string, never> };
 }
 
+/** The rules of a `manifest.update`: by agent session id, then by action name. */
+export type UpdateRules = Record<string, Record<string, 'confirm' | 'deny'>>;
+
+/** Which actions come and which go (0.2). At least one of the two lists names something. */
+export interface ManifestChange {
+  /** Full definitions. They are appended to the manifest's actions in this order. */
+  add?: ActionDef[];
+  /** Names of actions the manifest has now. They go before `add` is appended. */
+  remove?: string[];
+}
+
+/** Requests a surface sends the hub (0.2), when `welcome.caps` lists them. */
+export interface SurfaceRequests {
+  /**
+   * Add and remove actions while connected (SPEC section 7). All or nothing. `rules` holds what
+   * the person tightened before for the added names, for each live session. In the answer,
+   * `digest` is that of the manifest as it is now, and `decisions` what the hub's policy decides
+   * for each added name, by agent session id: what an `attach` would have said.
+   */
+  'manifest.update': {
+    p: ManifestChange & { rules?: UpdateRules };
+    r: { digest: string; decisions: Record<string, Record<string, Decision>> };
+  };
+}
+
+/** What a hub may list in `welcome.caps`. */
+export const CAP_MANIFEST_UPDATE = 'manifest.update';
+
 // ───────────────────────────── events ─────────────────────────────
 
 export const TOPICS = ['ui', 'state', 'user', 'nav', 'grant', 'surface', 'chat'] as const;
@@ -803,8 +847,13 @@ export interface EventPayloads {
    * text planted in the page asks for (0.2).
    */
   grant: { kind: 'revoked'; why?: 'tripwire' } | { kind: 'expired' } | { kind: 'scopes'; scopes: Scope[] };
-  /** Hub to every agent. */
-  surface: { kind: 'added' | 'gone' | 'changed'; surface: SurfaceInfo };
+  /**
+   * Hub to agents. `added` and `gone` go to every agent that may attach, `changed` and
+   * `manifest` to those with a live grant. `manifest` (0.2): actions came or went. Applied to
+   * the manifest the agent has (`applyManifestChange`), `remove` and then `add` give the one
+   * whose digest is `surface.digest`.
+   */
+  surface: { kind: 'added' | 'gone' | 'changed'; surface: SurfaceInfo } | { kind: 'manifest'; surface: SurfaceInfo; add: ActionDef[]; remove: string[] };
   /**
    * One message of the page's chat room, for the one agent named by `ag`: the person's, or
    * another agent's where the room relays those. Never the agent's own. `id` is the id the
@@ -854,6 +903,11 @@ export interface WelcomeFrame {
   limits: Limits;
   /** Present when the peer authenticated: the hub proves it holds the same key. */
   proof?: string;
+  /**
+   * What the hub takes from this peer beyond the version (0.2): `manifest.update` for a
+   * surface. Absent from a hub that has none of it. A peer ignores what it does not know.
+   */
+  caps?: string[];
 }
 
 export interface ReqFrame {

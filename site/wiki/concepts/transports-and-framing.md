@@ -47,7 +47,7 @@ Text frames are JSON objects with a `t` field:
 |---|---|---|
 | `challenge` | hub to peer | The first frame on every connection: the versions the hub speaks and a nonce. |
 | `hello` | peer to hub | The peer's version, role, name, nonce and proof. A surface adds its manifest. |
-| `welcome` | hub to peer | The session id, the limits, and the hub's proof when the peer authenticated. |
+| `welcome` | hub to peer | The session id, the limits, the hub's proof when the peer authenticated, and (0.2) `caps`: what the hub takes from a surface beyond the version. |
 | `req` | either | A request: `{id, m, p}`. |
 | `res` | either | The one answer to a request: `{re, ok, r}` or `{re, ok:false, e:{code, msg}}`. |
 | `evt` | surface to hub, hub to agent | An event: `{topic, d}`. |

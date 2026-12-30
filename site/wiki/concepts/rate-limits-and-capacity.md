@@ -21,6 +21,8 @@ Requests per second by scope, per profile:
 
 `hub.info` and `surfaces.list` share one bucket per credential: 10 a second, burst 20.
 
+A surface can send `manifest.update` (0.2) 2 times a second after a burst of 20, and bring 64 new action names a minute. See [Actions that come and go](manifest-and-prompt-card.md#actions-that-come-and-go).
+
 ## Attaching
 
 Each attach may put a prompt in front of a person, so:
@@ -77,7 +79,7 @@ A connection that has not authenticated gets very little:
 
 ## On the page
 
-The driver has a budget of its own: it runs queued commands at the start of each animation frame and stops when the frame has used 6 ms. Observations are size-bounded: names are cut to 120 characters and values to 200, and `read` returns at most 8000 characters.
+The driver has a budget of its own: it starts queued commands for at most 6 ms, then yields to the next animation frame, or for one task in a hidden tab. Observations are size-bounded: names are cut to 120 characters and values to 200, and `read` returns at most 8000 characters.
 
 ## The audit log is bounded as well
 

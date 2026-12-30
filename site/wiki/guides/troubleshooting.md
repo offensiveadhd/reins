@@ -225,7 +225,7 @@ Params fail validation: an unknown action, arguments that fail the action's sche
 
 ### E_NO_TARGET
 
-The target is not a live, exposed, enabled element, or is read-only: an unknown handle, an element that left the page, one that is hidden or not exposed, a disabled control, or a read-only field. An action made from a [WebMCP tool](webmcp.md#tools-that-come-and-go) answers it while the page has withdrawn the tool.
+The target is not a live, exposed, enabled element, or is read-only: an unknown handle, an element that left the page, one that is hidden or not exposed, a disabled control, or a read-only field. An action the page has [removed](../concepts/manifest-and-prompt-card.md#actions-that-come-and-go) answers it too, and so does one made from a [WebMCP tool](webmcp.md#tools-that-come-and-go) that the page has withdrawn.
 
 **What to do.** Observe again and use a handle from the new tree. Prefer semantic ids (`#cart.checkout`) to handles. Under the kiosk profile only annotated elements exist.
 

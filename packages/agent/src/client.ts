@@ -1,6 +1,7 @@
-import { DEFAULT_LEVEL, DEFAULT_LIMITS, DEFAULT_PORT, LEVELS, Peer, ReinsError, WS_SUBPROTOCOL, answerEvent, applyOps, capScopes, chatMessage, checkPreview, clientConnect, eventIn, methodIn, renderCard, renderObservation, scopesIn, speaks01, undoEvent, undoOffer, wsLink } from '@reins/core';
+import { DEFAULT_LEVEL, DEFAULT_LIMITS, DEFAULT_PORT, LEVELS, Peer, ReinsError, WS_SUBPROTOCOL, answerEvent, applyManifestChange, applyOps, capScopes, chatMessage, checkPreview, clientConnect, eventIn, methodIn, renderCard, renderObservation, scopesIn, speaks01, undoEvent, undoOffer, wsLink } from '@reins/core';
 import type { AnswerEvent } from '@reins/core';
 import type {
+  ActionDef,
   AttachResult,
   ChatMessage,
   ChatReadResult,
@@ -91,6 +92,11 @@ export interface ActOptions extends WaitOptions {
 
 export interface SurfaceHandle {
   readonly info: SurfaceInfo;
+  /**
+   * What the page declares, as it is now. A page can add and remove actions while it is
+   * connected (SPEC 7): then this is another object, and `info.digest` is the digest of it.
+   * `card()` and `preview()` go by it. `on('surface', fn)` tells of each change.
+   */
   readonly manifest: Manifest;
   /** `grant.scopes` follows the person's scope switches: it holds the scopes in force now. */
   readonly grant: Grant;
@@ -183,6 +189,9 @@ export interface SurfaceHandle {
    * `on('answer', fn)` gets each answer to a waiting request of this grant (`AnswerEvent`).
    * `on('undo', fn)` gets `{ action, id }` when the person took back what a call of this grant
    * did: `id` is the one `ActOptions.onUndo` got for that call.
+   * `on('surface', fn)` gets `{ kind: 'manifest', surface, add, remove }` when the page added or
+   * removed actions: `add` holds the definitions, `remove` the names. The handle's `manifest`
+   * already has the change then. It needs no subscription.
    */
   on(event: Topic | 'answer' | 'undo', fn: (d: any) => void): () => void;
   detach(): Promise<void>;
@@ -264,6 +273,8 @@ class Client implements ReinsClient {
   /** Attach requests that wait for the person, by surface id. */
   #attachWaits = new Map<string, Waits>();
   #handles = new Map<string, Set<Handle>>();
+  /** For each attach request on its way: the changes of the surface's actions told meanwhile. */
+  #attaching = new Map<string, Set<ManifestEvent[]>>();
   #streams = new Map<number, PointerStreamImpl>();
   #hb: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
@@ -313,14 +324,36 @@ class Client implements ReinsClient {
     const scopes = scopesIn(this.version, capScopes(opts.scopes ?? DEFAULT_SCOPES));
     let waits = this.#attachWaits.get(s);
     if (!waits) this.#attachWaits.set(s, (waits = new Waits()));
-    const r = await waits.request<AttachResult>(
-      attachKey(scopes),
-      undefined,
-      (tk) => this.request<AttachResult>('surface.attach', clean({ s, scopes, reason: opts.reason, tk }), this.consentTimeoutMs),
-      opts,
-      () => (this.#closed ? 'connection closed' : undefined),
-    );
-    const h = new Handle(this, r);
+    // A change of the actions can be told before there is a handle to take it: it is kept until there is.
+    const told: ManifestEvent[] = [];
+    const listen = (on: boolean): void => {
+      const all = this.#attaching.get(s) ?? new Set();
+      if (on) this.#attaching.set(s, all.add(told));
+      else if (all.delete(told) && all.size === 0) this.#attaching.delete(s);
+    };
+    let h: Handle;
+    try {
+      const r = await waits.request<AttachResult>(
+        attachKey(scopes),
+        undefined,
+        async (tk) => {
+          told.length = 0;
+          listen(true);
+          try {
+            return await this.request<AttachResult>('surface.attach', clean({ s, scopes, reason: opts.reason, tk }), this.consentTimeoutMs);
+          } catch (e) {
+            listen(false);
+            throw e;
+          }
+        },
+        opts,
+        () => (this.#closed ? 'connection closed' : undefined),
+      );
+      h = new Handle(this, r);
+      h.catchUp(told);
+    } finally {
+      listen(false);
+    }
     let set = this.#handles.get(h.info.s);
     if (!set) this.#handles.set(h.info.s, (set = new Set()));
     set.add(h);
@@ -383,6 +416,8 @@ class Client implements ReinsClient {
       const ev = answerEvent(d);
       if (ev !== undefined && this.#attachWaits.get(s)?.answer(ev) !== undefined) this.#events.emit('answer', { s, ...ev });
     }
+    const change = f.topic === 'surface' ? manifestEvent(d) : undefined;
+    if (change !== undefined) for (const told of this.#attaching.get(s) ?? []) told.push(change);
     const set = this.#handles.get(s);
     if (!set) return;
     for (const h of [...set]) h.deliver(f.topic, d);
@@ -424,9 +459,24 @@ class Client implements ReinsClient {
   }
 }
 
+/** `evt surface {kind:"manifest"}`: actions of the surface came or went. */
+interface ManifestEvent {
+  surface: SurfaceInfo;
+  add: ActionDef[];
+  remove: string[];
+}
+
+function manifestEvent(d: unknown): ManifestEvent | undefined {
+  const e = d as { kind?: unknown; surface?: unknown; add?: unknown; remove?: unknown } | undefined;
+  if (e?.kind !== 'manifest' || typeof e.surface !== 'object' || e.surface === null || !Array.isArray(e.add) || !Array.isArray(e.remove)) return undefined;
+  return e as ManifestEvent;
+}
+
 class Handle implements SurfaceHandle {
-  readonly manifest: Manifest;
   readonly grant: Grant;
+  #manifest: Manifest;
+  /** Names of actions the page removed and has not brought back. */
+  #removed = new Set<string>();
   #info: SurfaceInfo;
   #c: Client;
   #events = new Emitter<Topic | 'answer' | 'undo'>();
@@ -444,7 +494,7 @@ class Handle implements SurfaceHandle {
   constructor(c: Client, r: AttachResult) {
     this.#c = c;
     this.#info = r.surface;
-    this.manifest = r.manifest;
+    this.#manifest = r.manifest;
     this.grant = r.grant;
     // What the person tightened for this agent before stays for this grant (SPEC 8): the
     // level `strict` and the rules `confirm` and `deny`. Nothing else is read from it.
@@ -459,6 +509,9 @@ class Handle implements SurfaceHandle {
 
   get info(): SurfaceInfo {
     return this.#info;
+  }
+  get manifest(): Manifest {
+    return this.#manifest;
   }
   get nodes(): UiNode[] {
     return this.#nodes;
@@ -478,6 +531,35 @@ class Handle implements SurfaceHandle {
 
   card(): string {
     return renderCard(this.manifest, { surface: this.#info, scopes: this.grant.scopes });
+  }
+
+  /**
+   * The changes told while the attach was on its way. Its answer has the manifest as it was at
+   * one moment among them: those up to that moment are in it, and those after it are made here.
+   */
+  catchUp(told: readonly ManifestEvent[]): void {
+    const at = told.map((e) => e.surface.digest).lastIndexOf(this.#info.digest);
+    for (const e of told.slice(at + 1)) this.#change(e);
+  }
+
+  /** Actions came or went: the manifest and the digest are the new ones, together. */
+  #change(e: ManifestEvent): void {
+    let manifest: Manifest;
+    try {
+      manifest = applyManifestChange(this.#manifest, e).manifest;
+    } catch {
+      // It does not fit the manifest this handle has, so a change was missed. The old manifest
+      // stays, with its digest: `surfaces()` then gives another one, and a new attach the whole.
+      return;
+    }
+    this.#manifest = manifest;
+    this.#info = e.surface;
+    for (const n of e.remove) {
+      this.#removed.add(n);
+      // A rule that let the action run unasked ends with it. `confirm` and `deny` stay.
+      if (this.#rules.get(n) === 'allow') this.#rules.delete(n);
+    }
+    for (const a of e.add) this.#removed.delete(a.name);
   }
 
   /** An event from the hub about this surface. */
@@ -516,6 +598,11 @@ class Handle implements SurfaceHandle {
       const surface = (d as { surface?: SurfaceInfo } | undefined)?.surface;
       if (k === 'gone') this.#end('gone');
       else if (k === 'changed' && surface) this.#info = surface;
+      else if (k === 'manifest') {
+        const e = manifestEvent(d);
+        if (e === undefined) return;
+        this.#change(e);
+      }
     } else if (topic === 'chat') {
       // Listeners get a message rebuilt from its checked fields, or nothing.
       const m: ChatMessage | undefined = chatMessage(d);
@@ -615,6 +702,7 @@ class Handle implements SurfaceHandle {
   }
 
   async preview(action: string, args?: object): Promise<Preview> {
+    if (this.#removed.has(action)) throw new ReinsError('E_NO_TARGET', 'the page removed this action');
     if (this.manifest.actions.find((a) => a.name === action)?.preview !== true) throw new ReinsError('E_BAD_ARGS', 'the surface declares no preview for this action');
     const p = checkPreview((await this.#call<{ preview?: unknown }>('act.preview', { a: action, args })).preview);
     if (p === undefined) throw new ReinsError('E_INTERNAL', 'the surface answered with something that is no preview');

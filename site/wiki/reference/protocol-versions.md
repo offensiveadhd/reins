@@ -31,7 +31,7 @@ These came after 0.2 was first published, under the same version number. A peer 
 
 <!-- @table file="docs/SPEC.md" under="16. Versioning" n="2" has="act.preview" -->
 
-They belong to the [safeguards](../guides/safeguards.md).
+`manifest.update`, `welcome.caps` and `evt surface {kind:"manifest"}` belong to [actions that come and go](../concepts/manifest-and-prompt-card.md#actions-that-come-and-go), and the others to the [safeguards](../guides/safeguards.md).
 
 ## A link on 0.1
 

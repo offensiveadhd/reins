@@ -30,11 +30,37 @@ const BREAKS = new RegExp(`[\\s\\x85${String.fromCharCode(0x2028, 0x2029)}]+`, '
 /** Lines of detail waiting at once, over all keys. Beyond it the oldest block goes. */
 export const MAX_DETAIL_LINES = 64;
 
+/*
+ * What one notice of changed actions may list, for each surface. It is apart from
+ * MAX_DETAIL_LINES: a page that adds many actions pushes out no rule and no undo.
+ */
+/** Added actions: at most this many card lines, and this many characters of them together. */
+export const MAX_ADDED_LINES = 40;
+export const MAX_ADDED_CHARS = 6000;
+/** One card line: a longer one is cut. */
+export const MAX_ADDED_LINE_CHARS = 1000;
+/** The names of removed actions: at most this many characters of them together. */
+export const MAX_REMOVED_CHARS = 2000;
+
+/** The first of `items` that fit: at most `count` of them, and `chars` characters with `gap` for each. The first that does not fit ends the list. */
+export function fitting(items: readonly string[], count: number, chars: number, gap: number): string[] {
+  const out: string[] = [];
+  let size = 0;
+  for (const s of items) {
+    size += s.length + gap;
+    if (out.length >= count || size > chars) break;
+    out.push(s);
+  }
+  return out;
+}
+
 export class Notices {
   /** Waiting notices in the order they were posted, by key. */
   #waiting = new Map<string, string>();
   /** Waiting blocks of page data, by key: the marker they go under, and their lines. */
   #details = new Map<string, { marker: string; lines: string[] }>();
+  /** Waiting lists of page data, by key: like `#details`, each bounded by whoever posts it. */
+  #lists = new Map<string, { marker: string; lines: string[] }>();
   #seq = 0;
 
   /**
@@ -74,10 +100,27 @@ export class Notices {
     }
   }
 
+  /**
+   * A list in a page's own words, under `marker` like `detail` and after all of it. It has no
+   * part in the bound on detail: it pushes no block out, and none pushes it out. The caller
+   * bounds the lines, and says in a notice what it left out. A line break becomes a space.
+   */
+  list(marker: string, lines: readonly string[], key: string): void {
+    this.#lists.delete(key);
+    const clean = lines.map((l) => l.replace(BREAKS, ' ').trim()).filter((l) => l !== '');
+    if (clean.length > 0) this.#lists.set(key, { marker: marker.replace(BREAKS, ' ').trim(), lines: clean });
+  }
+
+  /** Whether something posted under this very key still waits. */
+  has(key: string): boolean {
+    return this.#waiting.has(key) || this.#details.has(key) || this.#lists.has(key);
+  }
+
   /** Withdraw the waiting notices and detail whose key starts with `prefix`: what they said no longer holds. */
   drop(prefix: string): void {
     for (const k of [...this.#waiting.keys()]) if (k.startsWith(prefix)) this.#waiting.delete(k);
     for (const k of [...this.#details.keys()]) if (k.startsWith(prefix)) this.#details.delete(k);
+    for (const k of [...this.#lists.keys()]) if (k.startsWith(prefix)) this.#lists.delete(k);
   }
 
   /** How many notices are waiting. */
@@ -93,13 +136,14 @@ export class Notices {
   }
 
   /**
-   * The waiting detail as lines for the end of a tool result: each block's marker, then its
-   * lines. Delivered by this call.
+   * The waiting detail, then the waiting lists, as lines for the end of a tool result: each
+   * block's marker, then its lines. Delivered by this call.
    */
   takeDetail(): string[] {
     const out: string[] = [];
-    for (const d of this.#details.values()) out.push(d.marker, ...d.lines);
+    for (const d of [...this.#details.values(), ...this.#lists.values()]) out.push(d.marker, ...d.lines);
     this.#details.clear();
+    this.#lists.clear();
     return out;
   }
 }

@@ -4,6 +4,7 @@
  */
 import {
   BIN_POINTER,
+  CAP_MANIFEST_UPDATE,
   CHAT_MAX_NOTE,
   CHAT_MAX_TEXT,
   CHAT_SPEAK_METHODS,
@@ -14,6 +15,7 @@ import {
   DEFAULT_PORT,
   ERROR_CODES,
   LEVELS,
+  MANIFEST_NEW_NAMES_PER_MIN,
   MAX_RESULT_BYTES,
   MAX_SURFACE_SESSIONS,
   PROTOCOL_VERSION,
@@ -92,6 +94,7 @@ import type { KeptSettings,
   UiNode,
   UiResult,
   UndoOffer,
+  UpdateRules,
   UntrustedText,
   ViewDef,
 } from '@reins/core';
@@ -253,7 +256,20 @@ export interface AttachedAgent {
 }
 
 export interface Driver {
+  /**
+   * Declare an action. Before `connect()`, or while connected to a hub that takes changes
+   * (SPEC 7, "Actions that come and go"); with any other hub a late one throws. A late action
+   * runs once the hub has taken it. One the hub refuses is dropped, and the console says so.
+   * A name keeps its first definition: another one under it throws `E_DENIED`.
+   */
   action<A = any>(def: ActionDef, handler: (args: A, ctx: CommandContext) => unknown | Promise<unknown>, extras?: ActionExtras<A>): this;
+  /**
+   * Take an action away, when `action` may add one. No call of it starts from here on, also
+   * none that is queued or waits for the person, and what the person allowed for it ends. What
+   * they tightened stays for when it comes back. A name that is no action is ignored; a decoy
+   * cannot be removed.
+   */
+  removeAction(name: string): this;
   view<D = any>(def: ViewDef, render: (data: D, ctx: CommandContext) => unknown | Promise<unknown>): this;
   state(name: string, get: () => unknown, description?: string): this;
   /**
@@ -273,6 +289,7 @@ export interface Driver {
   disconnect(): void;
   on(event: DriverEvent, fn: (e: any) => void): () => void;
   readonly status: DriverStatus;
+  /** What this page declares now, late actions the hub has not answered for included. */
   readonly manifest: Manifest;
   readonly policy: Policy;
   /**
@@ -316,8 +333,12 @@ interface Session {
    * worked out as if it confirmed every action.
    */
   hub: Map<string, Decision> | null;
+  /** The names of the actions there were when it attached: the panel marks the others. */
+  had: ReadonlySet<string>;
   /** The person's rules for this agent, by action name. They end with the grant. */
   rules: Map<string, Decision>;
+  /** Actions whose rule changed while they were away or on their way: the hub is told when they can run. */
+  unsaid: Set<string>;
   /** For a rule `allow` the person set for a time: when it ends, by the clock (`Date.now()`). */
   until: Map<string, number>;
   /**
@@ -496,6 +517,17 @@ interface Undoable {
   running?: { until: number; expire(): void };
 }
 
+/** A `manifest.update` that is on its way to the hub. */
+interface Update {
+  peer: Peer;
+  /** The added actions as they were when it was sent, by name. */
+  add: Map<string, ActionEntry>;
+  /** Those of them no hub was sent before: a refusal leaves no trace of their definition. */
+  fresh: string[];
+  remove: string[];
+  rules: UpdateRules;
+}
+
 type Handler = (s: Session, p: Record<string, unknown>, f: ReqFrame, note: CommandNote) => unknown;
 
 const DEFAULT_HUB = `ws://127.0.0.1:${DEFAULT_PORT}/`;
@@ -529,6 +561,14 @@ const ACTIVITY_DRAW_MS = 200;
 const COOL_OFF_BASE_MS = 2000;
 const COOL_OFF_MAX_MS = 60_000;
 const REVOKE_AFTER_DENIALS = 3;
+/** An update the hub refused for its rate is sent again this often at most: with these waits a full budget of new names refills. */
+const UPDATE_RETRIES = 8;
+const UPDATE_RETRY_BASE_MS = 1000;
+const UPDATE_RETRY_MAX_MS = 15_000;
+/** How long a request for an action waits for the hub's answer about that action. */
+const ARRIVAL_WAIT_MS = 5000;
+/** Names of actions one line of the activity log lists. */
+const MAX_NAMES_LOGGED = 6;
 /** Agents tracked for cool-off at once; the oldest entry goes first. */
 const MAX_COOL_OFF_ENTRIES = 64;
 
@@ -586,6 +626,23 @@ function jsonClone<T>(v: T): T {
   if (v === undefined) return v;
   const s = JSON.stringify(v);
   return (s === undefined ? undefined : JSON.parse(s)) as T;
+}
+
+/** Run `fn` once the current task has ended, promises it settled included. No timer: a tab in the background holds those back. */
+function afterTask(fn: () => void): void {
+  if (typeof globalThis.MessageChannel !== 'function') return void setTimeout(fn, 0);
+  const c = new MessageChannel();
+  c.port1.onmessage = () => {
+    c.port1.close();
+    fn();
+  };
+  c.port2.postMessage(0);
+}
+
+/** Action names for one line of the activity log. */
+function someNames(names: readonly string[]): string {
+  const more = names.length - MAX_NAMES_LOGGED;
+  return names.slice(0, MAX_NAMES_LOGGED).join(', ') + (more > 0 ? ` and ${more} more` : '');
 }
 
 /** Keys whose default action edits a text field (Space types a space). */
@@ -698,7 +755,28 @@ class ReinsDriver implements Driver {
   #canaries: string[] = [];
   #views = new Map<string, { def: ViewDef; run: (data: any, ctx: CommandContext) => unknown }>();
   #states = new Map<string, { def: StateDef; get: () => unknown }>();
+  /** `#buildManifest`, kept until an action comes or goes. */
   #manifest: Manifest | null = null;
+  /** What the first `connect()` declared. */
+  #first: Manifest | null = null;
+  /** The hub the driver last spoke to takes changes of the actions (`welcome.caps`). */
+  #mayChange = false;
+  /** Every action name a hub was sent, with its one definition in canonical JSON. Kept as long as the page lives, like the person's rules. */
+  #seen = new Map<string, string>();
+  /** The actions, decoys apart, that the hub has now, and the names it had on this connection. */
+  #hubNames = new Set<string>();
+  #hubSeen = new Set<string>();
+  /** Actions the app added that the hub has not taken yet: none of them runs. */
+  #coming = new Set<string>();
+  /** Woken when `#coming` changes: requests for an action that is in it. */
+  #arrivals = new Set<() => void>();
+  #update: Update | null = null;
+  #syncDue = false;
+  #retry: { n: number; at: number; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** Removals the hub refused: sent again with the next change, not by themselves. */
+  #unremoved = new Set<string>();
+  /** The attach requests being handled: the hub's decisions for actions added meanwhile are for them too. */
+  #attaches = new Set<{ ag: string; hub: Session['hub'] }>();
   #listeners = new Map<string, Set<(e: any) => void>>();
 
   // connection
@@ -750,6 +828,8 @@ class ReinsDriver implements Driver {
   #consentChain: Promise<void> = Promise.resolve();
   /** Consent prompts pending per agent. */
   #asking = new Map<string, number>();
+  /** By agent: the action its pending prompt is about. */
+  #askingFor = new Map<string, string>();
   #askingTotal = 0;
   /** Cool-off after refused action prompts, per agent (see COOL_OFF_*). */
   #coolOff = new Map<string, CoolOff>();
@@ -879,7 +959,7 @@ class ReinsDriver implements Driver {
   // ───────── registration ─────────
 
   #checkOpen(kind: string, name: unknown): void {
-    if (this.#want || this.#manifest) throw new Error(`@reins/driver: register ${kind}s before connect()`);
+    if (this.#first && !(kind === 'action' && this.#mayChange)) throw new Error(`@reins/driver: register ${kind}s before connect()${kind === 'action' ? ' (this hub takes no actions later)' : ''}`);
     if (typeof name !== 'string') throw new ReinsError('E_BAD_ARGS', `${kind} name must be a string`);
   }
 
@@ -900,7 +980,277 @@ class ReinsDriver implements Driver {
     if (own.untrusted !== true) delete own.untrusted;
     this.#actions.set(def.name, { def: own, run: handler, preview });
     this.#declared.push(def.name);
+    if (this.#first) this.#addLate(def.name);
     return this;
+  }
+
+  /** An action after the first `connect()`: checked here as the hub will check it, and held until the hub has it. */
+  #addLate(name: string): void {
+    const before = this.#manifest;
+    this.#manifest = null;
+    try {
+      const canon = canonicalJson(this.#manifestNow().actions.find((a) => a.name === name));
+      const seen = this.#seen.get(name);
+      if (seen !== undefined && seen !== canon) throw new ReinsError('E_DENIED', `action ${name} had another definition before, and a name keeps its definition: give this one another name`);
+      if (this.#policy.profile === 'kiosk' && !this.#first!.actions.some((a) => a.name === name)) throw new ReinsError('E_DENIED', `action ${name}: a kiosk may only bring back actions it declared before connect()`);
+    } catch (e) {
+      this.#actions.delete(name);
+      this.#declared.pop();
+      this.#manifest = before;
+      throw e;
+    }
+    this.#coming.add(name);
+    this.#panelActions = null;
+    // What the person tightened holds for it from now on, whatever the hub says.
+    const def = this.#actions.get(name)!.def;
+    if (decideAction(this.#policy, def) !== 'deny') {
+      for (const s of this.#sessions.values()) {
+        const rule = this.#keptFor(s.cred).rules.get(name);
+        if (rule === undefined || s.rules.get(name) === rule) continue;
+        s.rules.set(name, rule);
+        s.unsaid.add(name);
+      }
+    }
+    this.#changed();
+  }
+
+  removeAction(name: string): this {
+    if (this.#decoys.has(name)) throw new ReinsError('E_BAD_ARGS', `${name} is a decoy, and a decoy cannot be removed`);
+    if (!this.#actions.has(name)) return this;
+    if (this.#first && !this.#mayChange) throw new Error('@reins/driver: remove actions before connect() (this hub takes no change of them later)');
+    this.#forget([name]);
+    // The hub and the agents hear of it with the update. What it takes with it is told before that.
+    const ended: Session[] = [];
+    for (const s of this.#sessions.values()) {
+      s.until.delete(name);
+      s.approved.delete(name);
+      if (s.offers) s.offers.names = s.offers.names.filter((n) => n !== name);
+      if (s.rules.get(name) !== 'allow') continue;
+      s.rules.delete(name);
+      s.unsaid.add(name);
+      ended.push(s);
+    }
+    for (const w of this.#waiting) if (w.rules) w.rules = w.rules.filter((n) => n !== name);
+    for (const w of this.#waiting.filter((x) => x.action === name)) this.#removeWaiting(w, 'expired');
+    for (const [ag, action] of [...this.#askingFor]) {
+      if (action !== name) continue;
+      this.#overlay?.cancel(ag);
+      this.#withdraw.get(ag)?.();
+    }
+    this.#refreshIndicator();
+    for (const s of ended) this.#emit('rule', { agent: { ...s.agent }, action: name, rule: null });
+    if (this.#first) this.#changed();
+    return this;
+  }
+
+  /** These actions are none any more, on this side. */
+  #forget(names: readonly string[]): void {
+    for (const n of names) {
+      this.#actions.delete(n);
+      this.#coming.delete(n);
+    }
+    this.#declared = this.#declared.filter((n) => this.#actions.has(n) || this.#decoys.has(n));
+    this.#manifest = null;
+    this.#panelActions = null;
+    this.#wake();
+  }
+
+  // ───────── actions that come and go ─────────
+
+  /** The app added or removed an action: everything it changes in this task goes to the hub as one request. */
+  #changed(): void {
+    if (this.#syncDue) return;
+    this.#syncDue = true;
+    afterTask(() => {
+      this.#syncDue = false;
+      this.#sync();
+    });
+  }
+
+  /**
+   * Bring the hub's list to what the app declares now: the net change, one request at a time,
+   * and what changes meanwhile goes with the next one. While there is no connection nothing is
+   * sent: the next `hello` says it.
+   */
+  #sync(): void {
+    const peer = this.#peer;
+    if (this.#update || !peer || peer.closed) return;
+    if (this.#retry && Date.now() < this.#retry.at) return;
+    // Gone and back again before the hub was told: nothing changed for the hub, and it still
+    // holds a rule `allow` that ended here.
+    const back = [...this.#coming].filter((n) => this.#hubNames.has(n));
+    if (back.length) this.#arrive(back);
+    const remove = [...this.#hubNames].filter((n) => !this.#actions.has(n));
+    const late = [...this.#coming];
+    if (!this.#mayChange) {
+      // Added while the driver was changing over to a hub that takes no change.
+      if (late.length) this.#dropAdded(late, new ReinsError('E_UNKNOWN_METHOD', 'this hub takes no actions after connect()'));
+      return;
+    }
+    // More new names than the hub's whole budget would never pass in one request.
+    let fresh = 0;
+    const names = late.filter((n) => this.#hubSeen.has(n) || ++fresh <= MANIFEST_NEW_NAMES_PER_MIN);
+    if (!names.length && remove.every((n) => this.#unremoved.has(n))) return;
+    const defs = new Map(this.#manifestNow().actions.map((a) => [a.name, a]));
+    const u: Update = { peer, add: new Map(names.map((n) => [n, this.#actions.get(n)!])), fresh: names.filter((n) => !this.#seen.has(n)), remove, rules: Object.create(null) as UpdateRules };
+    for (const s of this.#sessions.values()) {
+      for (const n of names) {
+        const d = s.rules.get(n);
+        if (d === 'confirm' || d === 'deny') (u.rules[s.ag] ??= Object.create(null) as UpdateRules[string])[n] = d;
+      }
+    }
+    for (const n of names) this.#seen.set(n, canonicalJson(defs.get(n)));
+    this.#update = u;
+    peer
+      .request(CAP_MANIFEST_UPDATE, {
+        ...(names.length > 0 && { add: names.map((n) => defs.get(n)!) }),
+        ...(remove.length > 0 && { remove }),
+        ...(Object.keys(u.rules).length > 0 && { rules: u.rules }),
+      })
+      .then(
+        (r) => this.#updated(u, r),
+        (e: unknown) => this.#notUpdated(u, e),
+      );
+  }
+
+  /** The hub made the change. */
+  #updated(u: Update, r: unknown): void {
+    if (this.#peer !== u.peer) return;
+    this.#endUpdate();
+    this.#unremoved.clear();
+    for (const n of u.remove) this.#hubNames.delete(n);
+    const names = [...u.add.keys()];
+    for (const n of names) {
+      this.#hubNames.add(n);
+      this.#hubSeen.add(n);
+    }
+    // What the hub decides for them, for each agent, also one whose attach is not answered yet.
+    const said = isObj(r) ? get(r, 'decisions') : undefined;
+    for (const x of [...this.#sessions.values(), ...this.#attaches]) {
+      const own = isObj(said) ? get(said, x.ag) : undefined;
+      if (!isObj(own)) continue;
+      x.hub ??= new Map();
+      for (const n of names) x.hub.set(n, hubDecision(own, n));
+    }
+    // One the app took away while the request was on its way does not arrive.
+    this.#arrive(names.filter((n) => this.#actions.get(n) === u.add.get(n)), u.rules);
+    this.#logPage(names, u.remove);
+    this.#sync();
+  }
+
+  /**
+   * The hub refused the change, and made none of it. For its rate it is asked again later, a
+   * bounded number of times. Otherwise the added actions are dropped; what the app removed
+   * stays removed here, and goes to the hub by itself where it was refused along with an addition.
+   */
+  #notUpdated(u: Update, e: unknown): void {
+    if (this.#peer !== u.peer) return;
+    const n = this.#retry?.n ?? 0;
+    this.#endUpdate();
+    const err = e instanceof ReinsError ? e : new ReinsError('E_INTERNAL', 'the update failed');
+    if (err.code === 'E_RATE' && n < UPDATE_RETRIES) {
+      const ms = Math.min(UPDATE_RETRY_MAX_MS, UPDATE_RETRY_BASE_MS * 2 ** n);
+      this.#retry = { n: n + 1, at: Date.now() + ms, timer: setTimeout(() => this.#sync(), ms + 5) };
+      return;
+    }
+    const names = [...u.add.keys()].filter((x) => this.#actions.get(x) === u.add.get(x));
+    if (u.add.size) this.#dropAdded(names, err);
+    else {
+      for (const x of u.remove) this.#unremoved.add(x);
+      console.error(`[reins] the hub refused to remove ${someNames(u.remove)}, which no longer run here:`, err);
+      this.#logPage([], u.remove);
+    }
+    for (const x of u.fresh) this.#seen.delete(x);
+    this.#sync();
+  }
+
+  #endUpdate(): void {
+    this.#update = null;
+    if (this.#retry) clearTimeout(this.#retry.timer);
+    this.#retry = null;
+  }
+
+  #dropAdded(names: readonly string[], why: ReinsError): void {
+    if (!names.length) return;
+    this.#forget(names);
+    console.error(`[reins] the hub did not take the actions ${someNames(names)}, which were dropped:`, why);
+  }
+
+  /**
+   * These actions can run from here on. The hub is told of each rule that changed while they
+   * could not, unless it had the same one with the update (`sent`).
+   */
+  #arrive(names: readonly string[], sent?: UpdateRules): void {
+    for (const n of names) this.#coming.delete(n);
+    this.#panelActions = null;
+    for (const s of this.#sessions.values()) {
+      for (const n of names) {
+        if (!s.unsaid.delete(n)) continue;
+        const rule = s.rules.get(n);
+        if (sent && sent[s.ag]?.[n] === rule) continue;
+        this.#send('user', { kind: 'rule', a: n, d: rule ?? null }, s.ag);
+      }
+    }
+    this.#refreshIndicator();
+    this.#wake();
+  }
+
+  #wake(): void {
+    const all = [...this.#arrivals];
+    this.#arrivals.clear();
+    for (const fn of all) fn();
+  }
+
+  /** The connection is gone, and what was on its way with it: the next `hello` has the actions as they are then. */
+  #endSync(): void {
+    this.#endUpdate();
+    this.#hubNames.clear();
+    this.#hubSeen.clear();
+    this.#unremoved.clear();
+    this.#wake();
+  }
+
+  /** What the page changed, for the person. Without an agent there is nobody it changed anything for. */
+  #logPage(added: readonly string[], removed: readonly string[]): void {
+    if (!this.#sessions.size) return;
+    const did = [...(added.length ? [`added ${someNames(added)}`] : []), ...(removed.length ? [`removed ${someNames(removed)}`] : [])];
+    this.#log({ agent: '', ag: '', what: `Actions ${did.join('; ')}`, outcome: '', page: true });
+  }
+
+  /**
+   * The hub may forward a request for an added action before its answer to the update is here.
+   * Such a request waits for the answer, for a short time.
+   */
+  async #arrived(s: Session, a: string): Promise<void> {
+    const until = Date.now() + ARRIVAL_WAIT_MS;
+    while (this.#coming.has(a)) {
+      // The hub refused it for now: it forwards no request for it.
+      if (this.#retry && !this.#update) throw new ReinsError('E_NO_TARGET', 'the page does not offer this action yet');
+      const left = until - Date.now();
+      if (left <= 0) throw new ReinsError('E_BUSY', 'the page is still adding this action; send it again');
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((resolve) => {
+        this.#arrivals.add(resolve);
+        timer = setTimeout(resolve, left);
+      });
+      clearTimeout(timer);
+      this.#ready(s, 'act');
+    }
+    if (!this.#actions.has(a)) this.#removed();
+  }
+
+  #removed(): never {
+    throw new ReinsError('E_NO_TARGET', 'the page removed this action');
+  }
+
+  /** Throws unless the action is still the one the request was checked for: one that went and came back is another entry. */
+  #still(a: string, entry: ActionEntry): void {
+    if (this.#actions.get(a) !== entry || this.#coming.has(a)) this.#removed();
+  }
+
+  /** A name the app declared, now or before: the driver may show it. */
+  #known(name: string): boolean {
+    return this.#actions.has(name) || this.#seen.has(name);
   }
 
   #newAction(name: string): void {
@@ -961,8 +1311,31 @@ class ReinsDriver implements Driver {
     });
   }
 
+  /** What the app declares now. Not to be changed. */
+  #manifestNow(): Manifest {
+    const m = this.#manifest ?? this.#buildManifest();
+    if (this.#first) this.#manifest = m;
+    return m;
+  }
+
+  /**
+   * The manifest for `hello`. The actions of the first `connect()` stand in it as they stood
+   * there, also those that are away now, and the later ones after them: a hub that pins this
+   * app, or finds the profile `kiosk`, takes nothing else (SPEC 7). An update takes away again
+   * what is away. Where all of it does not fit, what there is now.
+   */
+  #helloManifest(): Manifest {
+    const now = this.#manifestNow();
+    const first = this.#first!.actions;
+    try {
+      return validateManifest({ ...now, actions: [...first, ...now.actions.filter((a) => !first.some((x) => x.name === a.name))] });
+    } catch {
+      return now;
+    }
+  }
+
   get manifest(): Manifest {
-    return jsonClone(this.#manifest ?? this.#buildManifest());
+    return jsonClone(this.#manifestNow());
   }
   get policy(): Policy {
     return jsonClone(this.#policy);
@@ -1043,7 +1416,7 @@ class ReinsDriver implements Driver {
       return Promise.reject(new ReinsError('E_DENIED', 'this page is inside a frame, where the page around it could cover the consent prompt; open it in its own tab, or set policy.framed'));
     }
     try {
-      this.#manifest = this.#buildManifest();
+      this.#first ??= this.#buildManifest();
     } catch (e) {
       return Promise.reject(e);
     }
@@ -1121,7 +1494,7 @@ class ReinsDriver implements Driver {
       throw new ReinsError('E_GONE', 'connection superseded');
     }
     this.#link = link;
-    const manifest = this.#manifest!;
+    const manifest = this.#helloManifest();
     const hello: Parameters<typeof clientConnect>[1] = {
       role: 'surface',
       name: this.#o.app.name,
@@ -1154,8 +1527,19 @@ class ReinsDriver implements Driver {
       },
       { limits: this.#limits },
     );
+    this.#mayChange = !this.#hub01 && welcome.caps?.includes(CAP_MANIFEST_UPDATE) === true;
+    this.#endSync();
+    for (const a of manifest.actions) {
+      if (this.#decoys.has(a.name)) continue;
+      this.#hubNames.add(a.name);
+      this.#hubSeen.add(a.name);
+      this.#seen.set(a.name, canonicalJson(a));
+      this.#coming.delete(a.name);
+    }
     this.#startHeartbeat();
     this.#setConn('ready');
+    // What came or went since `hello` was written.
+    this.#sync();
   }
 
   #startHeartbeat(): void {
@@ -1191,6 +1575,7 @@ class ReinsDriver implements Driver {
     this.#peer = null;
     this.#link = null;
     this.#stopHeartbeat();
+    this.#endSync();
     this.#dropAll('hub');
     if (!this.#want) return;
     this.#setConn('offline');
@@ -1208,6 +1593,7 @@ class ReinsDriver implements Driver {
     this.#peer = null;
     const link = this.#link;
     this.#link = null;
+    this.#endSync();
     this.#dropAll('hub', false);
     try {
       if (peer && !peer.closed) peer.bye('OK');
@@ -1569,7 +1955,7 @@ class ReinsDriver implements Driver {
   #keptLines(t: Tightened, granted: readonly Scope[]): string[] {
     const lines: string[] = [];
     if (t.strict) lines.push('Level Strict: it asks you before every action');
-    for (const [name, d] of t.rules) if (this.#actions.has(name)) lines.push(`${d === 'deny' ? 'Blocked' : 'Asks every time'}: ${name}`);
+    for (const [name, d] of t.rules) if (this.#known(name)) lines.push(`${d === 'deny' ? 'Blocked' : 'Asks every time'}: ${name}`);
     const off = granted.filter((x) => t.off.has(x));
     if (off.length) lines.push(`Switched off: ${off.join(', ')}`);
     return lines;
@@ -1588,7 +1974,7 @@ class ReinsDriver implements Driver {
 
   /** What the Permissions tab shows. Data only: the panel changes nothing except through the hooks below. */
   #panelModel(): PanelModel {
-    this.#panelActions ??= [...this.#actions.values()].map((a) => ({ name: a.def.name, risk: a.def.risk, base: decideAction(this.#policy, a.def) }));
+    this.#panelActions ??= [...this.#actions.values()].filter((a) => !this.#coming.has(a.def.name)).map((a) => ({ name: a.def.name, risk: a.def.risk, base: decideAction(this.#policy, a.def) }));
     const now = Date.now();
     const waiting = this.#waiting
       .filter((w) => now < w.until)
@@ -1600,6 +1986,7 @@ class ReinsDriver implements Driver {
     return {
       agents: [...this.#sessions.values()].map((s) => {
         const timed = this.#timedNow(s);
+        const added = this.#panelActions!.filter((a) => !s.had.has(a.name)).map((a) => a.name);
         return {
           ag: s.ag,
           name: s.agent.name,
@@ -1610,6 +1997,7 @@ class ReinsDriver implements Driver {
           remembered: [...s.approved],
           scopes: s.granted.map((scope) => ({ scope, on: s.scopes.includes(scope) })),
           ...(timed.size > 0 && { timed: Object.fromEntries(timed) }),
+          ...(added.length > 0 && { added }),
         };
       }),
       actions: this.#panelActions,
@@ -1677,7 +2065,8 @@ class ReinsDriver implements Driver {
   #setRule(ag: string, action: string, rule: Decision | null, ms?: number): boolean {
     const s = this.#sessions.get(ag);
     const entry = this.#actions.get(action);
-    if (!s || !entry || !this.#policy.human.panel) return false;
+    if (!s || !this.#policy.human.panel) return false;
+    if (!entry || this.#coming.has(action)) return this.#ruleAhead(s, action, rule);
     let forgot = false;
     // `allow` for a time: the time is the policy's (`human.allowMs`), whatever was passed, and
     // there is none on a hub that speaks 0.1 or where the policy offers none.
@@ -1715,6 +2104,24 @@ class ReinsDriver implements Driver {
     this.#refreshIndicator();
     this.#emit('rule', { agent: { ...s.agent }, action, rule, ...(limit !== undefined && { ms: limit }) });
     if (limit !== undefined) this.#armLapse();
+    return true;
+  }
+
+  /**
+   * The person set a rule for an action that is away or on its way: from a notice that is still
+   * up, for the panel lists neither. Only a stricter one is taken. It holds here at once, and
+   * the hub is told when the action can run.
+   */
+  #ruleAhead(s: Session, action: string, rule: Decision | null): boolean {
+    if ((rule !== 'confirm' && rule !== 'deny') || !this.#known(action)) return false;
+    const had = s.rules.get(action);
+    if (had === rule || had === 'deny') return false;
+    s.rules.set(action, rule);
+    s.unsaid.add(action);
+    this.#keep(s);
+    this.#logYou(s, `${action} set to ${rule === 'confirm' ? 'Ask' : 'Block'}`);
+    this.#refreshIndicator();
+    this.#emit('rule', { agent: { ...s.agent }, action, rule });
     return true;
   }
 
@@ -1916,8 +2323,8 @@ class ReinsDriver implements Driver {
   #logCommand(s: Session, m: string, p: Record<string, unknown>, outcome: string, note: CommandNote = {}): void {
     let what = m;
     // An action name the app did not declare is the agent's own text: it is not shown.
-    if (m === 'act') what = typeof p.a === 'string' && this.#actions.has(p.a) ? p.a : 'act (unknown action)';
-    if (m === 'act.preview') what = typeof p.a === 'string' && this.#actions.has(p.a) ? `${p.a}: preview, nothing ran` : 'act.preview (unknown action)';
+    if (m === 'act') what = typeof p.a === 'string' && this.#known(p.a) ? p.a : 'act (unknown action)';
+    if (m === 'act.preview') what = typeof p.a === 'string' && this.#known(p.a) ? `${p.a}: preview, nothing ran` : 'act.preview (unknown action)';
     const e: Omit<ActivityEntry, 't' | 'n'> = { agent: s.agent.name, ag: s.ag, what, outcome };
     if (note.by !== undefined) e.by = note.by;
     if (note.undo !== undefined) e.undo = note.undo;
@@ -2034,7 +2441,7 @@ class ReinsDriver implements Driver {
       return this.#canaries.some((code) => plain.includes(code));
     };
     if (!anyText(p, hit)) return undefined;
-    return { kind: 'canary', ...(typeof a === 'string' && this.#actions.has(a) && { action: a }) };
+    return { kind: 'canary', ...(typeof a === 'string' && this.#known(a) && { action: a }) };
   }
 
   /**
@@ -2208,6 +2615,7 @@ class ReinsDriver implements Driver {
     this.#mayAsk(req.kind, owner, o.review !== undefined);
     this.#asking.set(owner, (this.#asking.get(owner) ?? 0) + 1);
     this.#askingTotal++;
+    if (req.action) this.#askingFor.set(owner, req.action.name);
     // While the person has a request to answer, the chat tab shows nothing an agent wrote, and
     // what the agents said they were doing is dropped: no words of an agent stand next to a
     // prompt, and none come back when it has gone.
@@ -2222,6 +2630,7 @@ class ReinsDriver implements Driver {
       if (n > 0) this.#asking.set(owner, n);
       else this.#asking.delete(owner);
       this.#askingTotal--;
+      if (req.action) this.#askingFor.delete(owner);
       this.#drawChat();
       this.#attention();
     }
@@ -2602,6 +3011,7 @@ class ReinsDriver implements Driver {
       Object.assign(o, this.#offersFor(w.offered ?? [DEFAULT_LEVEL], w.hub ?? null, before));
     }
     w.reviewing = true;
+    const was = new Map(this.#actions);
     let r: Consent;
     try {
       r = await this.#consent(req, w.ag, o);
@@ -2617,7 +3027,7 @@ class ReinsDriver implements Driver {
     const label = agentLabel(w.agent.name, w.ag);
     if (r.answer === 'allow' || r.answer === 'always') {
       w.approved = true;
-      if (r.rules !== undefined) w.rules = r.rules;
+      Object.assign(w, this.#ticked(r.rules, was));
       if (r.ms !== undefined) w.ms = r.ms;
       // "Always allow" sets the person's rule at once, as on any card.
       if (r.answer === 'always' && w.action !== undefined) this.#setRule(w.ag, w.action, 'allow', r.ms);
@@ -2650,7 +3060,7 @@ class ReinsDriver implements Driver {
   #offersFor(offered: Level[], hub: Session['hub'], kept: Tightened): Pick<AskOptions, 'offers' | 'offersHeld'> {
     const names = this.#policy.human.offer;
     if (!names.length || this.#hub01 || this.#o.consent || !this.#policy.human.panel || this.#o.indicator === false) return {};
-    const actions = [...this.#actions.values()].map((a) => ({ name: a.def.name, risk: a.def.risk, base: stricter(decideAction(this.#policy, a.def), hub ? (hub.get(a.def.name) ?? 'confirm') : 'confirm') }));
+    const actions = [...this.#actions.values()].filter((a) => !this.#coming.has(a.def.name)).map((a) => ({ name: a.def.name, risk: a.def.risk, base: stricter(decideAction(this.#policy, a.def), hub ? (hub.get(a.def.name) ?? 'confirm') : 'confirm') }));
     const free = offeredActions({ offer: names, actions, offered });
     const now = offeredActions({ offer: names, actions, offered, kept: { level: kept.strict && offered.includes('strict') ? 'strict' : undefined, rules: kept.rules } });
     const offers = now.map((n) => {
@@ -2659,6 +3069,14 @@ class ReinsDriver implements Driver {
     });
     const held = free.filter((n) => !now.includes(n));
     return { ...(offers.length > 0 && { offers }), ...(held.length > 0 && { offersHeld: held }) };
+  }
+
+  /**
+   * What the person ticked on a card, without the actions that went while it was up, also where
+   * one has come back: `was` has the actions as they were when the card was made.
+   */
+  #ticked(rules: string[] | undefined, was: ReadonlyMap<string, ActionEntry>): { rules?: string[] } {
+    return rules === undefined ? {} : { rules: rules.filter((n) => this.#actions.get(n) === was.get(n)) };
   }
 
   /** Set the offers the person ticked at attach as their rules, now that the grant exists at the hub too. */
@@ -2946,6 +3364,17 @@ class ReinsDriver implements Driver {
   }
 
   async #attach(p: Record<string, unknown>, f: ReqFrame): Promise<{ scopes: Scope[]; ttlMs: number; kept?: KeptSettings }> {
+    const open: { ag: string; hub: Session['hub'] } = { ag: typeof f.ag === 'string' ? f.ag : '', hub: null };
+    this.#attaches.add(open);
+    try {
+      return await this.#attachOne(p, f, open);
+    } finally {
+      this.#attaches.delete(open);
+    }
+  }
+
+  /** `open.hub`: what the hub decides for each action, to which its answers to updates add while the person is asked. */
+  async #attachOne(p: Record<string, unknown>, f: ReqFrame, open: { hub: Session['hub'] }): Promise<{ scopes: Scope[]; ttlMs: number; kept?: KeptSettings }> {
     // From a hub that speaks 0.1 only what 0.1 has is read: the agent, the scopes, the reason.
     if (this.#hub01) p = fieldsIn(p, V01.attachParams);
     const ag = f.ag;
@@ -2978,7 +3407,7 @@ class ReinsDriver implements Driver {
     // What the hub's policy decides for each action of this app. A hub that does not say may
     // confirm anything; one entry that is missing or malformed counts as `confirm`.
     const said = get(p, 'decisions');
-    const hub: Session['hub'] = isObj(said) ? new Map([...this.#actions.keys()].map((name) => [name, hubDecision(said, name)])) : null;
+    open.hub = isObj(said) ? new Map([...this.#actions.keys()].map((name) => [name, hubDecision(said, name)])) : null;
     // Which version the agent's own link speaks: without a `v` from the hub, 0.1.
     const v02 = !speaks01(get(p, 'v'));
     // What the person tightened for this agent before stays: for its next grant, whichever
@@ -3023,7 +3452,8 @@ class ReinsDriver implements Driver {
         if (beforeLines.length) req.kept = beforeLines;
         if (tripped) req.tripped = tripped;
         const later = v02 && this.#mayWait(ag);
-        const r = await this.#consent(req, ag, { keptWhy: cred === '' ? KEPT_UNSURE : KEPT_SAME, later, ...this.#offersFor(offered, hub, before) });
+        const was = new Map(this.#actions);
+        const r = await this.#consent(req, ag, { keptWhy: cred === '' ? KEPT_UNSURE : KEPT_SAME, later, ...this.#offersFor(offered, open.hub, before) });
         if (epoch !== this.#epoch) throw new ReinsError('E_GONE', 'connection closed');
         if (stopGen !== this.#stopGen) throw new ReinsError('E_CONSENT', 'the user declined');
         // A tripwire stopped this agent, under another grant, while the person was asked: the
@@ -3034,12 +3464,12 @@ class ReinsDriver implements Driver {
           // where there is one and it has room. The agent is told so, with its ticket.
           if (later && this.#mayWait(ag) && !this.#waitingFor(ag, 'attach', key, cred)) {
             this.#log({ agent: agent.name, ag, what: 'connect', outcome: 'E_WAITING' });
-            throw this.#wait({ kind: 'attach', ag, cred, agent: { ...agent }, key, scopes: [...scopes], ...(reason !== undefined && { reason }), offered: [...offered], hub });
+            throw this.#wait({ kind: 'attach', ag, cred, agent: { ...agent }, key, scopes: [...scopes], ...(reason !== undefined && { reason }), offered: [...offered], hub: open.hub });
           }
           throw new ReinsError('E_CONSENT', 'the user did not answer');
         }
         if (r.answer === 'no') throw new ReinsError('E_CONSENT', 'the user declined');
-        chosen = r;
+        chosen = { ...r, ...this.#ticked(r.rules, was) };
       }
       // Re-check after the wait: the indicator must be visible when the grant starts.
       this.#requireOverlay();
@@ -3055,7 +3485,7 @@ class ReinsDriver implements Driver {
     // approvals. What the person tightened stays: Strict, their Ask and Block rules, the
     // scopes they switched off. Read again now: they may have changed something while asked.
     const kept = this.#keptFor(cred);
-    const session: Session = { ag, agent, scopes, granted: [...scopes], level: DEFAULT_LEVEL, offered, hub, rules: new Map(), until: new Map(), runs: new Map(), nodes: null, rev: -1, subs: new Set(), sent: new Map(), approved: new Set(), undos: 0, untrusted: [], chat: {}, cred, v02 };
+    const session: Session = { ag, agent, scopes, granted: [...scopes], level: DEFAULT_LEVEL, offered, hub: open.hub, had: new Set([...this.#actions.keys()].filter((n) => !this.#coming.has(n))), rules: new Map(), unsaid: new Set(), until: new Map(), runs: new Map(), nodes: null, rev: -1, subs: new Set(), sent: new Map(), approved: new Set(), undos: 0, untrusted: [], chat: {}, cred, v02 };
     const stays: KeptSettings = {};
     if (kept.strict && offered.includes('strict')) {
       session.level = 'strict';
@@ -3444,6 +3874,7 @@ class ReinsDriver implements Driver {
   #actParams(p: Record<string, unknown>): { a: string; entry: ActionEntry; args: unknown } {
     const a = reqStr(p, 'a', 64);
     const entry = this.#actions.get(a);
+    if (!entry && this.#seen.has(a)) this.#removed();
     if (!entry) bad('unknown action');
     const args = get(p, 'args');
     // No `args` means no arguments. The handler is then given {}, so {} is what the schema
@@ -3495,22 +3926,26 @@ class ReinsDriver implements Driver {
    * so that it answers for the page as those before it left it.
    */
   async #actPreview(s: Session, p: Record<string, unknown>, f: ReqFrame): Promise<{ preview: Preview; rev: number }> {
-    const { entry, args } = this.#actParams(p);
+    if (typeof p.a === 'string' && this.#coming.has(p.a)) await this.#arrived(s, p.a);
+    const { a, entry, args } = this.#actParams(p);
     // Also where the app keeps the preview for the person: the manifest says neither.
     if (entry.def.preview !== true) bad('this action has no preview');
     const c = this.#marked(s, entry.def, f);
     this.#refuse(this.#verdict(s, entry.def, c));
     return this.#queue.push(async () => {
       this.#ready(s, 'act');
+      this.#still(a, entry);
       this.#refuse(this.#verdict(s, entry.def, c));
       const preview = await this.#previewOf(s, entry, args);
       // The person may have ended or paused the grant while the app worked it out.
       this.#live(s, 'act');
+      this.#still(a, entry);
       return { preview, rev: this.#refresh() };
-    });
+    }, { eager: true });
   }
 
   async #act(s: Session, p: Record<string, unknown>, f: ReqFrame, note: CommandNote): Promise<{ result?: unknown; rev: number; undo?: UndoOffer }> {
+    if (typeof p.a === 'string' && this.#coming.has(p.a)) await this.#arrived(s, p.a);
     const { a, entry, args } = this.#actParams(p);
     // The policy, the hub's `c:1`, and what the person set for this agent: one decision.
     const c = this.#marked(s, entry.def, f);
@@ -3571,6 +4006,7 @@ class ReinsDriver implements Driver {
           shown = canonicalJson(req.preview);
           // Everything may have changed while the app worked it out: the same checks again.
           this.#ready(s, 'act');
+          this.#still(a, entry);
           this.#refuse(this.#verdict(s, entry.def, c));
           // The request's time runs from when it arrived.
           time.timeoutMs = this.#consentMs - (Date.now() - since);
@@ -3579,6 +4015,8 @@ class ReinsDriver implements Driver {
         // Where the approval will be remembered, the card says so before the person gives it.
         const r = await this.#consent(req, s.ag, { ...(burst || despite ? { later, ...(burst && { burst }), ...(despite && { despite }) } : { always: this.#mayOfferAlways(s, entry.def, c), remembers: remembers && v.remember === true && !c, later }), ...time });
         if (this.#sessions.get(s.ag) !== s) throw new ReinsError('E_NOT_ATTACHED', 'not attached');
+        // The page took the action away, and its card with it.
+        this.#still(a, entry);
         if (r.answer === 'no') {
           this.#afterDeny(s, entry.def);
           throw new ReinsError('E_CONSENT', 'the user declined');
@@ -3596,7 +4034,7 @@ class ReinsDriver implements Driver {
             // the card said. What the person sets for the action meanwhile is the later word.
             const before = this.#rulesNow(s).get(a);
             settle = () => {
-              if (this.#sessions.get(s.ag) === s && this.#rulesNow(s).get(a) === before) this.#setRule(s.ag, a, 'allow', r.ms);
+              if (this.#sessions.get(s.ag) === s && this.#actions.get(a) === entry && this.#rulesNow(s).get(a) === before) this.#setRule(s.ag, a, 'allow', r.ms);
             };
           }
         }
@@ -3613,6 +4051,7 @@ class ReinsDriver implements Driver {
       // The action the person just approved may run while another agent's prompt is up;
       // anything else waits until no prompt is showing.
       this.#ready(s, 'act', false, approved);
+      this.#still(a, entry);
       // What the person set may have changed while this request waited its turn. A Block set
       // meanwhile holds, also against an approval they gave before it: the later word counts.
       const now = this.#verdict(s, entry.def, c);
@@ -3654,12 +4093,12 @@ class ReinsDriver implements Driver {
       try {
         const pending = entry.run(args === undefined ? {} : args, ctx);
         // Remember an approval only once the handler has actually been invoked.
-        if (record) this.#remember(s, a);
+        if (record) this.#remember(s, a, entry);
         settle?.();
         settle = undefined;
         r = await pending;
       } catch (e) {
-        if (record) this.#remember(s, a);
+        if (record) this.#remember(s, a, entry);
         settle?.();
         throw fromHandler(e, 'action');
       } finally {
@@ -3673,12 +4112,13 @@ class ReinsDriver implements Driver {
       if (entry.def.untrusted === true) this.#keepUntrusted(s, () => stringsIn(result).map((text) => ({ text, from: `the result of ${a}` })));
       const rev = this.#refresh();
       return { ...(result !== undefined && { result }), rev, ...(u && { undo: { id: u.id, ms: Math.max(0, Math.round(u.mark.until - Date.now())) } }) };
-    });
+    }, { eager: true });
   }
 
   /** Keep an approval for this grant, and show it in the panel: the action runs without asking from here on. */
-  #remember(s: Session, action: string): void {
-    if (s.approved.has(action)) return;
+  #remember(s: Session, action: string, entry: ActionEntry): void {
+    // The handler may have taken its own action away: no approval outlives that.
+    if (s.approved.has(action) || this.#actions.get(action) !== entry) return;
     s.approved.add(action);
     this.#refreshIndicator();
   }

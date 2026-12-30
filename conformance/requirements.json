@@ -420,6 +420,85 @@
     ]
   },
   {
+    "id": "MAN-4",
+    "section": "7",
+    "text": "The hub validates the manifest an update would result in as it validates the one in hello, and makes the whole change or none of it.",
+    "quotes": [
+      "It MUST validate the manifest that would result as it validates the one in `hello`, limits included."
+    ],
+    "tests": [
+      "MAN-4 the hub validates the manifest that would result as it validates that of hello, and a refused request changes nothing"
+    ]
+  },
+  {
+    "id": "MAN-5",
+    "section": "7",
+    "text": "A name stands for one definition for the whole connection: the hub refuses to add a name it has seen with another digest.",
+    "quotes": [
+      "It MUST refuse to add a name it has seen with another digest."
+    ],
+    "tests": [
+      "MAN-5 the hub refuses a name it has seen with another definition, also after its removal, and takes the same definition back"
+    ]
+  },
+  {
+    "id": "MAN-6",
+    "section": "7",
+    "text": "For a pinned app id and for the profile kiosk the hub refuses to add a name that was not in hello; the actions of hello may go and come back.",
+    "quotes": [
+      "the hub MUST refuse to add a name that was not in `hello`."
+    ],
+    "tests": [
+      "MAN-6 a pinned app and a kiosk may remove and bring back the actions of hello, and add no other name"
+    ]
+  },
+  {
+    "id": "MAN-7",
+    "section": "7",
+    "text": "The rules confirm and deny the person set survive the removal of their action: the surface has them on the session before the returned action can run, and sends them with the update.",
+    "quotes": [
+      "A surface MUST put the rules it keeps for an agent (section 8) on that agent's session for each added action before the action can run, and MUST send them in `rules`."
+    ],
+    "tests": [
+      "MAN-7 a rule the person set is on the session before a returned action can run, and goes out with the update"
+    ]
+  },
+  {
+    "id": "MAN-8",
+    "section": "7",
+    "text": "A request for a removed action that is queued or waits for its prompt does not run, also when the action is back: E_NO_TARGET.",
+    "quotes": [
+      "A request for the action that is queued or waits for its prompt MUST NOT run"
+    ],
+    "tests": [
+      "MAN-8 a request that is queued or waits for its prompt never runs once its action was removed, also when the action is back"
+    ]
+  },
+  {
+    "id": "MAN-9",
+    "section": "7",
+    "text": "Every agent with a live grant is told of a change, whatever its scopes; one without a grant is not, and is given the digest of hello. act and act.preview answer E_NO_TARGET for a removed name and E_BAD_ARGS for one never seen.",
+    "tests": [
+      "MAN-9 every live grant is told of a change, an agent without one is not and sees the digest of hello; a removed name is E_NO_TARGET, an unknown one E_BAD_ARGS"
+    ]
+  },
+  {
+    "id": "MAN-10",
+    "section": "7",
+    "text": "welcome.caps lists manifest.update for a surface on 0.2; a surface on 0.1 that sends the request is answered E_UNKNOWN_METHOD.",
+    "tests": [
+      "MAN-10 welcome lists manifest.update for a surface on 0.2 alone, and a surface on 0.1 is answered E_UNKNOWN_METHOD"
+    ]
+  },
+  {
+    "id": "MAN-11",
+    "section": "7",
+    "text": "Against a hub that does not list manifest.update the surface sends nothing, and a late addition or removal throws.",
+    "tests": [
+      "MAN-11 against a hub that does not list manifest.update a late action and a removal throw, and nothing is sent"
+    ]
+  },
+  {
     "id": "GR-1",
     "section": "8",
     "text": "Attach scopes are intersected with the credential cap and the hub policy; empty is E_SCOPE; hub attach deny is E_DENIED.",

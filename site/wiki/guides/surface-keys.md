@@ -56,7 +56,7 @@ The demo serves its key over loopback for convenience and says so: `examples/kio
 
 ## Manifest pins
 
-A hub may also pin an app id to a manifest digest and refuse a surface whose manifest differs (`E_DENIED`). Pinning catches a modified build of the app. It does not stop a forger, who can copy the manifest. A pin is not a substitute for a key.
+A hub may also pin an app id to a manifest digest and refuse a surface whose manifest differs (`E_DENIED`). Pinning catches a modified build of the app. It does not stop a forger, who can copy the manifest. A pin is not a substitute for a key. A pinned app can remove the actions it connected with and bring them back, and the hub refuses any other action it adds later.
 
 ## The in-tab shape needs none
 

@@ -225,3 +225,17 @@ describe('the handshake picks the version', () => {
     await expect(clientHandshake(client, { role: 'agent', name: 'bot' })).rejects.toMatchObject({ code: 'E_VERSION' });
   });
 });
+
+describe('actions that come and go (`evt surface {kind:"manifest"}`)', () => {
+  it('is an event of 0.2 only: a 0.1 link has no such kind', () => {
+    const d = { kind: 'manifest', surface: {}, add: [], remove: [] };
+    expect(eventIn('0.2', 'surface', d)).toBe(true);
+    expect(eventIn('0.1', 'surface', d)).toBe(false);
+  });
+
+  it('`welcome.caps` is a list of strings or absent, and never a reason to refuse the frame', () => {
+    const w = { t: 'welcome', v: '0.2', session: 's1', role: 'surface', limits: DEFAULT_LIMITS };
+    expect(decodeFrame(JSON.stringify({ ...w, caps: ['manifest.update', 'other'] }))).toEqual({ ...w, caps: ['manifest.update', 'other'] });
+    for (const caps of [undefined, null, 'manifest.update', [1], {}]) expect(decodeFrame(JSON.stringify({ ...w, caps }))).toEqual(w);
+  });
+});

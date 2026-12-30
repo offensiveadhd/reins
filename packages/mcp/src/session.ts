@@ -12,36 +12,31 @@
  * folder names the port and holds a bearer secret; it is owner-only, like the hub's
  * token file. Whoever can read it can use the grant, for as long as the session runs.
  */
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { connect as sdkConnect } from '@reins/agent';
 import type { ReinsClient } from '@reins/agent';
-import { DEFAULT_PORT, SESSION_ID_PATTERN, hubPort, parseSessionFile, randomToken, sessionFileName, timingSafeEqual } from '@reins/core';
+import { DEFAULT_PORT, SESSION_ID_PATTERN, hubPort, randomToken, timingSafeEqual } from '@reins/core';
 import type { SessionFile } from '@reins/core';
-import { ensureOwnerDir, pidAlive, reinsHome, writeOwnerOnlyNew } from '@reins/hub';
+import { ensureOwnerDir, writeOwnerOnlyNew } from '@reins/hub';
 import { CHAT_HOLD_KEY, CHAT_META_KEY, CHAT_TAKE_KEY, DEFAULT_SCOPES, createReinsMcpServer } from './index.js';
 import type { ChatToolMeta, ReinsMcpOptions } from './index.js';
+import { CALL_TIMEOUT_MS, DEFAULT_SESSION_ID, DEFAULT_SESSION_NAME, TOOL_NAMES, liveSession, readSessionFile, reinsHome, sessionFilePath } from './session-client.js';
+import type { SessionSettings, ToolAnswer } from './session-client.js';
 
-/** The tools a session serves: the stdio adapter's, by the same names. */
-export const TOOL_NAMES = ['reins_surfaces', 'reins_attach', 'reins_observe', 'reins_read', 'reins_act', 'reins_ui', 'reins_cursor', 'reins_show', 'reins_chat', 'reins_batch'] as const;
-export const DEFAULT_SESSION_ID = 'default';
-export const DEFAULT_SESSION_NAME = 'shell-agent';
+export { CALL_TIMEOUT_MS, DEFAULT_SESSION_ID, DEFAULT_SESSION_NAME, TOOL_NAMES, askSession, liveSession, readSessionFile, sessionFilePath } from './session-client.js';
+export type { SessionSettings, ToolAnswer } from './session-client.js';
+
 /** A session nobody has called for this long ends, and its grant with it. */
 export const DEFAULT_IDLE_MS = 30 * 60_000;
-/**
- * Longer than a consent prompt may stay up (60 s), with room for the page to answer, and
- * longer than the longest `reins_chat` wait (150 s).
- */
-export const CALL_TIMEOUT_MS = 180_000;
 const MAX_BODY_BYTES = 1024 * 1024;
-/** How long a caller has to take the chat messages a wait showed it, and how long the taking may last. */
+/** How long a caller has to take the chat messages a wait showed it. */
 const CLAIM_MS = 5 * 60_000;
-const TAKE_TIMEOUT_MS = 30_000;
 const MAX_CLAIMS = 256;
 
 export interface SessionOptions extends ReinsMcpOptions {
@@ -55,15 +50,6 @@ export interface SessionOptions extends ReinsMcpOptions {
   tokenFile?: string;
 }
 
-/** What a running session was started with: what a later command cannot change, and is told when it tries. */
-export interface SessionSettings {
-  name: string;
-  kid: string;
-  scopes: string[];
-  dataDir?: string;
-  tokenFile?: string;
-}
-
 export interface Session {
   /** The loopback port the session listens on. */
   port: number;
@@ -72,74 +58,6 @@ export interface Session {
   /** Resolves when the session has ended. */
   closed: Promise<void>;
   close(): Promise<void>;
-}
-
-/** What the session answers to a tool call. */
-export interface ToolAnswer {
-  ok: boolean;
-  text: string;
-  /** `reins_chat`: the messages of the answer as data, for a program such as `chat-serve`. */
-  chat?: ChatToolMeta;
-  /**
-   * `reins_chat` with `op: "wait"`: the messages of this answer were shown and are still
-   * waiting. The caller takes them with `/take` and this value once it has the answer, and
-   * the answer to that is the one to use (`askSession` does both). A caller that went away
-   * before it got the answer takes nothing, and the next wait finds the messages.
-   */
-  claim?: string;
-}
-
-export function sessionFilePath(home: string, port: number, id: string): string {
-  return join(home, sessionFileName(port, id));
-}
-
-/** The session file for this hub and id, or undefined when there is none or it is unreadable. */
-export function readSessionFile(home: string, port: number, id: string): SessionFile | undefined {
-  try {
-    return parseSessionFile(readFileSync(sessionFilePath(home, port, id), 'utf8'));
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Ask a session something. Rejects when it does not answer; resolves with its JSON otherwise.
- * `signal` hangs up early: the session then cancels the call, and a chat `wait` takes no message.
- *
- * A chat `wait` hands messages over in two steps (`ToolAnswer.claim`): the first answer
- * shows them, and only now that it has arrived here are they taken, with `/take`. What this
- * resolves with is the answer to that: the messages that were taken.
- */
-export async function askSession<T>(s: SessionFile, path: '/ping' | '/call' | '/stop' | '/take', body?: unknown, timeoutMs = CALL_TIMEOUT_MS + 10_000, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`http://127.0.0.1:${s.port}${path}`, {
-    method: body === undefined && path === '/ping' ? 'GET' : 'POST',
-    headers: { authorization: `Bearer ${s.secret}`, ...(body !== undefined && { 'content-type': 'application/json' }) },
-    ...(body !== undefined && { body: JSON.stringify(body) }),
-    signal: signal === undefined ? AbortSignal.timeout(timeoutMs) : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-  });
-  if (!res.ok) throw new Error(`the session answered ${res.status}`);
-  const answer = (await res.json()) as T;
-  const claim = path === '/call' && typeof answer === 'object' && answer !== null ? (answer as { claim?: unknown }).claim : undefined;
-  if (typeof claim === 'string') return askSession<T>(s, '/take', { claim }, TAKE_TIMEOUT_MS, signal);
-  return answer;
-}
-
-/** The session for this hub and id when it is running and answers, else undefined. With `settings`: what it was started with. */
-export async function liveSession(home: string, port: number, id: string): Promise<(SessionFile & { settings?: SessionSettings }) | undefined> {
-  const s = readSessionFile(home, port, id);
-  if (s === undefined || !pidAlive(s.pid)) return undefined;
-  try {
-    const pong = await askSession<{ ok?: boolean; pid?: number; settings?: unknown }>(s, '/ping', undefined, 3_000);
-    if (pong.ok !== true || pong.pid !== s.pid) return undefined;
-    const t = pong.settings as Partial<SessionSettings> | undefined;
-    const settings: SessionSettings | undefined =
-      typeof t === 'object' && t !== null && typeof t.name === 'string' && typeof t.kid === 'string' && Array.isArray(t.scopes)
-        ? { name: t.name, kid: t.kid, scopes: t.scopes.filter((x): x is string => typeof x === 'string'), ...(typeof t.dataDir === 'string' && { dataDir: t.dataDir }), ...(typeof t.tokenFile === 'string' && { tokenFile: t.tokenFile }) }
-        : undefined;
-    return { ...s, ...(settings !== undefined && { settings }) };
-  } catch {
-    return undefined;
-  }
 }
 
 function send(res: ServerResponse, status: number, body?: unknown): void {

@@ -3,12 +3,17 @@
  * the hub process and inside a page over in-memory links.
  */
 import {
+  CAP_MANIFEST_UPDATE,
   CHAT_MAX_TEXT,
   CHAT_TO_PERSON,
   CreditWindow,
   DEFAULT_LEVEL,
   DEFAULT_LIMITS,
   LEVELS,
+  MANIFEST_NEW_NAMES_PER_MIN,
+  MANIFEST_SEEN_MAX,
+  MANIFEST_UPDATE_BURST,
+  MANIFEST_UPDATE_RATE,
   PTR_FLAG_DROPPABLE,
   PTR_FLAG_END,
   PTR_INITIAL_CREDIT,
@@ -24,6 +29,8 @@ import {
   isTicket,
   waitingData,
   actionDecisions, keptSettings,
+  actionDigest,
+  applyManifestChange,
   allowRulePermitted,
   canonicalJson,
   capLevels,
@@ -54,16 +61,19 @@ import {
   scopesIn,
   sha256,
   speaks01,
+  stricter,
   timingSafeEqual,
   undoEvent,
   undoOffer,
   urlHasOrigin,
+  utf8Length,
   validateManifest,
 } from '@reins/core';
 import type {
   ActionDef,
   ChatFrom,
   ChatMessage,
+  Decision,
   ErrorCode,
   EvtFrame,
   FlowFrame,
@@ -81,6 +91,7 @@ import type {
   Scope,
   SurfaceInfo,
   Topic,
+  UpdateRules,
   WelcomeFrame,
 } from '@reins/core';
 import { auditHash } from './audit.js';
@@ -313,6 +324,24 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 function noop(): void {}
 
+/** An own entry of `o`, never an inherited one. */
+function own<T>(o: Record<string, T>, k: string): T | undefined {
+  return hasOwn(o, k) ? o[k] : undefined;
+}
+
+/**
+ * The `rules` of a `manifest.update`, checked: an object by agent session id of objects by name
+ * of an added action, each `confirm` or `deny`. Anything else refuses the request: a rule that
+ * was misread would hold nothing back.
+ */
+function updateRules(v: unknown, added: readonly ActionDef[]): UpdateRules {
+  if (v === undefined) return {};
+  const names = new Set(added.map((d) => d.name));
+  const good = (r: unknown): boolean => isObject(r) && Object.entries(r).every(([n, d]) => names.has(n) && (d === 'confirm' || d === 'deny'));
+  if (!isObject(v) || !Object.values(v).every(good)) fail('E_BAD_ARGS', 'rules must give confirm or deny for added actions, by agent');
+  return v as UpdateRules;
+}
+
 function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string');
 }
@@ -476,14 +505,32 @@ interface SurfaceConn extends Conn {
   readonly origin: string;
   url: string;
   title: string;
-  readonly manifest: Manifest;
-  readonly digest: string;
+  /** The manifest as it is now, its digest, and `actions` below: changed together, by `#updateManifest` alone. */
+  manifest: Manifest;
+  digest: string;
   /** The manifest as an agent on 0.1 is given it, and the digest of that (SPEC 16). */
-  readonly manifest01: Manifest;
-  readonly digest01: string;
+  manifest01: Manifest;
+  digest01: string;
+  /** The digests of the manifest in `hello`: what an agent without a live grant is told. */
+  readonly helloDigest: string;
+  readonly helloDigest01: string;
   /** The surface proved the key the hub holds for its app id. */
   readonly verified: boolean;
-  readonly actions: Map<string, ActionDef>;
+  actions: Map<string, ActionDef>;
+  /**
+   * Every action name this connection has had, with the one definition it stands for (SPEC 7):
+   * the digest of the definition, whether it has `undo`, and whether it was in `hello`.
+   */
+  readonly seen: Map<string, SeenAction>;
+  /** Settles when the last `manifest.update` that came in is done: they are handled one at a time. */
+  updates: Promise<unknown>;
+  /** The names each `manifest.update` that is not done yet wants to add. */
+  readonly adding: Set<readonly string[]>;
+  /** Bounds `manifest.update` requests, and the names in them that this connection never had. */
+  readonly updateRate: TokenBucket;
+  readonly newNames: TokenBucket;
+  /** Bounds the records of `manifest.update` requests that were refused. */
+  readonly refusals: RefusalLimiter;
   /** By agent id. */
   readonly grants: Map<string, GrantRec>;
   /** Bounds the `person` audit records one surface can cause. */
@@ -492,6 +539,12 @@ interface SurfaceConn extends Conn {
   readonly chat: RefusalLimiter;
   /** Bounds the `chat.undelivered` notices this surface is sent. */
   readonly undelivered: TokenBucket;
+}
+
+interface SeenAction {
+  readonly digest: string;
+  readonly undo: boolean;
+  readonly hello: boolean;
 }
 
 interface GrantRec {
@@ -506,6 +559,11 @@ interface GrantRec {
   level: Level;
   /** The person's rules the surface reported and this hub took, by action name. A new grant has none. */
   readonly rules: Map<string, 'allow' | 'confirm' | 'deny'>;
+  /**
+   * Actions added while this grant was live that came with a rule of the person's. For these the
+   * hub itself holds requests to the rule in `rules`, `confirm` and `deny` (`#mayAct`).
+   */
+  readonly held: Set<string>;
   /** Changes reported in the one-second window that began at `changesAt` (PERSON_CHANGES_PER_SEC). */
   changes: number;
   changesAt: number;
@@ -553,7 +611,7 @@ type GrantEnd = 'agent' | 'surface' | 'expired' | 'idle' | 'revoked' | 'tripwire
 
 type Admitted =
   | { ok: true; role: 'agent'; cred: AgentCredential; proof: string }
-  | { ok: true; role: 'surface'; manifest: Manifest; digest: string; manifest01: Manifest; digest01: string; url: string; title: string; origin: string; proof?: string; key?: string }
+  | { ok: true; role: 'surface'; manifest: Manifest; digest: string; manifest01: Manifest; digest01: string; seen: Map<string, SeenAction>; url: string; title: string; origin: string; proof?: string; key?: string }
   | { ok: false; code: ErrorCode; msg: string; badProof?: true };
 
 interface AuditInput {
@@ -574,6 +632,9 @@ interface AuditInput {
   count?: number;
   /** `connect` records of an admitted peer: the protocol version its link speaks. */
   v?: string;
+  digest?: string;
+  added?: string[];
+  removed?: string[];
 }
 
 interface QueuedRecord {
@@ -1069,7 +1130,7 @@ export class Broker {
     // An agent on 0.1 gets the manifest without what 0.1 does not have, and a digest that fits it.
     const manifest01 = manifestIn('0.1', manifest);
     const digest01 = manifest01 === manifest ? digest : await manifestDigest(manifest01);
-    const r: Admitted = { ok: true, role: 'surface', manifest, digest, manifest01, digest01, url: url.href, title: sh.title.slice(0, MAX_TITLE_CHARS), origin };
+    const r: Admitted = { ok: true, role: 'surface', manifest, digest, manifest01, digest01, seen: await this.#helloActions(manifest), url: url.href, title: sh.title.slice(0, MAX_TITLE_CHARS), origin };
     if (proof !== undefined) {
       r.proof = proof;
       r.key = surfaceKey;
@@ -1081,6 +1142,8 @@ export class Broker {
   #welcome(link: Link, v: string, session: string, role: Role, proof: string | undefined): string {
     const w: WelcomeFrame = { t: 'welcome', v, session, role, limits: { ...this.#limits } };
     if (proof !== undefined) w.proof = proof;
+    // What a surface may ask of this hub (SPEC 7). A link on 0.1 has no such request.
+    if (role === 'surface' && !speaks01(v)) w.caps = [CAP_MANIFEST_UPDATE];
     const text = encodeFrame(w);
     link.send(text);
     return text;
@@ -1124,6 +1187,11 @@ export class Broker {
     this.#audit({ kind: 'connect', outcome: 'ok', role: 'agent', agent: id, origin, kid: cred.kid.slice(0, 64), v: hello.v });
   }
 
+  /** The names of a manifest in `hello`, each with its definition's digest. */
+  async #helloActions(m: Manifest): Promise<Map<string, SeenAction>> {
+    return new Map(await Promise.all(m.actions.map(async (d): Promise<[string, SeenAction]> => [d.name, { digest: await actionDigest(d), undo: d.undo === true, hello: true }])));
+  }
+
   /** Register a surface session (confirmed when keyed); `welcome` (with session `id`) has been sent. */
   #addSurface(link: Link, r: Extract<Admitted, { role: 'surface' }>, id: string, v: string, vouched = false, via?: string): void {
     const s: SurfaceConn = {
@@ -1137,9 +1205,17 @@ export class Broker {
       digest: r.digest,
       manifest01: r.manifest01,
       digest01: r.digest01,
+      helloDigest: r.digest,
+      helloDigest01: r.digest01,
       // It proved a key, or the code that linked it in-process vouches for it.
       verified: r.key !== undefined || vouched,
       actions: new Map(r.manifest.actions.map((x) => [x.name, x])),
+      seen: r.seen,
+      updates: Promise.resolve(),
+      adding: new Set(),
+      updateRate: new TokenBucket(MANIFEST_UPDATE_RATE, MANIFEST_UPDATE_BURST, this.#now),
+      newNames: new TokenBucket(MANIFEST_NEW_NAMES_PER_MIN / 60, MANIFEST_NEW_NAMES_PER_MIN, this.#now),
+      refusals: new RefusalLimiter(this.#now, (count) => this.#audit({ kind: 'manifest', outcome: 'suppressed', surface: id, method: 'manifest.update', count })),
       grants: new Map(),
       person: new RefusalLimiter(this.#now, (count) => this.#audit({ kind: 'person', outcome: 'suppressed', surface: id, count })),
       chat: new RefusalLimiter(this.#now, (count) => this.#audit({ kind: 'chat', outcome: 'suppressed', surface: id, method: 'relay', count })),
@@ -1151,14 +1227,14 @@ export class Broker {
     s.peer = new Peer(
       link,
       {
-        request: () => fail('E_UNKNOWN_METHOD', 'unknown method'),
+        request: (m, p) => this.#surfaceRequest(s, m, p),
         event: (f) => this.#surfaceEvent(s, f),
         flow: (f) => this.#surfaceFlow(s, f),
         close: (code) => this.#surfaceGone(s, code),
       },
       this.#peerOpts,
     );
-    this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin, v, ...(via !== undefined && { via }) });
+    this.#audit({ kind: 'connect', outcome: 'ok', role: 'surface', surface: id, origin: r.origin, v, digest: r.digest, ...(via !== undefined && { via }) });
     this.#broadcastSurface('added', s);
   }
 
@@ -1203,8 +1279,161 @@ export class Broker {
     for (const k of [...this.#buckets.keys()]) if (k.includes(mark)) this.#buckets.delete(k);
     s.person.flush();
     s.chat.flush();
+    s.refusals.flush();
     this.#audit({ kind: 'disconnect', outcome: code, role: 'surface', surface: s.id });
     if (!this.#closed) this.#broadcastSurface('gone', s);
+  }
+
+  // ───────────────────────────── surface requests ─────────────────────────────
+
+  /** A request from a surface: `manifest.update`, on a link that speaks 0.2, and nothing else. */
+  #surfaceRequest(s: SurfaceConn, m: string, p: Record<string, unknown>): unknown {
+    if (m !== CAP_MANIFEST_UPDATE || speaks01(s.v)) fail('E_UNKNOWN_METHOD', `unknown method ${m.slice(0, 64)}`);
+    return this.#manifestRequest(s, p);
+  }
+
+  /**
+   * `manifest.update` (SPEC 7): one at a time for a surface, in the order they came, so that
+   * nothing another update does falls between the checks of this one and its effect. Nothing is
+   * awaited before the turn is taken.
+   */
+  async #manifestRequest(s: SurfaceConn, p: Record<string, unknown>): Promise<unknown> {
+    const started = this.#now();
+    const ctx: { accepted?: number } = {};
+    const names = Array.isArray(p.add) ? p.add.flatMap((x) => (isObject(x) && typeof x.name === 'string' ? [x.name] : [])) : [];
+    const record = (outcome: string): void => {
+      this.#audit({ kind: 'manifest', outcome, surface: s.id, method: CAP_MANIFEST_UPDATE, ref: ctx.accepted, ms: Math.max(0, this.#now() - started) });
+    };
+    try {
+      if (!s.updateRate.take()) fail('E_RATE', 'too many manifest updates');
+      s.adding.add(names);
+      const turn = s.updates.then(() => this.#updateManifest(s, p, ctx));
+      s.updates = turn.catch(noop);
+      const r = await turn;
+      if (ctx.accepted !== undefined) record('ok');
+      return r;
+    } catch (e) {
+      const err = e instanceof ReinsError ? e : new ReinsError('E_INTERNAL', 'internal error');
+      if (ctx.accepted !== undefined || s.refusals.allow()) record(err.code);
+      throw err;
+    } finally {
+      s.adding.delete(names);
+    }
+  }
+
+  /**
+   * One change of a surface's actions, all or nothing. Every check comes first, then the audit
+   * record; once that is written, the manifest, what it allows and what each grant holds change
+   * in one step without an await, and the agents are told.
+   */
+  async #updateManifest(s: SurfaceConn, p: Record<string, unknown>, ctx: { accepted?: number }): Promise<unknown> {
+    if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
+    if (this.#auditUnavailable()) fail('E_INTERNAL', 'audit unavailable');
+    // The manifest that would result is checked as the one in `hello` was.
+    const { manifest, added, removed } = applyManifestChange(s.manifest, p);
+    const rules = updateRules(p.rules, added);
+    // One name stands for one definition as long as the connection lasts: what a person or an
+    // agent was shown under a name, and every rule and approval for it, never comes to mean another.
+    const digests = await Promise.all(added.map((d) => actionDigest(d)));
+    if (added.some((d, i) => s.seen.has(d.name) && s.seen.get(d.name)!.digest !== digests[i])) fail('E_DENIED', 'an action of that name had another definition on this connection');
+    // Who fixed the list of actions fixed it for the connection: a pin at the hub, or `kiosk`.
+    const fixed = hasOwn(this.#surfaceCfg.pins, manifest.app.id) || manifest.profile === 'kiosk';
+    if (fixed && added.some((d) => s.seen.get(d.name)?.hello !== true)) fail('E_DENIED', 'this app may only bring back actions of its first manifest');
+    const digest = await manifestDigest(manifest);
+    const manifest01 = manifestIn('0.1', manifest);
+    const digest01 = manifest01 === manifest ? digest : await manifestDigest(manifest01);
+    const fresh = added.filter((d) => !s.seen.has(d.name)).length;
+    // What the hub remembers of a connection is bounded, like the manifest itself.
+    if (s.seen.size + fresh > MANIFEST_SEEN_MAX) fail('E_TOO_LARGE', `too many action names on this connection (${MANIFEST_SEEN_MAX})`);
+    if (fresh > 0 && !s.newNames.take(fresh)) fail('E_RATE', `too many new action names (${MANIFEST_NEW_NAMES_PER_MIN} a minute)`);
+
+    if (this.#sink) {
+      const q = this.#audit({ kind: 'manifest', outcome: 'accepted', surface: s.id, method: CAP_MANIFEST_UPDATE, digest, added: added.map((d) => d.name), removed }, undefined, true);
+      if (q === undefined) fail('E_INTERNAL', 'audit unavailable');
+      ctx.accepted = q.seq;
+      try {
+        await q.written;
+      } catch {
+        fail('E_INTERNAL', 'audit unavailable');
+      }
+    }
+    if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
+
+    // From here to the end nothing is awaited.
+    const grants = [...s.grants.values()].filter((g) => this.#currentGrant(g.agent, s) === g);
+    // Also for a session whose attach is on its way: that request named the actions as they were.
+    const sessions = new Set([...grants.map((g) => g.agent.id), ...[...this.#agents.values()].filter((a) => a.attaching.has(s.id)).map((a) => a.id)]);
+    const decisions: Record<string, Record<string, Decision>> = {};
+    for (const id of sessions) decisions[id] = actionDecisions(this.#policy, added);
+    const answer = { digest, decisions };
+    // Refused while nothing has changed: an answer that fits no frame would read as a refusal of a change that was made.
+    if (utf8Length(JSON.stringify(answer)) + 64 > this.#limits.maxText) fail('E_TOO_LARGE', 'the answer would not fit a frame: add fewer actions at once');
+
+    s.manifest = manifest;
+    s.digest = digest;
+    s.manifest01 = manifest01;
+    s.digest01 = digest01;
+    s.actions = new Map(manifest.actions.map((x) => [x.name, x]));
+    added.forEach((d, i) => {
+      if (!s.seen.has(d.name)) s.seen.set(d.name, { digest: digests[i]!, undo: d.undo === true, hello: false });
+    });
+    // What let an agent do more goes with the action: a rule `allow`, and the ticket of a request that waits.
+    const went = new Set(removed);
+    for (const g of s.grants.values()) for (const n of removed) if (g.rules.get(n) === 'allow') g.rules.delete(n);
+    for (const a of this.#agents.values()) for (const [k, t] of a.tickets) if (t.surface === s && t.action !== undefined && went.has(t.action)) a.tickets.delete(k);
+    const told = grants.map((g) => ({ g, rules: this.#holdRules(g, added, own(rules, g.agent.id)) }));
+    for (const { g, rules: set } of told) {
+      try {
+        // On a link that speaks 0.1 the kind does not exist, and is not sent (`#tell`).
+        this.#tell(g.agent, 'surface', { kind: 'manifest', surface: this.#surfaceInfo(s, g.agent), add: manifestIn(g.agent.v, { ...manifest, actions: added }).actions, remove: removed });
+        for (const [a, d] of set) this.#tell(g.agent, 'user', { kind: 'rule', a, d }, { s: s.id });
+      } catch {
+        // a closed or oversize send must not stop the others
+      }
+    }
+    return answer;
+  }
+
+  /**
+   * The rules `confirm` and `deny` that hold for the actions just added, for one grant: what the
+   * surface sent with them and what the hub still holds from before they went, the stricter where
+   * they differ. The hub holds requests to them itself from now on. Returns those that are new
+   * to the hub; each is on record as kept, like one in an attach answer. They only tighten, so
+   * they count toward no bound on what a surface reports.
+   */
+  #holdRules(g: GrantRec, added: readonly ActionDef[], sent: Record<string, 'confirm' | 'deny'> | undefined): [string, 'confirm' | 'deny'][] {
+    const set: [string, 'confirm' | 'deny'][] = [];
+    const kept = keptSettings({ rules: sent }, [], added.map((d) => d.name)).rules;
+    for (const { name } of added) {
+      const had = g.rules.get(name);
+      const now = kept.get(name);
+      if (had === undefined && now === undefined) continue;
+      g.held.add(name);
+      const rule = stricter(had ?? 'allow', now ?? 'allow');
+      if (rule === had || rule === 'allow') continue;
+      g.rules.set(name, rule);
+      this.#audit({ kind: 'person', outcome: 'kept', agent: g.agent.id, surface: g.surface.id, method: 'rule', value: rule, action: name });
+      set.push([name, rule]);
+    }
+    return set;
+  }
+
+  /**
+   * What the hub says of `act` or `act.preview` for the action `name`, before a ticket or an
+   * audit record: throws the refusal, or returns whether its policy or a rule it holds the grant
+   * to (`held`) wants the person's confirmation.
+   */
+  #mayAct(g: GrantRec, name: string): { denied?: ReinsError; confirm: boolean } {
+    const def = g.surface.actions.get(name);
+    if (!def) {
+      if (g.surface.seen.has(name)) fail('E_NO_TARGET', 'the page removed this action');
+      fail('E_BAD_ARGS', 'unknown action');
+    }
+    const d = decideAction(this.#policy, def);
+    if (d === 'deny') return { denied: new ReinsError('E_DENIED', 'action denied by hub policy'), confirm: false };
+    const rule = g.held.has(name) ? g.rules.get(name) : undefined;
+    if (rule === 'deny') return { denied: new ReinsError('E_CONSENT', 'the user blocked this action'), confirm: false };
+    return { confirm: d === 'confirm' || rule === 'confirm' };
   }
 
   // ───────────────────────────── surface info and events ─────────────────────────────
@@ -1234,7 +1463,8 @@ export class Broker {
       title: full ? s.title : s.manifest.app.name,
       app: { ...s.manifest.app },
       profile: s.manifest.profile,
-      digest: speaks01(a.v) ? s.digest01 : s.digest,
+      // Which actions came and went since `hello` is for agents with a live grant.
+      digest: g !== undefined ? (speaks01(a.v) ? s.digest01 : s.digest) : speaks01(a.v) ? s.helloDigest01 : s.helloDigest,
       attached: g !== undefined,
       verified: s.verified,
       // Which version the surface speaks: told to an agent that speaks 0.2 itself.
@@ -1343,7 +1573,7 @@ export class Broker {
   /**
    * A surface reports that the person took back what a call of one agent did
    * (`evt user {kind:"undo", a, id}` with `ag`, SPEC 12 and 13). Taken for a live grant and an
-   * action whose manifest entry has `undo: true`, recorded with the action's name, and told to
+   * action whose definition has `undo: true`, also one the surface has removed since, recorded with the action's name, and told to
    * that agent alone, in an event built from the checked fields. The hub has no way to know
    * whether it is true: a page that says so falsely lies about itself. An undo lets no agent
    * do more, so nothing ends over it; beyond the rate at which such reports are recorded they
@@ -1353,7 +1583,7 @@ export class Broker {
   #personUndo(s: SurfaceConn, ag: string | undefined, d: Record<string, unknown>): void {
     const g = this.#namedGrant(s, ag);
     const ev = undoEvent(d);
-    if (!g || !ev || s.actions.get(ev.a)?.undo !== true || this.#auditUnavailable() || !s.person.allow()) return;
+    if (!g || !ev || s.seen.get(ev.a)?.undo !== true || this.#auditUnavailable() || !s.person.allow()) return;
     this.#audit({ kind: 'person', outcome: 'undone', agent: g.agent.id, surface: s.id, method: 'undo', action: ev.a });
     try {
       this.#tell(g.agent, 'user', ev, { s: s.id });
@@ -2047,7 +2277,8 @@ export class Broker {
     // `deny` for actions the surface declares, scopes switched off. Nothing else is read from
     // it: no surface loosens a grant with its attach answer.
     // A surface that speaks 0.1 keeps nothing: `kept` is not read from its answer.
-    const kept = keptSettings(speaks01(s.v) ? undefined : r.kept, granted, s.actions.keys());
+    // A rule for an action whose `manifest.update` is still being handled is taken with the rest.
+    const kept = keptSettings(speaks01(s.v) ? undefined : r.kept, granted, [...s.actions.keys(), ...[...s.adding].flat()]);
     const inForce = granted.filter((x) => !kept.off.includes(x));
     const g: GrantRec = {
       id: `g${++this.#grantSeq}`,
@@ -2057,6 +2288,7 @@ export class Broker {
       granted: [...granted],
       level: kept.level ?? DEFAULT_LEVEL,
       rules: new Map(kept.rules),
+      held: new Set(),
       changes: 0,
       changesAt: Number.NEGATIVE_INFINITY,
       relay: false,
@@ -2135,20 +2367,17 @@ export class Broker {
     let tk: string | undefined;
     if (m === 'act') {
       if (typeof p.a !== 'string') fail('E_BAD_ARGS', 'a must be an action name');
-      const def = s.actions.get(p.a);
-      if (!def) fail('E_BAD_ARGS', 'unknown action');
+      const may = this.#mayAct(g, p.a);
       tk = this.#ticketParam(a, s, 'act', p);
-      const d = decideAction(this.#policy, def);
-      if (d === 'deny') fail('E_DENIED', 'action denied by hub policy');
-      if (d === 'confirm') c = 1;
+      if (may.denied) throw may.denied;
+      if (may.confirm) c = 1;
     }
     if (m === 'act.preview') {
       // The read-only sibling of `act`: what this hub would refuse to run it does not ask about
       // either. An action it wants confirmed needs no approval here, for nothing runs.
       if (typeof p.a !== 'string') fail('E_BAD_ARGS', 'a must be an action name');
-      const def = s.actions.get(p.a);
-      if (!def) fail('E_BAD_ARGS', 'unknown action');
-      if (decideAction(this.#policy, def) === 'deny') fail('E_DENIED', 'action denied by hub policy');
+      const may = this.#mayAct(g, p.a);
+      if (may.denied) throw may.denied;
     }
     if (m === 'nav.go' && (typeof p.url !== 'string' || !navAllowed(this.#policy, p.url, s.url))) fail('E_DENIED', 'navigation not allowed');
     if (m === 'chat.say') {
@@ -2175,6 +2404,12 @@ export class Broker {
       await this.#acceptRecord(a, m, p, ctx);
       if (this.#surfaces.get(s.id) !== s) fail('E_GONE', 'surface gone');
       if (this.#currentGrant(a, s) !== g) fail('E_NOT_ATTACHED', 'not attached to this surface');
+      if (m === 'act' || m === 'act.preview') {
+        // The surface may have removed the action while the record was written, or brought it back with a rule.
+        const may = this.#mayAct(g, p.a as string);
+        if (may.denied) throw may.denied;
+        if (m === 'act' && may.confirm) opts.c = 1;
+      }
     }
     const r = await s.peer.request(m, fwd, opts);
     if (m !== 'act' || !isObject(r) || !hasOwn(r, 'undo')) return r;

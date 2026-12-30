@@ -52,7 +52,11 @@ The description of a tool is cut at 500 characters and the description of a para
 
 ## Tools that come and go
 
-The tools are read once, when they are adopted, and the actions of a page are fixed when it connects, while WebMCP tools can be registered and withdrawn at any time. A withdrawn tool keeps its action, and a call fails with `E_NO_TARGET`. The tool runs again when it comes back unchanged, which is what a component that mounts again does. A tool that comes back as something else stays withdrawn until the adopted one is registered again, since the person may have allowed the tool the agent was shown. A tool that is registered for the first time after `adoptWebMcp` has read the tools is listed in the state field `webmcp` and is no action.
+The actions follow the tools of the page. A tool registered after `connect()` becomes an action, and an attached agent is told. A withdrawn tool takes its action with it, and a call fails with `E_NO_TARGET`. The action is back when the tool comes back unchanged, which is what a component that mounts again does.
+
+A tool that comes back as something else is no action: `bridge.skipped` lists it with the reason, its old action stays in `bridge.status().withdrawn`, and neither runs until the adopted one is registered again. The person may have set a rule for the tool the agent was shown.
+
+This takes a hub that supports [actions that come and go](../concepts/manifest-and-prompt-card.md#actions-that-come-and-go). With an older one a withdrawn tool keeps its action, which fails with `E_NO_TARGET`, and a later tool is listed as `late` in the state field `webmcp` and is no action.
 
 ## Reins and WebMCP side by side
 

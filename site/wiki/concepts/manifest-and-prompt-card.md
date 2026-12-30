@@ -24,6 +24,18 @@ You do not write a manifest by hand. The driver builds it from what you register
 
 Names of actions, views and state are dot-separated lowercase identifiers such as `cart.add`. A manifest is at most 64 KiB, 256 actions and 64 views. The hub validates it and computes `digest`, the base64url SHA-256 of its canonical JSON. An agent sees the digest in the surface listing, and a hub can pin an app id to one.
 
+## Actions that come and go
+
+(0.2) A page can add and remove actions while it is connected. Call `driver.action()` or `driver.removeAction()`, and the driver sends the hub one `manifest.update` for all changes of a task. The hub checks the manifest that would result, records the change, and tells every agent with a live grant.
+
+- **One name, one definition.** A name that was seen on the connection with another definition is refused, so nothing a person allowed or blocked comes to cover something else.
+- **Pinned apps and kiosks** can only remove the actions they connected with and bring them back.
+- **A removed action** answers `E_NO_TARGET`. Ask and Block hold again when it comes back; Allow and remembered approvals end.
+- **An agent without a grant** is not told, and goes on seeing the digest of the manifest the page connected with.
+- Views, state, exposure and profile hold for the connection.
+
+A hub that takes the request lists `manifest.update` in `caps` of `welcome`. With any other hub the actions hold for the connection as well.
+
 ## Canonical JSON
 
 Canonical JSON, which the audit log uses as well, is JSON without whitespace, with object keys sorted by UTF-16 code units, strings and finite numbers written as ECMAScript `JSON.stringify` writes them, other numbers as `null`, and properties whose value is undefined left out. For JSON input this is the serialisation of RFC 8785. A value nested more than 100 levels deep has no canonical JSON.

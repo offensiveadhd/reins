@@ -23,11 +23,18 @@ import { fileURLToPath } from 'node:url';
 import { connect as agentConnect, printable } from '@reins/agent';
 import { DEFAULT_PORT, LAUNCHER_FILE, SCOPES, SESSION_ID_PATTERN, WS_SUBPROTOCOL, carrierOrigin, hubPort, originAllowed, wsLink } from '@reins/core';
 import type { HubFile, Scope, SessionFile } from '@reins/core';
-import { ensureOwnerDir, originWarnings, pidAlive, readHubFile, reinsHome, withdrawHub, writeLauncher } from '@reins/hub';
 import { SERVE_CONTEXT_ENV, SERVE_TIMEOUT_MS, chatServe } from './chat-serve.js';
-import { DEFAULT_SESSION_ID, DEFAULT_SESSION_NAME, TOOL_NAMES, askSession, liveSession, readSessionFile, startSession } from './session.js';
-import type { SessionOptions, SessionSettings, ToolAnswer } from './session.js';
+import { DEFAULT_SESSION_ID, DEFAULT_SESSION_NAME, TOOL_NAMES, askSession, liveSession, pidAlive, readSessionFile, reinsHome } from './session-client.js';
+import type { SessionSettings, ToolAnswer } from './session-client.js';
+import type { SessionOptions } from './session.js';
 import { closeJobs, processBorn } from './win-jobs.js';
+
+/**
+ * The hub package, for the commands that need it. A tool call on a running session does not,
+ * and every call is a new process: loaded up front, the hub and session.ts (the MCP SDK, zod)
+ * were most of the time a call took. So both are imported where they are used.
+ */
+const hubPackage = (): Promise<typeof import('@reins/hub')> => import('@reins/hub');
 
 export const USAGE = `usage: reins-tools <tool> [arguments] [options]
        reins-tools up [--allow-origin <origin>]... [--allow-extension <id>]... [--allow-paste] | status | stop | down | setup
@@ -453,7 +460,8 @@ async function ensureSession(c: Ctx): Promise<SessionFile> {
   const log = join(c.home, `session-${c.port}-${c.id}.log`);
   if (c.io.spawnSession) await c.io.spawnSession(options);
   else {
-    ensureOwnerDir(c.home);
+    // It leaves a folder that exists alone, so the hub package is loaded only to make one.
+    if (!existsSync(c.home)) (await hubPackage()).ensureOwnerDir(c.home);
     spawnDetached(serveArgs(options), log, c.home, c.env);
   }
   for (const until = Date.now() + c.waitMs; Date.now() < until; ) {
@@ -511,8 +519,9 @@ function describeHub(h: HubFile): string {
  * no page (`null`, `file://`). A hub that `up` started writes to a log file nobody reads,
  * so `up` says it: when it starts the hub, and when it finds it running.
  */
-function warnOrigins(c: Ctx, h: HubFile): void {
+async function warnOrigins(c: Ctx, h: HubFile): Promise<void> {
   if (h.managed !== true) return;
+  const { originWarnings } = await hubPackage();
   for (const w of originWarnings(h.origins)) c.io.err(`warning: ${w}\n`);
 }
 
@@ -599,13 +608,13 @@ async function endHub(c: Ctx, hub: HubFile): Promise<string | undefined> {
     // gone already
   }
   for (const until = Date.now() + 5000; Date.now() < until && (await c.listening(c.port)); ) await sleep(100);
-  withdrawHub(hub.port, hub.pid, c.home);
+  (await hubPackage()).withdrawHub(hub.port, hub.pid, c.home);
   return undefined;
 }
 
 /** The announcement of the hub on this port, when that hub is running and listening. */
 async function runningHub(c: Ctx): Promise<HubFile | undefined> {
-  const h = readHubFile(c.port, c.home);
+  const h = (await hubPackage()).readHubFile(c.port, c.home);
   return h !== undefined && pidAlive(h.pid) && (await c.listening(c.port)) ? h : undefined;
 }
 
@@ -624,7 +633,7 @@ async function up(c: Ctx): Promise<number> {
     const unpasted = paste && hub.pasteKeyFile === undefined;
     if (missing.length === 0 && uncarried.length === 0 && !unpasted) {
       io.out(describeHub(hub));
-      warnOrigins(c, hub);
+      await warnOrigins(c, hub);
       return 0;
     }
     if (!hub.managed) {
@@ -664,14 +673,14 @@ async function up(c: Ctx): Promise<number> {
       return 1;
     }
     // Before the hub has made the folder, the log needs it.
-    writeLauncher(SHELL_ENTRY, c.home);
+    (await hubPackage()).writeLauncher(SHELL_ENTRY, c.home);
     pid = spawnDetached([entry, ...args], log, c.home, c.env);
   }
   for (const until = Date.now() + c.waitMs; Date.now() < until; ) {
     const h = await runningHub(c);
     if (h !== undefined && (pid === 0 || h.pid === pid)) {
       io.out(describeHub(h));
-      warnOrigins(c, h);
+      await warnOrigins(c, h);
       return 0;
     }
     if (pid !== 0 && !pidAlive(pid)) break;
@@ -812,6 +821,7 @@ async function serve(c: Ctx): Promise<number> {
   if (options.tokenFile !== undefined) c.env['REINS_TOKEN_FILE'] = options.tokenFile;
   let session;
   try {
+    const { startSession } = await import('./session.js');
     session = await startSession(options);
   } catch (e) {
     c.io.err(`reins-tools: ${(e as Error).message}\n`);
@@ -877,7 +887,7 @@ export async function runShell(argv: string[], io: ShellIo): Promise<number> {
     case 'down':
       return down(c);
     case 'setup':
-      io.out(`launcher written: node "${writeLauncher(SHELL_ENTRY, home)}" <tool>\nfrom any shell: node "$HOME/.reins/reins.mjs" reins_attach\n`);
+      io.out(`launcher written: node "${(await hubPackage()).writeLauncher(SHELL_ENTRY, home)}" <tool>\nfrom any shell: node "$HOME/.reins/reins.mjs" reins_attach\n`);
       return 0;
     case 'serve':
       return serve(c);

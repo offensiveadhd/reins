@@ -30,7 +30,7 @@ The driver is the in-page runtime: it builds the UI tree, runs commands, draws t
 
 <!-- @code file="README.md" under="Make an app drivable" n="1" has="createDriver" -->
 
-Actions, views and state are registered before `connect()`. `connect()` resolves once the hub has welcomed the surface.
+Register actions, views and state before `connect()`. Actions can also [come and go afterwards](../concepts/manifest-and-prompt-card.md#actions-that-come-and-go), with `driver.action()` and `driver.removeAction()`. `connect()` resolves once the hub has welcomed the surface.
 
 | Option | What it is |
 |---|---|
