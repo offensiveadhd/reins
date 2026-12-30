@@ -26,10 +26,11 @@
  *
  * Three limits, each said where it applies:
  *
- * - The actions of a surface are fixed when it connects (SPEC 7). Tools are adopted before
- *   `connect()`. One that is registered later is reported (`status().late`) and is no action;
- *   one that is withdrawn makes its action fail with `E_NO_TARGET`; one that comes back under
- *   the same name runs again only if nothing about it changed.
+ * - A tool that is registered or withdrawn while the driver is connected comes and goes as an
+ *   action (SPEC 7, "Actions that come and go"). With a hub that takes no such change the
+ *   actions are fixed: a later tool is reported (`status().late`) and is no action, and a
+ *   withdrawn one makes its action fail with `E_NO_TARGET`. With any hub, a tool that comes
+ *   back under the same name is an action again only if nothing about it changed.
  * - Reins checks arguments against its own small schema language (`checkSchema`). A JSON
  *   Schema is translated; what cannot be said in it leaves the tool out, with the reason.
  * - A call that reaches a tool another way (the browser's own agent, an extension) does not
@@ -38,7 +39,7 @@
  * Nothing in this file is imported by the driver: a page that adopts no tools carries none of it.
  */
 import { MAX_ACTIONS, MAX_MANIFEST_BYTES, NAME_PATTERN, ReinsError, canonicalJson, checkSchema, schemaSignature, utf8Length } from '@reins/core';
-import type { ActionDef, Risk, Schema } from '@reins/core';
+import type { ActionDef, Manifest, Risk, Schema } from '@reins/core';
 import type { Driver } from './driver.js';
 
 // ───────────────────────────── the WebMCP interface ─────────────────────────────
@@ -1068,12 +1069,14 @@ export interface WebMcpStatus {
   ready: string[];
   /** Actions whose tool the page has withdrawn, or registered again as something else. A call fails with `E_NO_TARGET`. */
   withdrawn: string[];
-  /** Tools registered after the actions were fixed. They are no actions. */
+  /** Tools that are registered and are no actions, because the hub takes none after `connect()` or refused this one. */
   late: string[];
 }
 
 export interface WebMcpBridge {
+  /** Every tool that became an action, also one that is withdrawn now. Later tools are added at the end. */
   readonly adopted: readonly AdoptedTool[];
+  /** The tools of the page that are left out, as of the last reading. */
   readonly skipped: readonly SkippedTool[];
   status(): WebMcpStatus;
   /** Stop following the page's tools. Every adopted action then fails with `E_NO_TARGET`, and calls in flight are aborted. */
@@ -1195,17 +1198,20 @@ function execute(context: ModelContextLike, tool: WebMcpTool, input: object, sig
   return typeof context.executeTool === 'function' ? context.executeTool(tool, input, { signal }) : tool.execute!(input, { signal });
 }
 
-type AdoptDriver = Pick<Driver, 'action' | 'state' | 'notify' | 'manifest'>;
+type AdoptDriver = Pick<Driver, 'action' | 'removeAction' | 'state' | 'notify' | 'manifest'>;
 
 interface Entry {
   tool: string;
   action: string;
   /** The fingerprint of the tool as it was adopted. */
   print: string;
+  /** Declares the action, again after it was withdrawn. */
+  declare(): void;
 }
 
 /**
- * Declare each of `tools` as an action of `driver`, before `driver.connect()`. The tools are
+ * Declare each of `tools` as an action of `driver`, before `driver.connect()` or, with a hub
+ * that takes actions later, after it. From then on the actions follow the page's tools. They are
  * those `context.getTools()` returned, or the `tools` of a `ToolSource` with the context that
  * `installModelContext()` returned. `adoptWebMcp` is this, after reading the tools.
  */
@@ -1213,45 +1219,50 @@ export function adoptTools(driver: AdoptDriver, context: ModelContextLike, tools
   const prefix = options.prefix ?? '';
   if (prefix !== '' && (prefix.length > MAX_NAME_LEN || !NAME_PATTERN.test(prefix))) throw new ReinsError('E_BAD_ARGS', 'adoptWebMcp: options.prefix is no action name');
   const manifest = driver.manifest;
-  const taken = new Set(manifest.actions.map((a) => a.name));
-  let bytes = utf8Length(canonicalJson(manifest));
-  let count = manifest.actions.length;
+  /** Names, size and number of the driver's actions, read again before each pass. */
+  let taken!: Set<string>;
+  let bytes = 0;
+  let count = 0;
+  const measure = (m: Manifest): void => {
+    taken = new Set([...m.actions.map((a) => a.name), ...entries.map((e) => e.action)]);
+    bytes = utf8Length(canonicalJson(m));
+    count = m.actions.length;
+  };
 
   const entries: Entry[] = [];
   const adopted: AdoptedTool[] = [];
   const skipped: SkippedTool[] = [];
   /** By tool name: the registration an adopted action calls now. */
   const bound = new Map<string, WebMcpTool>();
-  const known = new Set<string>();
   let late: string[] = [];
   let closed = false;
   const abort = new AbortController();
 
-  for (const tool of tools) {
-    known.add(tool.name);
+  /** Declare this tool as an action, or list it in `skipped` with the reason. Throws where the driver takes no action. */
+  function adopt(tool: WebMcpTool): void {
     const skip = (reason: string): void => void skipped.push({ tool: tool.name, reason });
     const hints = hintsOf(tool);
     if (hints.developer && options.debugging !== true) {
       skip('a debugging tool');
-      continue;
+      return;
     }
     // Registered without `naturalLanguageProperties`: WebMCP itself shows such a tool to no agent.
     if (tool.description === '') {
       skip('it has no description, so it is not for agents');
-      continue;
+      return;
     }
     if (options.filter && !options.filter(tool)) {
       skip('left out by options.filter');
-      continue;
+      return;
     }
     const action = actionName(tool.name, prefix);
     if (action === undefined) {
       skip('its name gives no action name');
-      continue;
+      return;
     }
     if (taken.has(action)) {
       skip(`the action name ${action} is taken`);
-      continue;
+      return;
     }
     let params: Schema | undefined;
     let notes: string[] = [];
@@ -1259,7 +1270,7 @@ export function adoptTools(driver: AdoptDriver, context: ModelContextLike, tools
       const t = toSchemaLite(tool.inputSchema);
       if ('error' in t) {
         skip(`its input schema: ${t.error}`);
-        continue;
+        return;
       }
       params = t.schema;
       notes = t.notes;
@@ -1276,10 +1287,10 @@ export function adoptTools(driver: AdoptDriver, context: ModelContextLike, tools
     const size = utf8Length(canonicalJson(def)) + 1;
     if (count >= MAX_ACTIONS || bytes + size > MAX_MANIFEST_BYTES - MANIFEST_MARGIN) {
       skip('the manifest is full');
-      continue;
+      return;
     }
-    const entry: Entry = { tool: tool.name, action, print: fingerprint(tool) };
-    driver.action(def, async (args: unknown) => {
+    const entry: Entry = { tool: tool.name, action, print: fingerprint(tool), declare: () => void driver.action(def, run) };
+    const run = async (args: unknown): Promise<unknown> => {
       const live = closed ? undefined : bound.get(entry.tool);
       if (!live) throw new ReinsError('E_NO_TARGET', closed ? 'this page no longer offers its WebMCP tools' : 'the page has withdrawn this tool, or changed it since the agent was shown it');
       let out: unknown;
@@ -1298,7 +1309,8 @@ export function adoptTools(driver: AdoptDriver, context: ModelContextLike, tools
         throw new ReinsError('E_INTERNAL', 'the tool failed');
       }
       return result(out);
-    });
+    };
+    entry.declare();
     taken.add(action);
     bytes += size;
     count += 1;
@@ -1307,18 +1319,28 @@ export function adoptTools(driver: AdoptDriver, context: ModelContextLike, tools
     bound.set(tool.name, tool);
   }
 
+  measure(manifest);
+  for (const tool of tools) adopt(tool);
+
   const status = (): WebMcpStatus => {
     const ready: string[] = [];
     const withdrawn: string[] = [];
-    for (const e of entries) (!closed && bound.has(e.tool) ? ready : withdrawn).push(e.action);
-    return { ready, withdrawn, late: [...late] };
+    // An action the hub refused is none of the driver's any more, though its tool is there.
+    const refused: string[] = [];
+    const actions = new Set(driver.manifest.actions.map((a) => a.name));
+    for (const e of entries) {
+      if (closed || !bound.has(e.tool)) withdrawn.push(e.action);
+      else if (actions.has(e.action)) ready.push(e.action);
+      else refused.push(e.tool);
+    }
+    return { ready, withdrawn, late: [...late, ...refused.filter((t) => !late.includes(t))] };
   };
 
   let stateName: string | undefined;
   if (options.state !== false && adopted.length > 0) {
     const name = options.state ?? 'webmcp';
     if (manifest.state.some((s) => s.name === name)) throw new ReinsError('E_BAD_ARGS', `adoptWebMcp: the state ${name} is declared already (options.state names another, or false declares none)`);
-    driver.state(
+    const declare = (): unknown => driver.state(
       name,
       () => {
         const s = status();
@@ -1326,7 +1348,53 @@ export function adoptTools(driver: AdoptDriver, context: ModelContextLike, tools
       },
       'WebMCP tools of this page: actions that cannot run now (withdrawn), and tools registered too late to be actions (late)',
     );
-    stateName = name;
+    try {
+      declare();
+      stateName = name;
+    } catch (e) {
+      // A connected driver takes later actions, and no later state: the actions do without it.
+      if (e instanceof ReinsError) throw e;
+    }
+  }
+
+  /**
+   * Bring the actions to the tools the page has now. All of it happens in one task, so the
+   * driver tells the hub in one request.
+   */
+  function follow(now: readonly WebMcpTool[]): void {
+    const byName = new Map(now.map((t) => [t.name, t]));
+    const mine = new Set(entries.map((e) => e.tool));
+    const waiting: string[] = [];
+    skipped.length = 0;
+    /** Do it; what the driver refuses for the tool itself is a reason, and any other failure means that it takes no change. */
+    const attempt = (tool: string, fn: () => void): void => {
+      try {
+        fn();
+      } catch (e) {
+        if (e instanceof ReinsError) skipped.push({ tool, reason: e.message });
+        else waiting.push(tool);
+      }
+    };
+    for (const e of entries) {
+      const t = byName.get(e.tool);
+      // The same tool again runs again. Another one under its name does not: the person may
+      // have set a rule for what the agent was shown, and that was something else.
+      if (t && fingerprint(t) === e.print) bound.set(e.tool, t);
+      else {
+        bound.delete(e.tool);
+        if (t) skipped.push({ tool: e.tool, reason: 'registered again as something else: a tool keeps its definition as long as the page is open' });
+        try {
+          driver.removeAction(e.action);
+        } catch {
+          // This hub takes no change: the action stays, and answers E_NO_TARGET.
+        }
+      }
+    }
+    measure(driver.manifest);
+    const there = new Set(driver.manifest.actions.map((a) => a.name));
+    for (const e of entries) if (bound.has(e.tool) && !there.has(e.action)) attempt(e.tool, e.declare);
+    for (const t of now) if (!mine.has(t.name)) attempt(t.name, () => adopt(t));
+    late = waiting;
   }
 
   // One reading at a time, and one more when the tools changed while it ran.
@@ -1343,15 +1411,7 @@ export function adoptTools(driver: AdoptDriver, context: ModelContextLike, tools
       .getTools()
       .then((now) => {
         if (closed) return;
-        const byName = new Map(now.map((t) => [t.name, t]));
-        for (const e of entries) {
-          const t = byName.get(e.tool);
-          // The same tool again runs again. Another one under its name does not: the person
-          // may have set a rule for what the agent was shown, and that was something else.
-          if (t && fingerprint(t) === e.print) bound.set(e.tool, t);
-          else bound.delete(e.tool);
-        }
-        late = now.filter((t) => !known.has(t.name)).map((t) => t.name);
+        follow(now);
       })
       .catch(() => {
         // The context could not be read: what is bound stays, and a call finds out.
@@ -1394,8 +1454,9 @@ function within<T>(p: Promise<T>, ms: number): Promise<void> {
 }
 
 /**
- * Make every WebMCP tool of this page an action of `driver`. Call it after the page has
- * registered its tools and before `driver.connect()`.
+ * Make every WebMCP tool of this page an action of `driver`, and keep the actions to the tools
+ * as the page registers and withdraws them. Call it before `driver.connect()`: a hub that takes
+ * no actions later knows the tools there are then.
  *
  * - `effectHint: "modifies"` or `"consequential"`, and the earlier `consequentialHint`, become
  *   the tier `sensitive`: under `guarded` the person approves each call on the page, under

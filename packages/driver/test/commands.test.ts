@@ -333,6 +333,29 @@ describe('cursor', () => {
     expect(await code(h.req('stream.open', { kind: 'video', ch: 4 }))).toBe('E_BAD_ARGS');
   });
 
+  it('act and act.preview do not wait for an animation frame, a ui command does', async () => {
+    document.body.innerHTML = '<button data-reins-id="go">Go</button>';
+    h = await connectVerified({ policy: 'open' }, (d) => d.action({ name: 'cart.add', description: 'Add an item', risk: 'safe' }, () => 1, { preview: () => ({ summary: 'Adds one' }) }));
+    await h.attach(['observe', 'act', 'ui']);
+    const raf = window.requestAnimationFrame;
+    let asked = 0;
+    window.requestAnimationFrame = (cb) => {
+      asked++;
+      return raf.call(window, cb);
+    };
+    try {
+      await h.req('act', { a: 'cart.add' });
+      await sleep(30);
+      await h.req('act.preview', { a: 'cart.add' });
+      await sleep(30);
+      expect(asked).toBe(0);
+      await h.req('ui.click', { h: '#go' });
+      expect(asked).toBeGreaterThan(0);
+    } finally {
+      window.requestAnimationFrame = raf;
+    }
+  });
+
   it('nothing hangs without requestAnimationFrame or in a hidden tab', async () => {
     document.body.innerHTML = '<button data-reins-id="go">Go</button>';
     h = await connectVerified();

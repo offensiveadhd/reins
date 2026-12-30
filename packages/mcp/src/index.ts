@@ -2,12 +2,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { connect as sdkConnect, isHandshakeError, ReinsError } from '@reins/agent';
 import type { ConnectOptions, ReinsClient, SurfaceHandle } from '@reins/agent';
-import { CHAT_MAX_NOTE, CHAT_MAX_TEXT, CHAT_READ_MAX, CHAT_STATES, CHAT_TO_PERSON, LEVELS, NAME_PATTERN, SCOPES, UI_KEYS, capScopes, chatDataLines, chatIdShown, chatMessage, chatNote, chatPlain, chatText, speaks01, utf8Length } from '@reins/core';
+import { CHAT_MAX_NOTE, CHAT_MAX_TEXT, CHAT_READ_MAX, CHAT_STATES, CHAT_TO_PERSON, LEVELS, NAME_PATTERN, SCOPES, UI_KEYS, capScopes, chatDataLines, chatIdShown, chatMessage, chatNote, chatPlain, chatText, renderCard, speaks01, utf8Length } from '@reins/core';
 import { WaitingError, waitWords } from '@reins/core';
 import type { AnswerEvent, ChatMessage, ErrorCode, Level, Scope, SurfaceInfo, UiKey, UndoOffer } from '@reins/core';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { Notices } from './notices.js';
+import { MAX_ADDED_CHARS, MAX_ADDED_LINES, MAX_ADDED_LINE_CHARS, MAX_REMOVED_CHARS, Notices, fitting } from './notices.js';
 
 export { NOTICE_PREFIX, Notices } from './notices.js';
 
@@ -419,6 +419,14 @@ function compact(v: unknown): string {
   return s === undefined ? 'ok' : s.replace(JSON_RAW, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
+/** The lines the prompt card has for these actions of the page: one each, in the page's words. */
+function cardLines(h: SurfaceHandle, names: ReadonlySet<string>): string[] {
+  const actions = h.manifest.actions.filter((a) => names.has(a.name));
+  if (actions.length === 0) return [];
+  const card = renderCard({ reins: '', app: { id: '', name: '' }, actions, views: [], state: [], exposure: 'none', profile: h.manifest.profile });
+  return card.split('\n').slice(-actions.length);
+}
+
 // ───────────────────────────── values of earlier steps ─────────────────────────────
 
 /** What a step of a batch left for the steps after it. */
@@ -479,6 +487,10 @@ export function createReinsMcpServer(options: ReinsMcpOptions = {}): McpServer {
   const handles = new Map<string, SurfaceHandle>();
   /** By handle, so by grant: a new attach has a new one, and what was seen under the old one is gone with it. */
   const views = new WeakMap<SurfaceHandle, View>();
+  /** The action names a page has had since the attach, by handle: also those it has removed. */
+  const seenNames = new WeakMap<SurfaceHandle, Set<string>>();
+  const declares = (h: SurfaceHandle, name: string): boolean => h.manifest?.actions?.some((x) => x.name === name) === true;
+  const everDeclared = (h: SurfaceHandle, name: string): boolean => seenNames.get(h)?.has(name) === true || declares(h, name);
   let last: string | undefined;
   const notices = options.notices ?? new Notices();
   /** By surface id, for the handle that is attached there now. */
@@ -587,10 +599,17 @@ export function createReinsMcpServer(options: ReinsMcpOptions = {}): McpServer {
     // A new grant starts at `ask` with no rules: nothing said about an earlier one still holds.
     notices.drop(key);
     notices.drop(`ended:${id}`);
+    seenNames.set(h, new Set(h.manifest?.actions?.map((x) => x.name)));
     // A handle without events (a stand-in given through `options.connect`) has nothing to tell.
     if (typeof h.on !== 'function') return;
     const mine = (): boolean => handles.get(id) === h && h.attached;
     const where = (): string => whereOf(h, id);
+    /** That a rule changed and how many there are is the notice. The names are page data, like everything else the page chose. */
+    const tellRules = (): void => {
+      const n = rules.size;
+      notices.post(`the person changed a rule for your actions${where()}: ${n === 0 ? 'no rule is' : n === 1 ? '1 rule is' : `${n} rules are`} set now (which actions is page data, at the end of this result)`, `${key}rules`);
+      notices.detail(pageLine(h), n === 0 ? ['no rules are set'] : [...rules].map(([name, r]) => `rule: ${name} ${RULE_NOTE[r]}`), `${key}rules`);
+    };
     h.on('user', (d: { kind?: unknown; level?: unknown; a?: unknown; d?: unknown } | undefined) => {
       if (!mine() || typeof d !== 'object' || d === null) return;
       if (d.kind === 'level') {
@@ -602,11 +621,7 @@ export function createReinsMcpServer(options: ReinsMcpOptions = {}): McpServer {
         if (d.d === null) rules.delete(a);
         else if (d.d === 'allow' || d.d === 'confirm' || d.d === 'deny') rules.set(a, d.d);
         else return;
-        const n = rules.size;
-        // The notice: that it changed, and how many there are. No name.
-        notices.post(`the person changed a rule for your actions${where()}: ${n === 0 ? 'no rule is' : n === 1 ? '1 rule is' : `${n} rules are`} set now (which actions is page data, at the end of this result)`, `${key}rules`);
-        // The names: page data, like everything else the page chose.
-        notices.detail(pageLine(h), n === 0 ? ['no rules are set'] : [...rules].map(([name, r]) => `rule: ${name} ${RULE_NOTE[r]}`), `${key}rules`);
+        tellRules();
       }
     });
     h.on('grant', (d: { kind?: unknown; why?: unknown } | undefined) => {
@@ -622,8 +637,41 @@ export function createReinsMcpServer(options: ReinsMcpOptions = {}): McpServer {
       const list = SCOPES.filter((s) => h.grant.scopes.includes(s));
       notices.post(`the person changed your scopes${where()} to: ${list.length ? list.join(' ') : 'none'}`, `${key}scopes`);
     });
-    h.on('surface', (d: { kind?: unknown } | undefined) => {
-      if (handles.get(id) === h && typeof d === 'object' && d !== null && d.kind === 'gone') endChat(id, 'gone');
+    /** What came and went since the model was last told, as the net change. */
+    const came = new Set<string>();
+    const went = new Set<string>();
+    h.on('surface', (d: { kind?: unknown; add?: unknown; remove?: unknown } | undefined) => {
+      if (handles.get(id) !== h || typeof d !== 'object' || d === null) return;
+      if (d.kind === 'gone') return endChat(id, 'gone');
+      if (d.kind !== 'manifest' || !h.attached || !Array.isArray(d.add) || !Array.isArray(d.remove)) return;
+      const k = `${key}actions`;
+      if (!notices.has(k)) {
+        came.clear();
+        went.clear();
+      }
+      const known = (n: unknown): n is string => typeof n === 'string' && n.length <= 64 && NAME_PATTERN.test(n);
+      let loosened = false;
+      for (const n of d.remove.filter(known)) {
+        if (!came.delete(n)) went.add(n);
+        // A rule that let the action run unasked ended with it.
+        if (rules.get(n) === 'allow') loosened = rules.delete(n);
+      }
+      // The SDK has already taken the change: the definitions are those of its manifest.
+      for (const n of d.add.map((x) => (x as { name?: unknown } | null)?.name).filter(known)) {
+        if (!declares(h, n)) continue;
+        seenNames.get(h)?.add(n);
+        if (!went.delete(n)) came.add(n);
+      }
+      // A notice about the rules that still waits would list the one that ended.
+      if (loosened && notices.has(`${key}rules`)) tellRules();
+      if (came.size === 0 && went.size === 0) return notices.drop(k);
+      // The notice: how many, in the adapter's words. The names and the card lines are the page's.
+      const lines = cardLines(h, came).map((l) => (l.length > MAX_ADDED_LINE_CHARS ? `${cut(l, MAX_ADDED_LINE_CHARS - 1)}…` : l));
+      const added = fitting(lines, MAX_ADDED_LINES, MAX_ADDED_CHARS, 1);
+      const removed = fitting([...went], went.size, MAX_REMOVED_CHARS, 2);
+      const left = [...(lines.length > added.length ? [`${lines.length - added.length} added`] : []), ...(went.size > removed.length ? [`${went.size - removed.length} removed`] : [])].join(' and ');
+      notices.post(`the page changed its actions${where()}: ${came.size} added, ${went.size} removed (listed as page data at the end of this result${left === '' ? '' : `; ${left} left out: reins_attach gives the whole card`})`, k);
+      notices.list(pageLine(h), [...(removed.length > 0 ? [`removed actions: ${removed.join(', ')}`] : []), ...added.map((l) => `added action: ${l}`)], k);
     });
     // The person answered a request of this grant that waited in their window. The notice says
     // so in the adapter's words; the action's name, which the page chose, is page data.
@@ -631,14 +679,15 @@ export function createReinsMcpServer(options: ReinsMcpOptions = {}): McpServer {
       if (!mine() || typeof ev !== 'object' || ev === null) return;
       notices.post(answered(ev.answer, `a request of yours that waited${where()}`, 'reins_act'), `${key}answer:${ev.tk}`);
       const a = ev.a;
-      if (typeof a === 'string' && a.length <= 64 && NAME_PATTERN.test(a) && h.manifest.actions.some((x) => x.name === a)) notices.detail(pageLine(h), [`answered request: ${a}`], `${key}answer:${ev.tk}`);
+      if (typeof a === 'string' && a.length <= 64 && NAME_PATTERN.test(a) && everDeclared(h, a)) notices.detail(pageLine(h), [`answered request: ${a}`], `${key}answer:${ev.tk}`);
     });
     // The person took back what an action of this grant did. The same split: that it happened is
     // a notice, and which action it was is the page's word.
     h.on('undo', (ev: { action?: unknown; id?: unknown } | undefined) => {
       if (!mine() || typeof ev !== 'object' || ev === null) return;
       const a = ev.action;
-      if (typeof a !== 'string' || a.length > 64 || !NAME_PATTERN.test(a) || !h.manifest.actions.some((x) => x.name === a)) return;
+      // Also for an action the page has removed since: what it did was done all the same.
+      if (typeof a !== 'string' || a.length > 64 || !NAME_PATTERN.test(a) || !everDeclared(h, a)) return;
       const k = `${key}undo:${String(ev.id)}`;
       notices.post(`the person undid an action of yours${where()}: what it did was taken back (which action is page data, at the end of this result)`, k);
       notices.detail(pageLine(h), [`undone action: ${a}`], k);
@@ -862,6 +911,7 @@ export function createReinsMcpServer(options: ReinsMcpOptions = {}): McpServer {
     const a = parseArgs(actArgs, raw);
     if (a.dry === true) {
       // Refused here, in the adapter's own words, before anything is sent.
+      if (everDeclared(h, a.action) && !declares(h, a.action)) throw localError('E_NO_TARGET', 'the page removed this action; nothing ran');
       if (h.manifest.actions.find((x) => x.name === a.action)?.preview !== true) throw localError('E_BAD_ARGS', 'dry is only for actions the prompt card marks with [preview]; nothing ran');
       return { text: compact(await h.preview(a.action, a.args)), page: true, note: 'preview only: nothing ran' };
     }

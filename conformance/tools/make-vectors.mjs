@@ -775,6 +775,7 @@ const limits = {
   subprotocol: 'reins.v1',
   versions: ['0.2', '0.1'],
   manifest: { maxBytes: 64 * KiB, maxActions: 256, maxViews: 64 },
+  manifestUpdate: { rate: 2, burst: 20, newNamesPerMin: 64, maxNames: 1024 },
   maxResultBytes: 32 * KiB,
   maxNameChars: 120,
   maxValueChars: 200,

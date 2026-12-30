@@ -328,6 +328,8 @@ export interface PanelAgent {
   scopes: { scope: Scope; on: boolean }[];
   /** The person's `allow` rules that end by themselves: when, in epoch milliseconds, by action name. */
   timed?: Record<string, number>;
+  /** Actions there were not when this agent attached: the page added them since. */
+  added?: string[];
 }
 
 /** One request in the waiting list. It holds no arguments: those are on the card that Review opens. */
@@ -818,6 +820,7 @@ export class PermissionsTab implements PanelTab {
     const row = kit.el('div', 'arow');
     row.append(kit.el('span', 'an', kit.show(a.name, 80)), kit.el('span', `risk ${a.risk}`, a.risk));
     li.append(row);
+    if (agent.added?.includes(a.name)) li.append(kit.el('p', 'why late', 'The page added this action after the agent connected.'));
     // The stricter of the app's decision and the hub's is what the request meets.
     if (baseOf(a, agent) === 'deny') {
       row.append(kit.el('span', 'blocked', a.base === 'deny' ? 'Blocked by app' : 'Blocked by hub'));
@@ -1076,6 +1079,8 @@ export interface ActivityEntry {
   by?: 'person' | 'level' | 'rule' | 'remembered';
   /** The person did this in the panel (a level, a rule, a scope switch). */
   you?: boolean;
+  /** The page did this: it added or removed actions. `agent` and `ag` are empty. */
+  page?: boolean;
   /** The person may take back what this action did. Such an entry stands for one call and is never counted together with another. */
   undo?: UndoMark;
   /** How many times in a row. */
@@ -1210,10 +1215,10 @@ export class ActivityTab implements PanelTab {
     const kit = this.#kit;
     const li = kit.el('li', e.you ? 'you' : '');
     const time = kit.el('time', 'lt', clock(e.t));
-    const what = kit.el('span', 'lw', `${kit.show(e.what, 80)}${e.n > 1 ? ` ×${e.n}` : ''}`);
+    const what = kit.el('span', 'lw', `${kit.show(e.what, e.page ? 500 : 80)}${e.n > 1 ? ` ×${e.n}` : ''}`);
     // The name in quotation marks with the session id, as wherever the overlay names an agent.
     const name = agentLabel(e.agent, e.ag, { max: 40 });
-    const who = kit.el('span', 'la', e.you ? `You, for ${name}` : name);
+    const who = kit.el('span', 'la', e.page ? 'This page' : e.you ? `You, for ${name}` : name);
     li.append(time, what);
     // A request that waits has not failed: nothing ran, and it is in the waiting list.
     if (e.outcome === 'E_WAITING') li.append(kit.el('span', 'lo wait', 'waiting'));

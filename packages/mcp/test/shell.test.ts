@@ -1,15 +1,17 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import type { AddressInfo, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ReinsClient, SurfaceHandle } from '@reins/agent';
-import { announceHub, readHubFile } from '@reins/hub';
+import { announceHub, pidAlive as hubPidAlive, readHubFile, reinsHome as hubReinsHome } from '@reins/hub';
 import { SCOPE_GUIDE } from '../src/index.js';
 import { startSession } from '../src/session.js';
 import type { Session, SessionOptions } from '../src/session.js';
+import { pidAlive, readSessionFile, reinsHome } from '../src/session-client.js';
 import { USAGE, readArguments, runShell, toolName } from '../src/shell.js';
 import type { ShellIo } from '../src/shell.js';
 
@@ -261,6 +263,69 @@ describe('reins-tools: calling a tool', () => {
     expect(await run('stop')).toEqual({ code: 0, out: 'session "default": none\n', err: '' });
     expect((await run('reins_act', '{"action":"x"}')).err).toContain('E_NOT_ATTACHED');
     expect(started).toHaveLength(2);
+  });
+});
+
+describe('reins-tools: a call on a running session is a short process', () => {
+  /** The modules a source file loads when it is imported: not its type imports, and not what it imports later on. */
+  const staticImports = (file: string): string[] => {
+    const text = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+    return [...text.matchAll(/^(?:import|export)\s+(?!type\b)(?:[^;'"]*?\sfrom\s+)?['"]([^'"]+)['"]/gm)].map((m) => m[1]!);
+  };
+
+  it('loads neither the hub nor the session, and with it the MCP SDK and zod, before it is needed', () => {
+    // The pattern finds what it is there to find: the session does load them.
+    expect(staticImports('session.ts')).toEqual(expect.arrayContaining(['@modelcontextprotocol/sdk/client/index.js', '@reins/hub', './index.js']));
+    const seen = new Set<string>();
+    const loaded = new Set<string>();
+    const visit = (file: string): void => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      for (const spec of staticImports(file)) {
+        if (spec.startsWith('./')) visit(spec.slice(2).replace(/\.js$/, '.ts'));
+        else if (!spec.startsWith('node:')) loaded.add(spec);
+      }
+    };
+    visit('shell.ts');
+    expect([...seen].sort()).toEqual(['chat-serve.ts', 'session-client.ts', 'shell.ts', 'win-jobs.ts']);
+    expect([...loaded].sort()).toEqual(['@reins/agent', '@reins/core']);
+  });
+
+  it('finds the Reins folder and a running process as the hub does', () => {
+    for (const env of [{}, { REINS_HOME: '' }, { REINS_HOME: dir }, { REINS_HOME: 'relative' }]) expect(reinsHome(env)).toBe(hubReinsHome(env));
+    for (const pid of [process.pid, 2 ** 30]) expect(pidAlive(pid)).toBe(hubPidAlive(pid));
+    expect(pidAlive(process.pid)).toBe(true);
+  });
+
+  it('gives a tool call only to the session of the file: another answer, or a refused secret, starts a new session', async () => {
+    handStarted();
+    await run('reins_surfaces');
+    const real = readSessionFile(home, 7346, 'default')!;
+    await sessions[0]!.close();
+    const asked: string[] = [];
+    let reply: { status: number; body: unknown } = { status: 200, body: { ok: true, pid: process.pid + 1 } };
+    const other = createHttpServer((req, res) => {
+      asked.push(req.url ?? '');
+      res.writeHead(reply.status, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(reply.body));
+    });
+    await new Promise<void>((r) => other.listen(0, '127.0.0.1', () => r()));
+    try {
+      for (const wrong of [reply, { status: 401, body: {} }]) {
+        reply = wrong;
+        writeFileSync(join(home, 'session-7346-default.json'), JSON.stringify({ ...real, port: (other.address() as AddressInfo).port }));
+        const before = started.length;
+        const r = await run('reins_surfaces');
+        expect(r).toMatchObject({ code: 0, err: '' });
+        expect(r.out).toContain('s1 unverified');
+        expect(started).toHaveLength(before + 1);
+        await sessions.at(-1)!.close();
+      }
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.filter((u) => u !== '/ping')).toEqual([]);
+    } finally {
+      await new Promise<void>((r) => other.close(() => r()));
+    }
   });
 });
 

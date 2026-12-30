@@ -115,6 +115,10 @@ Between the hub and a surface, forwarded methods arrive with the same name and p
 
 In `attach`, `levels` is the list of permission levels the hub's policy offers, `decisions` is what the hub's policy decides for each action of the surface's manifest, `chatRelay` is the hub's setting for who hears whom in the chat, and `cred` is the id of the agent's credential, by which a surface knows an agent again whatever its session id or name. In the answer, `kept` is what stays of the person's earlier settings for that agent: the level `strict`, rules `confirm` and `deny`, and scopes switched off. The hub reads nothing else from it, and `surface.attach` hands `kept` on to the agent with the grant. `v` (0.2) is the protocol version the agent's own link speaks, so that a surface puts no request of an agent on 0.1 in its waiting list, and `tk` is a ticket, forwarded as the agent sent it. A request that waits for the person is answered `E_WAITING` with `data: {tk, ms}` instead of a result, and the surface reports the person's answer as `evt user {kind:"answer"}`. See [Grants and scopes](../concepts/grants-and-scopes.md#what-ends-with-a-grant-and-what-stays). `chat.undelivered` tells the surface that the hub did not relay a message of the person to the agent `ag` names; the surface shows it as not delivered.
 
+## What a surface asks of the hub
+
+One request goes the other way (0.2). A surface sends `manifest.update {add?, remove?, rules?}` to add and remove actions while it is connected, and the hub answers `{digest, decisions}`. The hub lists it in `caps` of `welcome`. [Actions that come and go](../concepts/manifest-and-prompt-card.md#actions-that-come-and-go) has the rules, and [section 7 of the specification](/docs/SPEC.md#7-manifest-and-prompt-card) the refusals. Any other method from a surface is `E_UNKNOWN_METHOD`.
+
 ## For implementers
 
 The method to scope table, the hub methods, the read-only methods and scope intersection are in the test vectors: [`methods.json`](/conformance/vectors/methods.json).

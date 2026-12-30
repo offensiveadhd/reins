@@ -236,6 +236,44 @@ Use `data-reins="ignore"` to hide a subtree and `data-reins="private"` for anyth
 agent must never read. Password, card and one-time-code fields are private
 automatically.
 
+### Add and remove actions later
+
+An app whose views have different actions can change them while it is connected:
+
+1. Call `driver.action()` when a view opens, as before `connect()`:
+
+   ```js
+   driver.action({ name: 'table.book', description: 'Book a table.', risk: 'sensitive' }, () => tables.book());
+   ```
+
+2. Call `driver.removeAction()` when the view closes:
+
+   ```js
+   driver.removeAction('table.book');
+   ```
+
+3. When the view opens again, call `driver.action()` with the same definition. A name keeps
+   its definition until the page is loaded again: another one under the same name throws
+   `E_DENIED`.
+
+What an agent sees: its next reply from the MCP adapter starts with a line such as
+`[reins] the page changed its actions on surface s1: 1 added, 0 removed (...)` and ends with
+the new actions as the prompt card shows them. In the SDK, `handle.manifest` is the new one
+and `handle.on('surface', ...)` gets `{ kind: 'manifest', surface, add, remove }`. A call to an
+action that was removed is answered with `E_NO_TARGET`.
+
+What the person sees: the Activity tab says what the page added or removed, and the panel
+marks an action that came after the agent. Ask and Block set for an action hold again when it
+comes back. "Always allow" ends when the action is removed.
+
+- An app that the hub pins to a manifest, and a page with the `kiosk` profile, can only remove
+  the actions they declared before `connect()` and bring them back.
+- Views, state and decoys are declared before `connect()`.
+- The hub has to support it. With an older one both calls throw after `connect()`, and the
+  actions stay as they were.
+- A page can bring 64 new names a minute. The [specification](docs/SPEC.md#7-manifest-and-prompt-card)
+  has the other limits.
+
 ## Run the assistant in the tab
 
 When the assistant itself runs in the page, for example a model compiled to
@@ -625,8 +663,9 @@ The draft renamed its hints: as read on 24 December 2026 it has `effectHint`, `o
 and `audienceHint`. Reins reads these and the earlier names, and the stricter one counts where
 they disagree ([details](docs/WEBMCP.md#what-a-hint-becomes)).
 
-Two things to know before relying on it. The actions of a page are fixed when it connects,
-so a tool registered later is reported and is no action. And in a browser that has WebMCP,
+Two things to know before relying on it. A tool registered or withdrawn later comes or goes
+as an action, and this takes a hub that supports it: with an older one a later tool is
+reported and is no action. And in a browser that has WebMCP,
 its own agent still calls a tool directly, which Reins does not see. The
 [guide](docs/WEBMCP.md#limits) lists every limit, and what was run in a browser and what
 was not.

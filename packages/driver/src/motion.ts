@@ -1,6 +1,6 @@
 /**
  * Timing: animation frames with a timer fallback, the page-command queue with its
- * per-frame budget, the cursor's one-shot glides and pointer-stream playback.
+ * time budget, the cursor's one-shot glides and pointer-stream playback.
  *
  * requestAnimationFrame does not fire in a hidden tab, so every wait here races a timer
  * and, while the page is hidden, animations finish at once. Nothing waits on a frame alone.
@@ -8,8 +8,10 @@
 import { ReinsError, playbackRate } from '@reins/core';
 import type { Point, PointerPoint } from '@reins/core';
 
-/** Time budget for queued commands in one animation frame (SPEC 11). */
+/** Time budget for queued commands in one window (SPEC 11). */
 export const FRAME_BUDGET_MS = 6;
+/** How long after its start a window is over, so that the next may open without a wait. */
+export const FRAME_MS = 16;
 /** Longest wait for a frame before a timer takes over. */
 const FRAME_FALLBACK_MS = 50;
 /** Upper bound on any one cursor glide. */
@@ -31,6 +33,9 @@ export function easeInOut(t: number): number {
 
 export class Frames {
   #win: Window;
+  /** The last wait for a frame ended by its timer, and no frame has fired since. */
+  #stalled = false;
+  #probing = false;
   constructor(win: Window) {
     this.#win = win;
   }
@@ -38,6 +43,49 @@ export class Frames {
   get live(): boolean {
     const doc = this.#win.document;
     return typeof this.#win.requestAnimationFrame === 'function' && (!doc || doc.visibilityState === undefined || doc.visibilityState === 'visible');
+  }
+  /** False when no frame is to be expected: none can come, or the last one waited for did not. */
+  get coming(): boolean {
+    return this.live && !this.#stalled;
+  }
+  /** Ask for one frame, so that the first to fire ends the stall. At most one is outstanding. */
+  #probe(): void {
+    if (this.#probing) return;
+    try {
+      this.#win.requestAnimationFrame(() => {
+        this.#probing = false;
+        this.#stalled = false;
+      });
+      this.#probing = true;
+    } catch {
+      // No frame can be asked for: still stalled.
+    }
+  }
+  /**
+   * The wait between two windows of the queue when no frame is coming. A hidden page renders
+   * nothing and its timers are throttled, so there it is one task, which lets a Pause in.
+   * Otherwise it is a timer of `ms`.
+   */
+  pause(ms: number): Promise<number> {
+    return new Promise((resolve) => {
+      const fire = () => resolve(now());
+      const state = this.#win.document?.visibilityState;
+      if (state === undefined || state === 'visible') {
+        setTimeout(fire, Math.max(0, Math.ceil(ms)));
+        return;
+      }
+      const Channel = (this.#win as Window & { MessageChannel?: typeof MessageChannel }).MessageChannel;
+      if (typeof Channel !== 'function') {
+        setTimeout(fire, 0);
+        return;
+      }
+      const { port1, port2 } = new Channel();
+      port1.onmessage = () => {
+        port1.close();
+        fire();
+      };
+      port2.postMessage(0);
+    });
   }
   /** Resolves at the next animation frame, or after a short timer when frames are not coming. */
   next(): Promise<number> {
@@ -58,10 +106,21 @@ export class Frames {
         resolve(now());
       };
       const live = this.live;
-      const timer = setTimeout(fire, live ? FRAME_FALLBACK_MS : 16);
+      const timer = setTimeout(
+        () => {
+          fire();
+          if (!live) return;
+          this.#stalled = true;
+          this.#probe();
+        },
+        live ? FRAME_FALLBACK_MS : FRAME_MS,
+      );
       if (live) {
         try {
-          raf = this.#win.requestAnimationFrame(fire);
+          raf = this.#win.requestAnimationFrame(() => {
+            this.#stalled = false;
+            fire();
+          });
         } catch {
           raf = undefined;
         }
@@ -70,17 +129,21 @@ export class Frames {
   }
 }
 
-type Job = { run: () => unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void };
+type Job = { run: () => unknown; eager: boolean; resolve: (v: unknown) => void; reject: (e: unknown) => void };
 
 /**
- * Commands that change the page run one at a time in arrival order, starting at an
- * animation frame and yielding to the next frame once the current one has used 6 ms.
+ * Commands that change the page run one at a time in arrival order, in windows of 6 ms.
+ * A window opens at an animation frame. It opens without that wait when the last one began
+ * at least 16 ms ago and either the next command is eager or no frame is coming.
  */
 export class CommandQueue {
   #frames: Frames;
   #jobs: Job[] = [];
   #running = false;
+  /** Start of the current window. Kept while idle: commands that arrive one by one share a budget. */
   #frameStart = -1;
+  /** The current window opened without waiting for a frame. */
+  #offFrame = false;
   #closed = false;
 
   constructor(frames: Frames) {
@@ -91,19 +154,46 @@ export class CommandQueue {
     return this.#jobs.length;
   }
 
-  push<T>(run: () => T | Promise<T>): Promise<T> {
+  /** `eager`: the command gains nothing from starting at a frame. It never starts inside `push`. */
+  push<T>(run: () => T | Promise<T>, { eager = false }: { eager?: boolean } = {}): Promise<T> {
     if (this.#closed) return Promise.reject(new ReinsError('E_GONE', 'driver stopped'));
     return new Promise<T>((resolve, reject) => {
-      this.#jobs.push({ run, resolve: resolve as (v: unknown) => void, reject });
+      this.#jobs.push({ run, eager, resolve: resolve as (v: unknown) => void, reject });
       if (!this.#running) void this.#pump();
     });
+  }
+
+  /** Return once a window with budget left is open for `job`. */
+  async #window(job: Job): Promise<void> {
+    const t = now();
+    const age = this.#frameStart < 0 ? Infinity : t - this.#frameStart;
+    if (age < FRAME_BUDGET_MS) return;
+    const coming = this.#frames.coming;
+    if (age >= FRAME_MS && (job.eager || !coming)) {
+      this.#frameStart = t;
+      this.#offFrame = true;
+      return;
+    }
+    if (!coming) {
+      this.#frameStart = await this.#frames.pause(FRAME_MS - age);
+      this.#offFrame = true;
+      return;
+    }
+    let frame = await this.#frames.next();
+    // A window that opened between two frames has the next frame close behind it. Two windows
+    // would then run back to back, so that frame is passed over.
+    if (this.#offFrame && frame - this.#frameStart < FRAME_MS) frame = await this.#frames.next();
+    this.#frameStart = frame;
+    this.#offFrame = false;
   }
 
   async #pump(): Promise<void> {
     this.#running = true;
     try {
+      // What runs right after push() still comes before the command.
+      await Promise.resolve();
       while (this.#jobs.length && !this.#closed) {
-        if (this.#frameStart < 0 || now() - this.#frameStart >= FRAME_BUDGET_MS) this.#frameStart = await this.#frames.next();
+        await this.#window(this.#jobs[0]!);
         const job = this.#jobs.shift();
         if (!job) break;
         try {
@@ -114,7 +204,6 @@ export class CommandQueue {
       }
     } finally {
       this.#running = false;
-      this.#frameStart = -1;
     }
   }
 

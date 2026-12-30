@@ -1,7 +1,7 @@
 export * from './protocol.js';
 export { encodeFrame, decodeFrame, encodePointer, decodePointer, binaryKind, utf8Length } from './codec.js';
 export { validate, checkSchema, schemaSignature, jsonLine } from './schema.js';
-export { validateManifest, canonicalJson, manifestDigest, renderCard } from './manifest.js';
+export { validateManifest, canonicalJson, manifestDigest, actionDigest, applyManifestChange, renderCard } from './manifest.js';
 export { checkPreview } from './preview.js';
 export { BORROWED_CORPUS_CHARS, BORROWED_MAX, BORROWED_MIN_CHARS, borrowed, lettersAndDigits } from './provenance.js';
 export type { Borrowed, UntrustedText } from './provenance.js';

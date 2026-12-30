@@ -25,6 +25,8 @@ A grant that a [tripwire](../guides/safeguards.md#set-a-tripwire) ended has the 
 
 A relay of an agent's words that the hub did not hand over is a record of kind `chat`: `method` `relay`, the outcome `dropped` (beyond the budget) or `refused` (the policy does not let the two hear each other), and the agent that spoke.
 
+A page that adds or removes actions while it is connected (0.2) is on record with the kind `manifest`: the names, and the digest of the manifest after the change. The record is written before the change takes effect, and the change is refused when it cannot be written.
+
 **The text of a chat message is never written to the audit log.** A message is on record by its length and its digest. Levels, scope lists and the names of actions with a rule are recorded in clear, like action names.
 
 ## A record
@@ -33,7 +35,7 @@ A relay of an agent's words that the hub did not hand over is a record of kind `
 |---|---|
 | `seq` | The record's number, counting from 1. |
 | `ts` | When, in epoch milliseconds. |
-| `kind` | `connect`, `disconnect`, `attach`, `detach`, `grant.end`, `request`, `stream`, `audit`, `person` or `chat`. |
+| `kind` | `connect`, `disconnect`, `attach`, `detach`, `grant.end`, `request`, `stream`, `audit`, `person`, `chat` or `manifest`. |
 | `agent`, `surface` | The session ids involved. |
 | `method`, `action` | The method, and for `act` the action name. |
 | `outcome` | `ok`, an error code, `accepted`, `refused`, `kept`, `undone`, `dropped`, or for a grant end the reason it ended. `suppressed` and `lost` mark a record that stands for several left out. |
@@ -45,6 +47,7 @@ A relay of an agent's words that the hub did not hand over is a record of kind `
 | `args` | A digest of the request's parameters. Never the parameters themselves. |
 | `ms` | The duration; on the `person` record of a rule `allow` set for a time, how long it lasts. |
 | `v` | On `connect` records: the protocol version that connection speaks (0.2). |
+| `digest`, `added`, `removed` | On `manifest` records: the manifest's digest after the change, and the names. `digest` is also on the `connect` record of a surface, for the manifest it connected with (0.2). |
 | `ticket` | On a request that waited for the person (`E_WAITING`), on the request repeated with its ticket, and on the `person` record of the answer (0.2). The ticket names nothing without the session it was given to. |
 | `ref` | On the outcome of an accepted request: the `seq` of its `accepted` record. |
 | `prev`, `hash` | The chain: the hash of the record before, and this record's own. |

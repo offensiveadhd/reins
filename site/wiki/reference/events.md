@@ -26,6 +26,7 @@ Events are `evt {topic, d}`. A surface addresses one agent with `ag`, or omits i
 | `user` | `{kind:"answer", tk, answer, a?}` | (0.2) The person answered a request of this agent that waited: `answer` is `allow`, `deny` or `expired`, `tk` the ticket, `a` the action's name for an `act` request. Sent with `ag` to that agent alone; an agent on protocol 0.1 is told nothing. See [Requests that wait](../concepts/waiting-requests.md). | nothing |
 | `user` | `{kind:"undo", a, id}` | (0.2) The person took back what a call of this agent did, and the app says it worked. `a` is the action, `id` that of the `undo` in the call's result. Sent with `ag` to that agent alone. An undo that failed is not reported. | nothing |
 | `surface` | `{kind, surface}`: `added`, `gone` or `changed` | A surface connected, disconnected, or changed its listing. | nothing |
+| `surface` | `{kind:"manifest", surface, add, remove}` | (0.2) The page added or removed actions. `add` holds the definitions, `remove` the names, and `surface.digest` is the digest of the manifest as it is now. | nothing |
 | `chat` | a message: `{id, from, text, ts, to?}` | Someone said something in the page's chat room that this agent may hear: the person, or another agent where the room relays those. Never the agent's own. | the `chat` scope |
 
 ## Subscribing
@@ -50,7 +51,7 @@ The hub relays an event only to live grants with the scope its topic needs: `ui`
 `surface` events come from the hub alone:
 
 - `added` and `gone` go to every agent that may attach to that surface;
-- `changed` goes only to agents holding a grant on it.
+- `changed` and `manifest` go only to agents holding a grant on it.
 
 An agent hears about a surface only if its credential may attach to it. Without a live grant that includes `observe`, the `SurfaceInfo` in the event is reduced: `url` is the origin and `title` is the app's name.
 

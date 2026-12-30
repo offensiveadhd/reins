@@ -5,7 +5,7 @@ description: Four things an app can switch on so that a person can judge a call 
 order: 32
 ---
 
-A preview says what a call would change, provenance says when a value in it also stands in text other people wrote, undo takes a call back after it ran, and a tripwire ends the access of an agent that follows planted instructions. The app declares each one before `connect()`, next to its [actions](actions-and-risk.md).
+A preview says what a call would change, provenance says when a value in it also stands in text other people wrote, undo takes a call back after it ran, and a tripwire ends the access of an agent that follows planted instructions. The app declares each one next to its [actions](actions-and-risk.md), and decoys before `connect()`.
 
 ## Say what a call would change
 

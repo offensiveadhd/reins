@@ -5,7 +5,7 @@ specified in [docs/SPEC.md](docs/SPEC.md); section 16 has the versioning rules.
 
 ## Unreleased
 
-Four additions, and the protocol is still 0.2.
+Five additions, and the protocol is still 0.2.
 
 - **Any tab.** A page that was not built for Reins becomes a surface. No frame changed; a hub
   of this version takes a new kind of socket (below). The guide is [docs/TAB.md](docs/TAB.md).
@@ -25,6 +25,11 @@ Four additions, and the protocol is still 0.2.
   page, a step of `reins_batch` can use a value from an earlier one, and the tool definitions
   are shorter. Only the MCP adapter and the shell tools changed. How to use it is in the
   [README](README.md#what-an-action-changed).
+- **Actions that come and go.** A page can add and remove actions while it is connected. The
+  hub takes the new request `manifest.update` from a surface, lists it in the new field `caps` of
+  `welcome`, and tells attached agents with the event `surface {kind:"manifest"}`. A 0.2 peer
+  without them ignores them, and the actions then hold for the connection (SPEC sections 7 and
+  16). How to use it is in the [README](README.md#add-and-remove-actions-later).
 
 ### For the person at the page
 
@@ -177,6 +182,40 @@ WebMCP tools:
 - `npm run demo:webmcp` serves `examples/webmcp`: a page with three WebMCP tools and an
   assistant in the tab.
 
+Actions that come and go:
+
+- The hub validates the manifest a change would result in as it validates the one in `hello`, and
+  makes the whole change or none of it. A name keeps its definition for the connection: one it
+  has seen with another definition is refused with `E_DENIED`. For a pinned app and for the
+  profile `kiosk` only actions of `hello` can come back.
+- Limits for each surface: 2 requests a second after a burst of 20, 64 new names a minute, 1,024
+  names for the connection.
+- The hub writes a `manifest` record with the new digest and the names before a change takes
+  effect. The `connect` record of a surface has the digest of the manifest in `hello`, which
+  is also the digest an agent without a grant is given.
+- `act` and `act.preview` for a removed action are answered with `E_NO_TARGET`.
+- The driver: `action()` works after `connect()`, and `removeAction(name)` is new. Against a hub
+  without the capability both throw and nothing is sent. Ask and Block survive the removal of
+  their action and are back with it. Allow and remembered approvals end. The panel marks actions
+  added after an agent attached, and the Activity tab says what the page added or removed.
+- The agent SDK: `handle.manifest` and `handle.info.digest` follow the page, and so do `card()`
+  and `preview()`. `handle.on('surface', ...)` gets `{ kind: 'manifest', surface, add, remove }`.
+- The MCP adapter and the shell tools: the next reply starts with a `[reins]` line that says how
+  many actions came and went, and ends with their names and card lines as page data: at most 40
+  added actions and 6,000 characters, and how many were left out.
+- The WebMCP bridge: a tool registered after `connect()` becomes an action, and a withdrawn one is
+  removed. A tool that comes back changed is in `skipped` with the reason, and its action stays in
+  `status().withdrawn`. What the WebMCP entry above says of later tools now holds only with a hub
+  that lacks the capability.
+
+The driver:
+
+- `act` and `act.preview` start without waiting for an animation frame, and so does every
+  command in a page that paints none (a hidden tab, or a visible page whose last wait for a
+  frame ended after 50 ms without one). `ui`, `cursor`, `show` and `nav` still start with a
+  frame while the page paints. The budget of 6 ms also holds for commands that arrive one at
+  a time (SPEC section 11, "Command batching").
+
 MCP adapter and shell tools:
 
 - The result of `reins_act` (not with `dry`) and `reins_ui` ends with `changed on the page:`
@@ -194,6 +233,11 @@ MCP adapter and shell tools:
   JSON input schema from `tools/list`); those of `core` are 3,519. What a model has to know
   about `chat`, `cursor` and `show` is now in the answer of `reins_attach`, when the scope was
   granted and its tool is on.
+- A `reins-tools` call on a running session loads only what it needs: the hub package, the
+  MCP SDK and the session's own code are loaded by the commands that use them (`up`, `down`,
+  `setup`, `serve`). On one Windows machine the median call took about 40% of the time it
+  took before (30 calls each). The checks that the answer comes from the session of the
+  session file are the same.
 
 Conformance:
 
@@ -201,6 +245,8 @@ Conformance:
   extension and the page code), `PV-1` to `PV-5` (preview), `UN-1` to `UN-5` (undo), `PR-1` to
   `PR-4` (content others wrote) and `TW-1` to `TW-6` (tripwires). `npm run test:tab` runs all
   three ways of handing over a tab in a real Chromium.
+- `MAN-4` to `MAN-11` (actions that come and go), and the limits of `manifest.update` in the test
+  vectors (`limits.json`).
 
 ### Not covered
 

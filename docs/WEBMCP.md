@@ -207,28 +207,38 @@ out too, with the reason in `bridge.skipped`.
 
 ## Tools that come and go
 
-The actions of a Reins surface are fixed when it connects, because the manifest is what the
-hub pins, what the person's rules refer to and what an agent was shown. WebMCP tools can be
-registered and withdrawn at any time, so the two meet like this:
+WebMCP tools can be registered and withdrawn at any time, and the actions follow them. There is
+nothing to call:
 
-- Tools are adopted before `connect()`. For a page that registers them late, pass a promise
+1. Register a tool when its view opens. It becomes an action, by the same rules as the tools
+   that were there before `connect()`, and `bridge.adopted` lists it. An attached agent is told.
+2. Withdraw it when the view closes (its `AbortSignal` fires). Its action is removed, and a call
+   fails with `E_NO_TARGET`. `bridge.status().withdrawn` lists the action.
+3. Register it again with the same description, schemas and annotations. The action is back.
+   A component that unmounts and mounts again is the usual case.
+
+What to know about it:
+
+- **A tool that changed.** A tool that comes back under its old name as something else is no
+  action. The old action stays in `status().withdrawn`, `bridge.skipped` lists the tool with the
+  reason, and neither of the two runs until the tool that was adopted is registered again. The
+  rules a person set go by the action's name, and must never pass to a different tool. Give
+  the changed tool another name, or load the page again.
+- **What the person set.** Ask and Block hold again when the action comes back. "Always allow"
+  ends when the tool is withdrawn.
+- **The state field `webmcp`.** It holds `{withdrawn, late}`, at most 32 names each: action names
+  in `withdrawn`, tool names in `late`. An agent that subscribed to state is told of a change. It
+  is declared when at least one tool was adopted before `connect()`.
+- **An older hub.** This takes a hub that supports adding and removing actions. With one that
+  does not, a tool registered later is listed under `late` and is no action, and a withdrawn
+  tool keeps its action, which fails with `E_NO_TARGET`.
+- **A tool the hub refuses** is listed under `late` as well. An app that the hub pins to a
+  manifest, and a page with the `kiosk` profile, can only bring back the actions they connected
+  with.
+- **Tools to wait for.** For a page that registers its tools a little late, pass a promise
   as `options.ready`, and `adoptWebMcp` waits for it, for ten seconds at most. It also waits
   for `waitForToolsUntil(promise)` where Reins installed WebMCP. A browser's own
   `waitForToolsUntil` tells only the browser's agent, so there `options.ready` is needed.
-- A tool that is withdrawn (its `AbortSignal` fires) keeps its action, and a call fails
-  with `E_NO_TARGET`. The state field `webmcp` lists it under `withdrawn`, and an agent that
-  subscribed to state is told. The value of the field is `{withdrawn, late}`, at most 32 names
-  each: action names in `withdrawn`, tool names in `late`. It is declared when at least one tool
-  was adopted.
-- A tool that is registered again under its old name runs again when its description, its
-  schemas and its annotations are the ones that were adopted. A component that unmounts and
-  mounts again is the usual case.
-- A tool that comes back as something else stays withdrawn until the tool that was adopted is
-  registered again.
-  The person may have set "Always allow" for the tool the agent was shown, and that rule
-  must never pass to a different tool with the same name.
-- A tool that is registered for the first time after `adoptWebMcp` has read the tools is listed
-  under `late` and is no action. A protocol version with manifest updates would lift this limit.
 
 ## Side by side
 
@@ -284,7 +294,8 @@ to say. [Safeguards](SAFEGUARDS.md) shows how to write each of them, and
   log and Stop described here apply to agents that come through Reins. A page that needs
   every caller held should keep its sensitive tools out of WebMCP and declare them as Reins
   actions only.
-- **Late tools.** A tool registered after the tools were adopted is no action, as said above.
+- **Late tools with an older hub.** Where the hub does not support adding actions, a tool
+  registered after `connect()` is no action, as said above.
 - **One document.** What `installModelContext` installs serves the document it is in. It
   checks `exposedTo` and `fromOrigins` as the draft does and gathers no tools from frames: a
   `ToolSource` for another window lists nothing. In a browser with the current shape, Reins
@@ -354,7 +365,8 @@ PARAM_DESCRIPTION_CHARS = 150
 ```
 
 `adoptTools` is the synchronous half of `adoptWebMcp`, for code that has read the tools
-already. Both have to run before `driver.connect()`. The module also exports the types used
+already. Call either before `driver.connect()`. With a hub that takes later actions they also work
+after it, without the state field. The module also exports the types used
 here, such as `WebMcpTool` and `ModelContextLike`, and those of both shapes.
 
 Where the browser has no WebMCP, `installModelContext` installs two shapes on one list of

@@ -71,9 +71,9 @@ The SDK's stream keeps to the credit and coalesces for you. In the [playground](
 
 The person can switch the `cursor` scope of one agent off in the panel. The hub then closes that agent's pointer streams on the page, and the page drops them and hides the cursor if that agent showed it last. Later `cursor.*` requests fail with `E_SCOPE` until the person switches the scope back on. See [Grants and scopes](grants-and-scopes.md#scope-switches).
 
-## Commands never block rendering
+## Commands leave time to render
 
-The driver runs queued commands at the start of each animation frame and stops when the frame has used 6 ms, so a burst of commands never blocks rendering. Cursor targets that arrive within the same frame collapse to the newest.
+The driver starts queued commands for at most 6 ms at a time and then yields, so a burst of commands leaves the page time to render. Cursor, `ui`, `show` and `nav` commands start with an animation frame while the page paints. `act` and `act.preview` start at once when the last 6 ms began at least 16 ms ago, and so does every command when no frame is coming, as in a hidden tab. Cursor targets that arrive within the same frame collapse to the newest.
 
 ## For implementers
 

@@ -45,7 +45,7 @@ driver.action(
 
 A third argument, `{ preview, previewFor }`, lets the app say what one call would change. [Safeguards](safeguards.md) has the steps for all three.
 
-A manifest holds at most 256 actions and 64 views, in 64 KiB.
+A manifest holds at most 256 actions and 64 views, in 64 KiB. An app with more, or with different actions for each view, can [add and remove them](../concepts/manifest-and-prompt-card.md#actions-that-come-and-go) while it is connected.
 
 ## Schemas
 

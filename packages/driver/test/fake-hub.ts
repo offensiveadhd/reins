@@ -81,6 +81,10 @@ export interface ConnectOptions {
   versions?: string[];
   /** Limits the fake hub announces in `welcome`, over the defaults (how long it waits for a consent prompt, say). */
   limits?: Partial<Limits>;
+  /** What the fake hub lists in `welcome.caps`. Default: nothing, like a hub that takes no actions later. */
+  caps?: string[];
+  /** Answers what the driver asks of the hub (`manifest.update`). */
+  request?: (m: string, p: any) => unknown;
 }
 
 export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void, co: ConnectOptions = {}): Promise<FakeHub> {
@@ -112,7 +116,7 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
     raw.send(challengeText);
     let helloText: string;
     [hello, helloText] = await helloP;
-    const welcome: Record<string, unknown> = { t: 'welcome', v: hello.v, session: 's1', role: 'surface', limits: { ...DEFAULT_LIMITS, ...co.limits } };
+    const welcome: Record<string, unknown> = { t: 'welcome', v: hello.v, session: 's1', role: 'surface', limits: { ...DEFAULT_LIMITS, ...co.limits }, ...(co.caps && { caps: co.caps }) };
     const keyed = hello.auth !== undefined && opts.key !== undefined;
     if (keyed) welcome.proof = await hubProof(opts.key!, { role: 'surface', kid: hello.auth!.kid, nonce, cnonce: hello.cnonce });
     const welcomeText = encodeFrame(welcome as any);
@@ -125,7 +129,7 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
   }
   const events: EvtFrame[] = [];
   const flows: FlowFrame[] = [];
-  const hub = new Peer(hubLink, { event: (f) => events.push(f), flow: (f) => flows.push(f) });
+  const hub = new Peer(hubLink, { event: (f) => events.push(f), flow: (f) => flows.push(f), ...(co.request && { request: co.request }) });
   const req = <R = any>(m: string, p: object = {}, o: { ag?: string; c?: 1 } = {}) => hub.request<R>(m, p, { ag: o.ag ?? 'a1', ...(o.c ? { c: 1 as const } : {}) });
   const attach = (scopes: Scope[] = [...SCOPES], ag = 'a1', name = 'Claude', c?: 1) => {
     // `cred`: the id of the agent's credential, as a hub sends it. One credential for each agent id here.
@@ -139,8 +143,8 @@ export async function connectDriver(opts: Partial<DriverOptions> = {}, setup?: (
 }
 
 /** A driver whose hub proved the surface key: the normal, verified setup. */
-export function connectVerified(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void): Promise<FakeHub> {
-  return connectDriver({ key: TEST_KEY, ...opts }, setup);
+export function connectVerified(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void, co: ConnectOptions = {}): Promise<FakeHub> {
+  return connectDriver({ key: TEST_KEY, ...opts }, setup, co);
 }
 
 /** Press Allow (trusted) on the card whose text contains `text`, once it is armed, until `p` settles. */

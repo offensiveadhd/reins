@@ -28,8 +28,11 @@ export interface HubSide {
 const LIMITS = { maxText: 262144, maxBinary: 16384, heartbeatMs: 15000, reqTimeoutMs: 15000, consentTimeoutMs: 60000 };
 export const ALL_SCOPES = ['observe', 'act', 'ui', 'cursor', 'show', 'nav'];
 
-/** `versions`: what the played hub lists in `challenge.v`. `['0.1']` plays a hub that speaks 0.1. */
-function serve(link: Link, versions: string[] = ['0.2', '0.1']): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any> } {
+/**
+ * `versions`: what the played hub lists in `challenge.v`. `['0.1']` plays a hub that speaks 0.1.
+ * `caps`: what it lists in `welcome.caps`. A test answers the driver's requests itself, from `frames`.
+ */
+function serve(link: Link, versions: string[] = ['0.2', '0.1'], caps?: string[]): Omit<HubSide, 'd' | 'hello'> & { helloP: Promise<any> } {
   const frames: any[] = [];
   const pending = new Map<number, (f: any) => void>();
   let id = 0;
@@ -44,7 +47,7 @@ function serve(link: Link, versions: string[] = ['0.2', '0.1']): Omit<HubSide, '
     const f = JSON.parse(data);
     if (!welcomed && f.t === 'hello') {
       welcomed = true;
-      link.send(JSON.stringify({ t: 'welcome', v: f.v, session: 's1', role: 'surface', limits: LIMITS }));
+      link.send(JSON.stringify({ t: 'welcome', v: f.v, session: 's1', role: 'surface', limits: LIMITS, ...(caps && { caps }) }));
       resolveHello(f);
       return;
     }
@@ -84,9 +87,9 @@ export function serveSurface(link: Link, versions?: string[]): Omit<HubSide, 'd'
 }
 
 /** A driver connected over an app-built link (a verified hub). */
-export async function connectSurface(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void, versions?: string[]): Promise<HubSide> {
+export async function connectSurface(opts: Partial<DriverOptions> = {}, setup?: (d: Driver) => void, versions?: string[], caps?: string[]): Promise<HubSide> {
   const [mine, hubSide] = linkPair();
-  const h = serve(hubSide, versions);
+  const h = serve(hubSide, versions, caps);
   const d = createDriver({ app: { id: 'test-app', name: 'Test App', version: '1.0.0' }, policy: 'open', reconnect: false, link: mine, ...opts });
   setup?.(d);
   await d.connect();

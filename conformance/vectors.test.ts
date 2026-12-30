@@ -22,6 +22,10 @@ import {
   ERROR_CODES,
   HUB_METHODS,
   LEVELS,
+  MANIFEST_NEW_NAMES_PER_MIN,
+  MANIFEST_SEEN_MAX,
+  MANIFEST_UPDATE_BURST,
+  MANIFEST_UPDATE_RATE,
   MAX_ACTIONS,
   MAX_MANIFEST_BYTES,
   MAX_NAME_CHARS,
@@ -524,6 +528,7 @@ describe('vectors: error codes and limits', () => {
     expect(MAX_MANIFEST_BYTES).toBe(v.manifest.maxBytes);
     expect(MAX_ACTIONS).toBe(v.manifest.maxActions);
     expect(MAX_VIEWS).toBe(v.manifest.maxViews);
+    expect({ rate: MANIFEST_UPDATE_RATE, burst: MANIFEST_UPDATE_BURST, newNamesPerMin: MANIFEST_NEW_NAMES_PER_MIN, maxNames: MANIFEST_SEEN_MAX }).toEqual(v.manifestUpdate);
     expect(MAX_RESULT_BYTES).toBe(v.maxResultBytes);
     expect(MAX_NAME_CHARS).toBe(v.maxNameChars);
     expect(MAX_VALUE_CHARS).toBe(v.maxValueChars);

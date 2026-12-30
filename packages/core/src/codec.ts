@@ -129,6 +129,8 @@ export function decodeFrame(text: string, maxBytes: number = DEFAULT_LIMITS.maxT
           consentTimeoutMs: num(l, 'consentTimeoutMs'),
         },
         proof: optStr(o, 'proof'),
+        // Optional and only ever a hint: anything but a list of strings reads as absent.
+        caps: Array.isArray(o.caps) && o.caps.every((x) => typeof x === 'string') ? [...(o.caps as string[])] : undefined,
       });
     }
     case 'req': {

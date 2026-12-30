@@ -17,7 +17,7 @@ The signatures on this page are taken from section 15 of the specification when 
 <!-- @code file="docs/SPEC.md" under="@reins/driver (browser)" n="1" has="createDriver(options" -->
 
 
-Actions, views and state are registered before `connect()`. `createDriver` throws when the profile is `kiosk` and the driver would dial a hub without a `key`. `connect()` rejects with `E_DENIED`, and connects to nothing, in a page inside a frame whose policy does not set `framed`.
+Views, state and decoys are registered before `connect()`. Actions are too, and (0.2) with a hub that takes `manifest.update` they can come and go afterwards: `action` adds one and `removeAction(name)` takes one away. Another definition under a name the page has had throws `E_DENIED`, and with an older hub both calls throw after `connect()`. See [Actions that come and go](../concepts/manifest-and-prompt-card.md#actions-that-come-and-go). `createDriver` throws when the profile is `kiosk` and the driver would dial a hub without a `key`. `connect()` rejects with `E_DENIED`, and connects to nothing, in a page inside a frame whose policy does not set `framed`.
 
 The events `level`, `rule` (with `ms` on a rule `allow` set for a time) and `scopes` fire when the person changes one in the panel, and `agents()` returns each attached agent with what the person set for it, `timed` saying when each rule for a time ends. The event `attention` (0.2) fires when the number of consent prompts showing or queued, or of requests that wait, changes: two counts and nothing an agent wrote, for an app to flash its taskbar entry or raise a notification; the driver changes nothing of the page for it. `hubProtocol` is the protocol version spoken with the hub. The policy keys of 0.2 (`consent.waitMs`, `consent.untrusted`, `human.offer`, `human.allowMs`, `human.burst`, `human.undoMs`, `tripwire`) are the page's own; with an app's own `consent` handler there is no waiting list, no offer, no undo and no notice after a refusal. The API only reads them: nothing in it sets a level, a rule or a scope switch, and no option opens the panel. The event `chat` says who posted a message and how long it is, not its text, and nothing in the API posts a message or reads the transcript.
 
@@ -38,6 +38,8 @@ Guides: [Make an app drivable](../start/make-an-app-drivable.md), [Writing good 
 **Requests that wait** (0.2). `act` and `attach` may be answered `E_WAITING`: the person has not answered, the request waits in their window, nothing ran. By default the SDK then waits for the answer up to ten minutes, or as long as the request stays in the list if that is shorter, and once it is allowed repeats the same request with its ticket; a refusal, or no answer in time, is `E_CONSENT`. `wait: false` throws the `WaitingError` at once (`ticket`, `ms`, `action`, and the wire's `code` and `data`), and a number waits at most that many milliseconds. The SDK keeps each ticket with the request it stands for, so the same call made again is the repeat; `waiting()` on the handle and on the client list what waits, and `on('answer', ...)` gets each answer. A grant that ends, or a connection that closes, ends a wait with `E_NOT_ATTACHED`. `ReinsClient.version` is the protocol version of the connection, and `connect({ versions })` limits an agent to some of the versions it speaks; a hub on 0.1 never produces `E_WAITING`. See [Requests that wait](../concepts/waiting-requests.md) and [Protocol versions](protocol-versions.md).
 
 **Preview and undo** (0.2). `preview(action, args)` asks what a call would change, and is `E_BAD_ARGS` without sending anything when the manifest does not mark the action. `act` takes `onUndo`, called with `{ id, ms }` before `act` returns when the person can take the call back, and `on('undo', ...)` gets `{ action, id }` when they did. The agent cannot undo anything itself.
+
+**Actions that come and go** (0.2). `handle.manifest` and `handle.info.digest` are the current ones, and `card()` and `preview()` go by them. `handle.on('surface', ...)` gets `{ kind: 'manifest', surface, add, remove }` after the handle has taken the change: `add` holds definitions, `remove` names. `act` on a removed action is `E_NO_TARGET`.
 
 Guide: [Drive it from Node](../start/drive-from-node.md).
 
@@ -93,7 +95,7 @@ Guides: [Electron: build Reins into your app](../guides/electron.md), [Adopt an 
 
 ## WebMCP tools
 
-`@offensiveadhd/reins/webmcp`. Browser only. Call `installModelContext()` before the page registers its tools, and `adoptWebMcp(driver)` after that and before `driver.connect()`.
+`@offensiveadhd/reins/webmcp`. Browser only. Call `installModelContext()` before the page registers its tools, and `adoptWebMcp(driver)` after that and before `driver.connect()`. From then on the actions follow the page's tools.
 
 <!-- @code file="docs/SPEC.md" under="WebMCP tools" n="1" has="adoptWebMcp" -->
 

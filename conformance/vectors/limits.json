@@ -60,6 +60,12 @@
     "maxActions": 256,
     "maxViews": 64
   },
+  "manifestUpdate": {
+    "rate": 2,
+    "burst": 20,
+    "newNamesPerMin": 64,
+    "maxNames": 1024
+  },
   "maxResultBytes": 32768,
   "maxNameChars": 120,
   "maxValueChars": 200,

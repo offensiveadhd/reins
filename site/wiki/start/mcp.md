@@ -112,7 +112,10 @@ What the adapter itself has to tell the model between calls goes out with the ne
 ```text
 [reins] the person set your permission level on surface s1 to auto (...)
 [reins] the person sent 2 chat messages on surface s1: call reins_chat with op wait to read them
+[reins] the page changed its actions on surface s1: 1 added, 1 removed (listed as page data at the end of this result)
 ```
+
+The last one (0.2) says that the page added or removed [actions](../concepts/manifest-and-prompt-card.md#actions-that-come-and-go). The names and the new card lines follow at the end of the result, under a page-data marker: at most 40 added actions, and the notice says how many were left out.
 
 A notice about a grant names the surface it is about, by the id the hub gave it, and says `(a page the hub did not verify)` after it when that is so. What a surface reports about the person is true of that surface and no other, and from a page that proved no key "the person" is whoever can reach the hub's port. A hostile page can report that the person lifted every prompt on it: what that changes is that page's own prompts; the hub's policy and the adapter's scopes do not move.
 

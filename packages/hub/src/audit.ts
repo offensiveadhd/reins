@@ -9,9 +9,10 @@ import type { Role } from '@reins/core';
  * the person did for one agent on the page: set its level, a rule for one action or its
  * scopes, let it hear the other agents in the chat, sent it a chat message, or undid one of
  * its actions. `chat` records
- * are relays of one agent's words to another that the hub dropped.
+ * are relays of one agent's words to another that the hub dropped. `manifest` records are
+ * changes of a surface's actions (`manifest.update`).
  */
-export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.end' | 'request' | 'stream' | 'audit' | 'person' | 'chat';
+export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.end' | 'request' | 'stream' | 'audit' | 'person' | 'chat' | 'manifest';
 
 /**
  * One audit record. `hash = sha256(prev + "\n" + canonicalJson(record without hash))`,
@@ -54,6 +55,11 @@ export type AuditKind = 'connect' | 'disconnect' | 'attach' | 'detach' | 'grant.
  * relay of an agent's words to another agent that the hub dropped because the surface sent
  * more of them than that agent's `chat` rate lets it say. More than 20 a second per surface
  * are summarised as `suppressed`.
+ *
+ * A `manifest` record (`method` `manifest.update`) is a surface's request to change its
+ * actions. One that passes the hub's checks has two, like an audited request: `accepted` with
+ * the new `digest` and the names `added` and `removed`, written before the change takes
+ * effect, and the outcome with `ref`. A refusal is a single record, bounded like others.
  */
 export interface AuditRecord {
   seq: number;
@@ -85,6 +91,11 @@ export interface AuditRecord {
   value?: string;
   /** `chat.say` requests and `person` records of a chat message: the length of the text in characters. */
   chars?: number;
+  /** `connect` records of a surface: the digest of the manifest in its `hello`. `manifest` records: that of the manifest after the change. */
+  digest?: string;
+  /** `manifest` records: the names of the actions that came, and of those that went. */
+  added?: string[];
+  removed?: string[];
   /** `ok`, an error code, `undone` for a `person` record of an undo, or for `grant.end` the reason the grant ended (`tripwire`: the page ended it because the agent did what only text planted in the page asks for). */
   outcome: string;
   /** base64url HMAC-SHA256 under the audit key (SHA-256 without one) of the canonical JSON of the request params (without `s`). */
